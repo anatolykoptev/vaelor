@@ -158,13 +158,26 @@ func softDeadlineResult(text string, skipped string, elapsed time.Duration) *mcp
 // boundary, where the outer wrapper's re-shape (or the client's hard cut)
 // silently destroys the `partial: true` signal — exactly the failure #572
 // exists to prevent.
+//
+// The body is shaped at budget-reserve, where reserve is the byte length of
+// the footers appended below, so a body within ~reserve bytes of the budget
+// keeps its partial footer instead of being cut by the wrapper's re-shape at
+// DefaultBudget (#827). When the body still fits after reserving, it is
+// returned unchanged — the footer is appended below, and a budget-applied
+// marker is appended as the LAST suffix so the wrapper skips re-shaping
+// (StripBudgetMarker strips it before the agent sees the output).
 func shapedPartialResult(text string, budget int, hint, skipped string, elapsed time.Duration) *mcp.CallToolResult {
+	partialFooter := mcpmeta.PartialFooter(skipped, mcpmeta.DefaultRetryAfterSeconds)
+	reserve := len(partialFooter) + len(mcpmeta.TookFooter(elapsed))
 	out := text
 	if !mcpmeta.IsShaped(out) {
-		out = mcpmeta.Shape(out, budget, hint)
+		out = mcpmeta.ShapeReserving(out, budget, reserve, hint)
 	}
-	out += mcpmeta.PartialFooter(skipped, mcpmeta.DefaultRetryAfterSeconds)
+	out += partialFooter
 	out = mcpmeta.AppendTook(out, elapsed)
+	if !mcpmeta.IsShaped(out) {
+		out = mcpmeta.MarkBudgetApplied(out)
+	}
 	return textResult(out)
 }
 
