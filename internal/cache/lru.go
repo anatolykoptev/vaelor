@@ -69,3 +69,14 @@ func (c *LRU[K, V]) Delete(key K) {
 func (c *LRU[K, V]) Len() int {
 	return c.order.Len()
 }
+
+// CountIf returns the number of entries for which include returns true.
+func (c *LRU[K, V]) CountIf(include func(V) bool) int {
+	count := 0
+	for el := c.order.Front(); el != nil; el = el.Next() {
+		if include(el.Value.(*lruEntry[K, V]).value) {
+			count++
+		}
+	}
+	return count
+}

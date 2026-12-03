@@ -32,7 +32,6 @@ func federatedCoChangeCacheSizeValue(t *testing.T) float64 {
 // gocode_federated_cochange_cache_size gauge tracks the live entry count of the
 // process-global touchesCache: +1 on set, -1 on TTL-expiry eviction. Drives the
 // REAL production cache (globalTouchesCache) via its production methods.
-// Falsification: remove the onMutate call in set/get and the gauge stays flat.
 func TestTouchesCacheSizeGauge_MovesOnMutation(t *testing.T) {
 	// Not parallel: mutates the process-global touchesCache + gauge.
 	key := "touches::gauge_test_unique_" + time.Now().Format("150405.000000")
@@ -41,11 +40,6 @@ func TestTouchesCacheSizeGauge_MovesOnMutation(t *testing.T) {
 	globalTouchesCache.mu.Lock()
 	globalTouchesCache.lru.Delete(key)
 	globalTouchesCache.mu.Unlock()
-	if globalTouchesCache.onMutate != nil {
-		globalTouchesCache.mu.Lock()
-		globalTouchesCache.onMutate(globalTouchesCache.lru.Len())
-		globalTouchesCache.mu.Unlock()
-	}
 	before := federatedCoChangeCacheSizeValue(t)
 
 	// set → gauge must increase by 1.
@@ -69,14 +63,45 @@ func TestTouchesCacheSizeGauge_MovesOnMutation(t *testing.T) {
 		data: []RepoTouch{},
 		at:   time.Now().Add(-touchesCacheTTL - time.Second),
 	})
-	if globalTouchesCache.onMutate != nil {
-		globalTouchesCache.onMutate(globalTouchesCache.lru.Len())
-	}
 	globalTouchesCache.mu.Unlock()
 
-	globalTouchesCache.get(key) // TTL-expired → delete + onMutate
+	globalTouchesCache.get(key) // TTL-expired → delete
 	afterExpire := federatedCoChangeCacheSizeValue(t)
 	if afterSet-afterExpire != 1 {
 		t.Errorf("gauge delta after TTL-eviction = %v, want 1 (decrease)", afterSet-afterExpire)
+	}
+}
+
+// TestTouchesCacheSizeGauge_TTLExpiryWithoutGet confirms the gauge drops when
+// an entry expires even if no later get() observes and evicts it. This is the
+// stale-high case from #637 item 3.
+func TestTouchesCacheSizeGauge_TTLExpiryWithoutGet(t *testing.T) {
+	// Not parallel: mutates the process-global touchesCache.
+	key := "touches::gauge_expiry_no_get_" + time.Now().Format("150405.000000000")
+	t.Cleanup(func() {
+		globalTouchesCache.mu.Lock()
+		globalTouchesCache.lru.Delete(key)
+		globalTouchesCache.mu.Unlock()
+	})
+
+	before := federatedCoChangeCacheSizeValue(t)
+	globalTouchesCache.set(key, []RepoTouch{})
+	afterSet := federatedCoChangeCacheSizeValue(t)
+	if afterSet-before != 1 {
+		t.Fatalf("gauge delta after set = %v, want 1", afterSet-before)
+	}
+
+	// Backdate the entry without driving get(): no eviction path runs, so only
+	// a live count at metrics collection time can observe the expiry.
+	globalTouchesCache.mu.Lock()
+	globalTouchesCache.lru.Set(key, touchesCacheEntry{
+		data: []RepoTouch{},
+		at:   time.Now().Add(-touchesCacheTTL - time.Second),
+	})
+	globalTouchesCache.mu.Unlock()
+
+	afterExpiry := federatedCoChangeCacheSizeValue(t)
+	if afterSet-afterExpiry != 1 {
+		t.Errorf("gauge delta after TTL expiry without get = %v, want 1 (decrease)", afterSet-afterExpiry)
 	}
 }
