@@ -2,6 +2,19 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.77.0](https://github.com/anatolykoptev/vaelor/compare/v1.76.1...v1.77.0) (2026-12-03)
+
+
+### Added
+
+* **websearch:** send go-search consumer bearer key from GO_SEARCH_TOKEN ([#993](https://github.com/anatolykoptev/vaelor/issues/993)) ([ede54bc](https://github.com/anatolykoptev/vaelor/commit/ede54bc97c8ab774e9b3d15f005efc70bcf4a1c6))
+
+
+### Fixed
+
+* **ci:** release-please uses the bot App token (PAT is stale) ([#994](https://github.com/anatolykoptev/vaelor/issues/994)) ([9f6ccb4](https://github.com/anatolykoptev/vaelor/commit/9f6ccb4a7feb0727e2243a36d8b2ba8e024661bd))
+* **mcpmeta:** a partial result's footer survives the wrapper re-shape ([#827](https://github.com/anatolykoptev/vaelor/issues/827)) ([#991](https://github.com/anatolykoptev/vaelor/issues/991)) ([406c85c](https://github.com/anatolykoptev/vaelor/commit/406c85cb81bbe23ab11ab195d4d8fb97dd8321a7))
+
 ## [1.76.1](https://github.com/anatolykoptev/vaelor/compare/v1.76.0...v1.76.1) (2026-11-25)
 
 
