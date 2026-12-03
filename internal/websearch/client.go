@@ -3,16 +3,26 @@
 package websearch
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"strings"
 	"time"
-
-	"github.com/anatolykoptev/vaelor/internal/httputil"
 )
 
-const httpTimeout = 15 * time.Second
+const (
+	httpTimeout      = 15 * time.Second
+	maxResponseBytes = 2 << 20
+
+	// toolName is the go-search MCP tool used for discovery. go-search renamed
+	// smart_search to research on 2026-04-03 (no alias); depth=fast returns the
+	// same SmartSearchOutput with a sources[] list. A consumer key for this client
+	// must allow exactly this tool.
+	toolName = "research"
+)
 
 // Client calls go-search MCP server via HTTP.
 type Client struct {
@@ -90,10 +100,10 @@ type mcpContent struct {
 	Text string `json:"text"`
 }
 
-// Search calls go-search smart_search with depth=fast and returns raw results.
-// The JSON-RPC envelope is built/parsed here; the HTTP transport (marshal,
-// POST, decode) delegates to httputil.Client to avoid duplicating that
-// plumbing (mirrors jaegerclient/promclient/dozorclient).
+// Search calls go-search's research tool with depth=fast and returns the
+// source list. go-search's MCP endpoint replies as an SSE stream
+// ("event: message\ndata: {json}") and requires both content types in Accept,
+// so this does not use the JSON-only httputil client.
 func (c *Client) Search(ctx context.Context, query string) ([]Result, error) {
 	args, err := json.Marshal(map[string]string{
 		"query": query,
@@ -103,21 +113,42 @@ func (c *Client) Search(ctx context.Context, query string) ([]Result, error) {
 		return nil, fmt.Errorf("websearch: marshal args: %w", err)
 	}
 
-	reqBody := mcpRequest{
+	body, err := json.Marshal(mcpRequest{
 		JSONRPC: "2.0",
 		ID:      1,
 		Method:  "tools/call",
-		Params:  mcpParams{Name: "smart_search", Arguments: args},
+		Params:  mcpParams{Name: toolName, Arguments: args},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("websearch: marshal request: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL, bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("websearch: build request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+
+	resp, err := c.httpClient.Do(req) //nolint:gosec // baseURL is operator config (GO_SEARCH_URL)
+	if err != nil {
+		return nil, fmt.Errorf("websearch: request: %w", err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("websearch: go-search returned status %d", resp.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	if err != nil {
+		return nil, fmt.Errorf("websearch: read response: %w", err)
 	}
 
 	var mcpResp mcpResponse
-	var hopts []httputil.Option
-	if c.token != "" {
-		hopts = append(hopts, httputil.WithHeader("Authorization", "Bearer "+c.token))
-	}
-	hc := httputil.NewWithHTTPClient(c.baseURL, c.httpClient, hopts...)
-	if err := hc.PostJSON(ctx, "", reqBody, &mcpResp); err != nil {
-		return nil, fmt.Errorf("websearch: %w", err)
+	if err := json.Unmarshal(sseData(raw), &mcpResp); err != nil {
+		return nil, fmt.Errorf("websearch: decode response: %w", err)
 	}
 	if mcpResp.Error != nil {
 		return nil, fmt.Errorf("websearch: mcp error: %s", mcpResp.Error.Message)
@@ -146,4 +177,19 @@ func extractResults(mcpResp mcpResponse) ([]Result, error) {
 		return results, nil
 	}
 	return nil, nil
+}
+
+// sseData returns the JSON payload of the first "data:" line of an SSE frame,
+// or raw unchanged when it is already plain JSON.
+func sseData(raw []byte) []byte {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 && trimmed[0] == '{' {
+		return trimmed
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if rest, ok := strings.CutPrefix(line, "data:"); ok {
+			return []byte(strings.TrimSpace(rest))
+		}
+	}
+	return trimmed
 }

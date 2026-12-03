@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -139,5 +140,44 @@ func TestSearchSendsBearerToken(t *testing.T) {
 				t.Error("Authorization header must be absent when token unset")
 			}
 		})
+	}
+}
+
+// TestSearchCallsExistingToolOverSSE: the fake go-search answers only the real
+// tool name ("research", smart_search was renamed away on 2026-04-03) and only
+// when Accept carries both content types, replying as go-search does, in SSE.
+func TestSearchCallsExistingToolOverSSE(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		accept := r.Header.Get("Accept")
+		if !strings.Contains(accept, "application/json") || !strings.Contains(accept, "text/event-stream") {
+			http.Error(w, "Accept must carry both", http.StatusBadRequest)
+			return
+		}
+		var req mcpRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad body", http.StatusBadRequest)
+			return
+		}
+		if req.Params.Name != "research" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"message\":\"unknown tool\"}}\n\n"))
+			return
+		}
+		text, _ := json.Marshal(searchOutput{Sources: []sourceItem{{Title: "r", URL: "https://github.com/a/b"}}})
+		frame, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{
+			"content": []map[string]any{{"type": "text", "text": string(text)}},
+		}})
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("event: message\ndata: " + string(frame) + "\n\n"))
+	}))
+	defer srv.Close()
+
+	got, err := NewClient(srv.URL).Search(context.Background(), "q")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 1 || got[0].URL != "https://github.com/a/b" {
+		t.Fatalf("results = %+v", got)
 	}
 }
