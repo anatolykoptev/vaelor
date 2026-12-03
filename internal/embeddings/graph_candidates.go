@@ -5,11 +5,12 @@ package embeddings
 //
 // GraphCandidates proposes candidates from three sub-generators:
 //
-//	(a) Domain-relevant symbols ranked by PageRank — one AGE round-trip; queries
-//	    symbols whose name OR file contains a query keyword, ordered by pagerank DESC.
-//	    This is the corrected design: start from query-relevant symbols and rank by
-//	    PageRank, rather than starting from the global top-PageRank batch (which is
-//	    generic infrastructure: Write, Error, Close, etc.) and filtering by name.
+//	(a) Domain-relevant symbols ranked by query-seeded Personalized PageRank —
+//	    two AGE round-trips; queries symbols whose name OR file contains a query
+//	    keyword, then ranks those candidates over the CALLS graph. This is the
+//	    corrected design: start from query-relevant symbols rather than starting
+//	    from the global top-PageRank batch (which is generic infrastructure:
+//	    Write, Error, Close, etc.) and filtering by name.
 //	(b) 2-hop CALLS neighbors of the strongest dense seeds — bounded by maxHops and
 //	    fanOutCap to prevent combinatorial blow-up on dense call-hubs.
 //	(c) Same-community members of the top dense seed — community is a vertex property
@@ -21,12 +22,14 @@ package embeddings
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/anatolykoptev/vaelor/internal/strutil"
 
 	"github.com/anatolykoptev/vaelor/internal/graphx"
+	"github.com/anatolykoptev/vaelor/internal/ranking"
 )
 
 // graphRowColsExt is the number of columns returned by the extended graph arm
@@ -57,6 +60,20 @@ const defaultGraphTopSeeds = 3
 // defaultGraphTopK is the maximum total candidates returned from GraphCandidates
 // when GraphCandidatesOpts.TopK is unset.
 const defaultGraphTopK = 20
+
+const (
+	graphRowColsCallEdge    = 4
+	graphPPRSeedWeight      = 50.0
+	graphPPRIterations      = 20
+	graphPPRDamping         = 0.85
+	graphSymbolKeySeparator = "\x1f"
+)
+
+type graphPageRankCandidate struct {
+	name string
+	file string
+	key  string
+}
 
 // GraphCandidatesOpts controls the graph-candidate generation.
 // Zero values use the package defaults above.
@@ -110,11 +127,11 @@ func (o *GraphCandidatesOpts) topK() int {
 // opts controls hop depth, fan-out, seed count, and topK.
 //
 // Returns nil on any AGE error — the caller falls back to 3-arm behavior.
-// Performance contract: 3 Cypher round-trips maximum (sub-arms a, b, and c).
-// Sub-arm (a) issues one AGE query: symbols whose name/file matches query keywords,
-// ordered by pagerank DESC — a single round-trip that replaces the broken
-// in-memory filter over the global top-200 batch (which yielded 0 hits because
-// the global top-200 are generic infrastructure symbols: Write, Error, Close, etc.).
+// Performance contract: sub-arm (a) issues two AGE queries — symbols whose
+// name/file matches query keywords, then the CALLS edge list used for
+// query-seeded Personalized PageRank. This replaces the broken in-memory filter
+// over the global top-200 batch (which yielded 0 hits because the global
+// top-200 are generic infrastructure symbols: Write, Error, Close, etc.).
 func (e *Expander) GraphCandidates(
 	ctx context.Context,
 	graphName string,
@@ -152,7 +169,8 @@ func buildSeedSet(seeds []SearchResult) map[string]bool {
 }
 
 // graphSubArmPageRank queries AGE for symbols relevant to the query keywords,
-// ranked by pagerank descending. One AGE round-trip.
+// then ranks them by query-seeded Personalized PageRank over the CALLS graph.
+// Two AGE round-trips.
 //
 // Design rationale: the previous implementation filtered the global top-200 PageRank
 // batch by name-substring match. The top-200 are generic infrastructure symbols
@@ -160,8 +178,10 @@ func buildSeedSet(seeds []SearchResult) map[string]bool {
 // query keywords (embed, gate, fusion, rrf, …) — yielding 0 hits on every query.
 //
 // Corrected design: start from query-relevant symbols (name OR file contains a
-// keyword) and rank them by pagerank. This surfaces the most-important symbols
-// among those actually related to the query domain.
+// keyword), use them as personalization seeds, and rank them by their weighted
+// CALLS topology. This surfaces the most-connected symbols among those actually
+// related to the query domain. The stored pagerank order remains the tie/fallback
+// order when the CALLS edge query is unavailable.
 //
 // Keywords are injected as safe OR-joined toLower() CONTAINS predicates. The
 // primary injection guard is lextoken.KeywordTokenize, which upstream reduces
@@ -198,11 +218,9 @@ func (e *Expander) graphSubArmPageRank(
 
 	rows := e.execCypherN(ctx, graphName, cypher, "name agtype, file agtype")
 
-	var hits []GraphHit
+	candidates := make([]graphPageRankCandidate, 0, len(rows))
+	candidateSeen := make(map[string]bool, len(rows))
 	for _, row := range rows {
-		if len(hits) >= limit {
-			break
-		}
 		if len(row) < graphRowColsPR {
 			continue
 		}
@@ -211,17 +229,87 @@ func (e *Expander) graphSubArmPageRank(
 		if name == "" || file == "" {
 			continue
 		}
-		key := file + ":" + name
+		key := graphPageRankSymbolKey(file, name)
+		if candidateSeen[key] {
+			continue
+		}
+		candidateSeen[key] = true
+		candidates = append(candidates, graphPageRankCandidate{name: name, file: file, key: key})
+	}
+
+	if scores := e.querySeededPageRankScores(ctx, graphName, candidates); scores != nil {
+		sort.SliceStable(candidates, func(i, j int) bool {
+			return scores[candidates[i].key] > scores[candidates[j].key]
+		})
+	}
+
+	var hits []GraphHit
+	for _, candidate := range candidates {
+		if len(hits) >= limit {
+			break
+		}
+		key := candidate.file + ":" + candidate.name
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
 		hits = append(hits, GraphHit{
-			FilePath:   file,
-			SymbolName: name,
+			FilePath:   candidate.file,
+			SymbolName: candidate.name,
 		})
 	}
 	return hits
+}
+
+func graphPageRankSymbolKey(file, name string) string {
+	return file + graphSymbolKeySeparator + name
+}
+
+func (e *Expander) querySeededPageRankScores(
+	ctx context.Context,
+	graphName string,
+	candidates []graphPageRankCandidate,
+) map[string]float64 {
+	if len(candidates) < 2 {
+		return nil
+	}
+
+	rows := e.execCypherN(ctx, graphName,
+		`MATCH (a:Symbol)-[:CALLS]->(b:Symbol) RETURN a.name, a.file, b.name, b.file`,
+		"aname agtype, afile agtype, bname agtype, bfile agtype")
+	if len(rows) == 0 {
+		return nil
+	}
+
+	graph := make(map[string]map[string]float64)
+	seeds := make(map[string]float64, len(candidates))
+	for _, candidate := range candidates {
+		if graph[candidate.key] == nil {
+			graph[candidate.key] = make(map[string]float64)
+		}
+		seeds[candidate.key] = graphPPRSeedWeight
+	}
+
+	for _, row := range rows {
+		if len(row) < graphRowColsCallEdge {
+			continue
+		}
+		callerName := strutil.UnquoteAgtype(row[0])
+		callerFile := strutil.UnquoteAgtype(row[1])
+		calleeName := strutil.UnquoteAgtype(row[2])
+		calleeFile := strutil.UnquoteAgtype(row[3])
+		if callerName == "" || callerFile == "" || calleeName == "" || calleeFile == "" {
+			continue
+		}
+		callerKey := graphPageRankSymbolKey(callerFile, callerName)
+		calleeKey := graphPageRankSymbolKey(calleeFile, calleeName)
+		if graph[callerKey] == nil {
+			graph[callerKey] = make(map[string]float64)
+		}
+		graph[callerKey][calleeKey]++
+	}
+
+	return ranking.WeightedPersonalizedPageRank(graph, seeds, graphPPRIterations, graphPPRDamping)
 }
 
 // graphSubArmCalls runs a CALLS*1..N Cypher query for the top-N dense seeds,
