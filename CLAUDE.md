@@ -106,6 +106,7 @@
 | `GITLAB_TOKEN` | optional | GitLab API token (`PRIVATE-TOKEN` header) |
 | `GITLAB_URL` | optional | Self-hosted GitLab base URL (default: `https://gitlab.com`) |
 | `GO_SEARCH_URL` | optional | go-search MCP endpoint for web search (e.g. `http://go-search:8890/mcp`) |
+| `GO_SEARCH_TOKEN` | optional | go-search consumer bearer key, sent as `Authorization: Bearer`; required once go-search enforces MCP auth |
 | `SOURCEGRAPH_URL` | `https://sourcegraph.com` | Sourcegraph instance for the `engine` fallback in `github_code_search`. `off`/`none`/`disabled` disables it. |
 | `SOURCEGRAPH_TOKEN` | optional | Sourcegraph access token; empty = anonymous public-index access |
 | `GO_WOWA_BASE_URL` | optional | go-wowa API base (e.g. `http://go-wowa:8906`). Enables the `blackbird` engine in `github_code_search` — github.com web search via a logged-in browser session (full coverage, `symbol:`/`is:`/`NOT`/regex). `off` disables. |

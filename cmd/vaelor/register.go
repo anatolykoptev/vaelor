@@ -504,7 +504,7 @@ func buildWebSearchClient(cfg Config) *websearch.Client {
 	if cfg.GoSearchURL == "" {
 		return nil
 	}
-	return websearch.NewClient(cfg.GoSearchURL)
+	return websearch.NewClient(cfg.GoSearchURL, websearch.WithToken(cfg.GoSearchToken))
 }
 
 // buildOxCodesClient creates an ox-codes client if configured.
