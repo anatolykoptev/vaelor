@@ -55,6 +55,7 @@ type enrichedRepo struct {
 	LastPush    string
 	Archived    bool
 	Readme      string
+	metaFetched bool
 }
 
 // registerRepoSearch registers the repo_search MCP tool.
