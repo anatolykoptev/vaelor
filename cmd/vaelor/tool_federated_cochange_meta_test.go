@@ -59,9 +59,6 @@ func TestMarshalFedResult_MeasuresOnCopy(t *testing.T) {
 // worker (kickFedBackground) through the small seam and asserts the stored cache
 // entry keeps a zero-value envelope — the poll path is what measures duration.
 func TestFederatedCoChangeBackground_StoresZeroEnvelope(t *testing.T) {
-	if testing.Short() {
-		t.Skip("heavy integration test; runs in the nightly full suite (make test)")
-	}
 	t.Cleanup(federatedCoChangeCache.clear)
 	federatedCoChangeCache.clear()
 
