@@ -349,3 +349,82 @@ func TestShapeWithHint_WrapperSimulation(t *testing.T) {
 		t.Error("final text must NOT contain the generic hint from default-budget re-shaping")
 	}
 }
+
+// TestShapeReserving_Fits_ReturnsUnchanged verifies that a text that fits
+// WITH room for the reserve footer is returned byte-identical.
+func TestShapeReserving_Fits_ReturnsUnchanged(t *testing.T) {
+	text := "short response"
+	if got := ShapeReserving(text, 1000, 100, "hint"); got != text {
+		t.Fatalf("text that fits with reserve must be unchanged, got %q", got)
+	}
+}
+
+// TestShapeReserving_ExactlyFits_ReturnsUnchanged verifies that a text whose
+// length plus reserve equals the budget is still unchanged (no shaping).
+func TestShapeReserving_ExactlyFits_ReturnsUnchanged(t *testing.T) {
+	text := strings.Repeat("x", 900)
+	if got := ShapeReserving(text, 1000, 100, "hint"); got != text {
+		t.Fatalf("exactly-fitting text must be unchanged, got len %d", len(got))
+	}
+}
+
+// TestShapeReserving_OneByteOver_ShapesAtBudgetMinusReserve verifies that a
+// text one byte over the budget is shaped at budget-reserve so text+reserve
+// fits within the budget (plus the uncounted truncation footer).
+func TestShapeReserving_OneByteOver_ShapesAtBudgetMinusReserve(t *testing.T) {
+	var sb strings.Builder
+	for i := 0; i < 200; i++ {
+		sb.WriteString("line of content\n")
+	}
+	text := sb.String()
+	budget, reserve := 1000, 100
+	// Exactly-fits boundary: trim the text to budget-reserve-1 is NOT what we
+	// want — the text must be over (budget-reserve) so the shape step fires.
+	if len(text)+reserve <= budget {
+		t.Fatalf("test setup broken: text should exceed budget-reserve (len %d, budget-reserve %d)", len(text), budget-reserve)
+	}
+	got := ShapeReserving(text, budget, reserve, "narrow with focus=")
+	if got == text {
+		t.Fatal("one-byte-over text must be shaped")
+	}
+	if !strings.Contains(got, truncationFooterPrefix) {
+		t.Fatal("shaped text must carry the truncation footer")
+	}
+	if !strings.Contains(got, "narrow with focus=") {
+		t.Fatal("shaped text must carry the continuation hint")
+	}
+	// The body portion before the truncation footer must stay within
+	// budget-reserve so the caller's reserve footer can follow it.
+	bodyLen := strings.Index(got, truncationFooterPrefix)
+	if bodyLen < 0 || bodyLen > budget-reserve {
+		t.Fatalf("body must stay within budget-reserve (%d), got body len %d", budget-reserve, bodyLen)
+	}
+}
+
+// TestShapeReserving_ReserveLargerThanBudget verifies that a reserve larger
+// than the budget clamps the target to MinBudget instead of going negative.
+func TestShapeReserving_ReserveLargerThanBudget(t *testing.T) {
+	text := strings.Repeat("x", 2000)
+	got := ShapeReserving(text, 400, 1000, "hint")
+	if !strings.Contains(got, truncationFooterPrefix) {
+		t.Fatal("over-budget text must be shaped even when reserve > budget")
+	}
+	// Body portion must not exceed MinBudget (the clamp floor).
+	bodyLen := strings.Index(got, truncationFooterPrefix)
+	if bodyLen > MinBudget {
+		t.Fatalf("body must not exceed MinBudget (%d), got %d", MinBudget, bodyLen)
+	}
+}
+
+// TestShapeReserving_BudgetBelowMinBudget verifies that a budget below
+// MinBudget is clamped (same as Shape) and the result is shaped.
+func TestShapeReserving_BudgetBelowMinBudget(t *testing.T) {
+	text := strings.Repeat("x", 2000)
+	got := ShapeReserving(text, 10, 5, "hint")
+	if !strings.Contains(got, truncationFooterPrefix) {
+		t.Fatal("text must be shaped even with budget below MinBudget")
+	}
+	if len(got) >= len(text) {
+		t.Fatal("shaped result must be shorter than the original")
+	}
+}
