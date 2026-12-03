@@ -336,7 +336,11 @@ func validateGoCacheRoot(dir string) error {
 	if clean == string(os.PathSeparator) {
 		return errors.New("refusing filesystem root")
 	}
-	if home, err := os.UserHomeDir(); err == nil && clean == filepath.Clean(home) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return errors.New("cannot determine the home directory; refusing to trim")
+	}
+	if clean == filepath.Clean(home) {
 		return errors.New("refusing the home directory")
 	}
 	f, err := os.Open(filepath.Join(clean, "README"))
