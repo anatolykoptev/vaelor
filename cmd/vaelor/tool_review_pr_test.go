@@ -325,3 +325,55 @@ func TestRecordDryRunLearnings(t *testing.T) {
 		t.Errorf("suggestion missing prior flag: %q", result.Risk.Suggestions[0])
 	}
 }
+
+// Mutation: tool_review_pr.go recordDryRunLearnings, slug := input.Repo (no learningsRepoKey) -> the URL case fails.
+func TestRecordDryRunLearnings_NormalisesURLRepo(t *testing.T) {
+	mkResult := func() *review.DeltaResult {
+		return &review.DeltaResult{
+			ChangedSymbols: []review.ChangedSymbol{
+				{Symbol: &parser.Symbol{Name: "Foo"}},
+			},
+			Risk: review.RiskGuidance{RiskLevel: "low"},
+		}
+	}
+
+	// URL input -> normalised owner/repo for learnings key and PR URL.
+	spy := &spyDryRunStore{}
+	result := mkResult()
+	recordDryRunLearnings(context.Background(), spy, ReviewPRInput{Repo: "https://github.com/owner/repo", PR: 7}, result)
+	if len(spy.upserts) != 1 {
+		t.Fatalf("want 1 upsert, got %d", len(spy.upserts))
+	}
+	if spy.upserts[0].Repo != "owner/repo" {
+		t.Errorf("upsert Repo = %q, want owner/repo", spy.upserts[0].Repo)
+	}
+	if spy.upserts[0].PRURL != "https://github.com/owner/repo/pull/7" {
+		t.Errorf("upsert PRURL = %q, want https://github.com/owner/repo/pull/7", spy.upserts[0].PRURL)
+	}
+
+	// Bare owner/repo -> identical result.
+	spy2 := &spyDryRunStore{}
+	recordDryRunLearnings(context.Background(), spy2, ReviewPRInput{Repo: "owner/repo", PR: 7}, mkResult())
+	if len(spy2.upserts) != 1 {
+		t.Fatalf("want 1 upsert, got %d", len(spy2.upserts))
+	}
+	if spy2.upserts[0].Repo != "owner/repo" {
+		t.Errorf("bare: upsert Repo = %q, want owner/repo", spy2.upserts[0].Repo)
+	}
+	if spy2.upserts[0].PRURL != "https://github.com/owner/repo/pull/7" {
+		t.Errorf("bare: upsert PRURL = %q, want https://github.com/owner/repo/pull/7", spy2.upserts[0].PRURL)
+	}
+
+	// A value the parser rejects keeps its raw value.
+	spy3 := &spyDryRunStore{}
+	recordDryRunLearnings(context.Background(), spy3, ReviewPRInput{Repo: "not-a-valid-slug", PR: 7}, mkResult())
+	if len(spy3.upserts) != 1 {
+		t.Fatalf("want 1 upsert, got %d", len(spy3.upserts))
+	}
+	if spy3.upserts[0].Repo != "not-a-valid-slug" {
+		t.Errorf("rejected value kept raw: upsert Repo = %q, want not-a-valid-slug", spy3.upserts[0].Repo)
+	}
+	if spy3.upserts[0].PRURL != "https://github.com/not-a-valid-slug/pull/7" {
+		t.Errorf("rejected value PRURL = %q, want raw-slug URL", spy3.upserts[0].PRURL)
+	}
+}

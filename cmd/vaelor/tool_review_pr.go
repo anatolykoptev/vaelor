@@ -12,6 +12,7 @@ import (
 	"github.com/anatolykoptev/vaelor/internal/codegraph"
 	"github.com/anatolykoptev/vaelor/internal/learnings"
 	"github.com/anatolykoptev/vaelor/internal/review"
+	"github.com/anatolykoptev/vaelor/internal/slugparse"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -192,11 +193,21 @@ type dryRunLearningsStore interface {
 	Upsert(ctx context.Context, r learnings.Record) error
 }
 
+// learningsRepoKey normalises a repo slug (owner/repo or full URL) for
+// learnings keys and PR URLs. Best-effort: values the parser rejects are
+// returned unchanged (the learnings code already swallows errors).
+func learningsRepoKey(repo string) string {
+	if slug, err := slugparse.Parse(repo); err == nil {
+		return slug
+	}
+	return repo
+}
+
 // recordDryRunLearnings records the current risk level for each changed symbol
 // and appends "prior review" suggestions for any matching earlier findings.
 // Best-effort: lookup and upsert errors are swallowed.
 func recordDryRunLearnings(ctx context.Context, store dryRunLearningsStore, input ReviewPRInput, result *review.DeltaResult) {
-	slug := input.Repo
+	slug := learningsRepoKey(input.Repo)
 	for _, cs := range result.ChangedSymbols {
 		if cs.Symbol == nil {
 			continue

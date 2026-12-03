@@ -65,7 +65,7 @@ func reviewPRPost(
 	if deps.Learnings != nil {
 		persistChangedSymbols(
 			ctx, deps.Learnings,
-			input.Repo, url,
+			learningsRepoKey(input.Repo), url,
 			outcomeFromEvent(event),
 			root, result.ChangedSymbols, findings,
 		)
