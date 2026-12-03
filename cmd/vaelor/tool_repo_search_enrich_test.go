@@ -100,3 +100,10 @@ func TestEnrichRepoResults_PassesPushTopicsArchived(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildRepoSearchContextCarriesURL(t *testing.T) {
+	got := buildRepoSearchContext([]enrichedRepo{{Owner: "a", Repo: "b", URL: "https://gitlab.example.com/a/b", Stars: 1}})
+	if !strings.Contains(got, "URL: https://gitlab.example.com/a/b") {
+		t.Errorf("context missing URL line:\n%s", got)
+	}
+}

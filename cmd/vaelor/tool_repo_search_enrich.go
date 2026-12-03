@@ -95,7 +95,7 @@ func enrichRepoResults(ctx context.Context, repos []repoHit, deps analyze.Deps) 
 // enrichSingleRepo fetches metadata and README for one repo.
 func enrichSingleRepo(ctx context.Context, hit repoHit, deps analyze.Deps) enrichedRepo {
 	slug := hit.Owner + "/" + hit.Repo
-	out := enrichedRepo{Owner: hit.Owner, Repo: hit.Repo}
+	out := enrichedRepo{Owner: hit.Owner, Repo: hit.Repo, URL: hit.URL}
 
 	// Detect the forge from the hit URL; fall back to GitHub.
 	f := deps.Forges.ForURL(hit.URL)
@@ -166,6 +166,9 @@ func buildRepoSearchContext(enriched []enrichedRepo) string {
 			lang = "unknown"
 		}
 		fmt.Fprintf(&sb, "## %s (%s, %d stars)\n", slug, lang, r.Stars)
+		if r.URL != "" {
+			fmt.Fprintf(&sb, "URL: %s\n", r.URL)
+		}
 		if r.Description != "" {
 			fmt.Fprintf(&sb, "Description: %s\n", r.Description)
 		}
