@@ -181,3 +181,66 @@ func TestSearchCallsExistingToolOverSSE(t *testing.T) {
 		t.Fatalf("results = %+v", got)
 	}
 }
+
+func sseServer(t *testing.T, body string, seen *string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if seen != nil {
+			*seen = r.Header.Get("Authorization")
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// go-search answers a tool error (consumer scope, bad args) as HTTP 200 with
+// isError:true; that must surface as an error, not as an empty result set.
+func TestSearchToolErrorSurfaces(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("x", 500)
+	for _, text := range []string{"tool not permitted: research", long} {
+		frame, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{
+			"isError": true,
+			"content": []map[string]any{{"type": "text", "text": text}},
+		}})
+		srv := sseServer(t, "event: message\ndata: "+string(frame)+"\n\n", nil)
+		_, err := NewClient(srv.URL).Search(context.Background(), "q")
+		if err == nil {
+			t.Fatalf("isError result returned no error (text %.20q)", text)
+		}
+		if len(err.Error()) > 300 {
+			t.Errorf("error not bounded: %d bytes", len(err.Error()))
+		}
+		if text == "tool not permitted: research" && !strings.Contains(err.Error(), text) {
+			t.Errorf("error %q lacks tool text", err)
+		}
+	}
+}
+
+// The tool result is the LAST data frame; earlier frames (notifications) must be skipped.
+func TestSearchUsesLastSSEDataFrame(t *testing.T) {
+	t.Parallel()
+	text, _ := json.Marshal(searchOutput{Sources: []sourceItem{{Title: "r", URL: "https://github.com/a/b"}}})
+	final, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{
+		"content": []map[string]any{{"type": "text", "text": string(text)}},
+	}})
+	body := "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n" +
+		"event: message\ndata: " + string(final) + "\n\ndata:\n\n"
+	srv := sseServer(t, body, nil)
+	got, err := NewClient(srv.URL).Search(context.Background(), "q")
+	if err != nil || len(got) != 1 {
+		t.Fatalf("got %v, err %v; want the final frame's single result", got, err)
+	}
+}
+
+func TestWithTokenTrimsWhitespace(t *testing.T) {
+	t.Parallel()
+	var auth string
+	srv := sseServer(t, "data: {\"result\":{}}\n\n", &auth)
+	_, _ = NewClient(srv.URL, WithToken(" k-1\n")).Search(context.Background(), "q")
+	if auth != "Bearer k-1" {
+		t.Errorf("Authorization = %q, want %q", auth, "Bearer k-1")
+	}
+}

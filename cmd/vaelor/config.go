@@ -688,6 +688,7 @@ func loadConfig() (Config, error) {
 		AutoIndexMaxFilesPerRepo: autoIndexMaxFiles,
 		OxBrowserURL:             env.Str("OX_BROWSER_URL", ""),
 		GoSearchURL:              env.Str("GO_SEARCH_URL", ""),
+		GoSearchToken:            env.Str("GO_SEARCH_TOKEN", ""),
 		GitLabToken:              env.Str("GITLAB_TOKEN", ""),
 		GitLabURL:                env.Str("GITLAB_URL", ""),
 		SourcegraphURL:           env.Str("SOURCEGRAPH_URL", ""),

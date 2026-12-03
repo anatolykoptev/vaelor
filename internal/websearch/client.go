@@ -16,6 +16,7 @@ import (
 const (
 	httpTimeout      = 15 * time.Second
 	maxResponseBytes = 2 << 20
+	maxErrorText     = 200
 
 	// toolName is the go-search MCP tool used for discovery. go-search renamed
 	// smart_search to research on 2026-04-03 (no alias); depth=fast returns the
@@ -38,7 +39,7 @@ type Option func(*Client)
 // consumer key, GO_SEARCH_TOKEN). An empty token sends no header. The token is
 // never logged or included in errors.
 func WithToken(token string) Option {
-	return func(c *Client) { c.token = token }
+	return func(c *Client) { c.token = strings.TrimSpace(token) }
 }
 
 // NewClient creates a go-search client targeting the given MCP base URL.
@@ -89,6 +90,7 @@ type mcpParams struct {
 type mcpResponse struct {
 	Result struct {
 		Content []mcpContent `json:"content"`
+		IsError bool         `json:"isError"`
 	} `json:"result"`
 	Error *struct {
 		Message string `json:"message"`
@@ -154,6 +156,11 @@ func (c *Client) Search(ctx context.Context, query string) ([]Result, error) {
 		return nil, fmt.Errorf("websearch: mcp error: %s", mcpResp.Error.Message)
 	}
 
+	if mcpResp.Result.IsError {
+		// go-search reports tool errors (e.g. "tool not permitted: research" from
+		// consumer scope) as HTTP 200 with isError:true and a text body.
+		return nil, fmt.Errorf("websearch: tool error: %s", boundedText(mcpResp))
+	}
 	return extractResults(mcpResp)
 }
 
@@ -179,17 +186,38 @@ func extractResults(mcpResp mcpResponse) ([]Result, error) {
 	return nil, nil
 }
 
-// sseData returns the JSON payload of the first "data:" line of an SSE frame,
-// or raw unchanged when it is already plain JSON.
+// boundedText returns the first text content of a tool error, cut to
+// maxErrorText bytes so a hostile or huge body cannot bloat logs.
+func boundedText(r mcpResponse) string {
+	for _, c := range r.Result.Content {
+		if c.Type == "text" && c.Text != "" {
+			if len(c.Text) > maxErrorText {
+				return c.Text[:maxErrorText] + "..."
+			}
+			return c.Text
+		}
+	}
+	return "(no detail)"
+}
+
+// sseData returns the JSON payload of the LAST non-empty "data:" line of an SSE
+// stream (the final message carries the tool result; mirrors go-engine's
+// extractSSEData), or raw unchanged when it is already plain JSON.
 func sseData(raw []byte) []byte {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) > 0 && trimmed[0] == '{' {
 		return trimmed
 	}
+	var last string
 	for _, line := range strings.Split(string(raw), "\n") {
 		if rest, ok := strings.CutPrefix(line, "data:"); ok {
-			return []byte(strings.TrimSpace(rest))
+			if d := strings.TrimSpace(rest); d != "" {
+				last = d
+			}
 		}
 	}
-	return trimmed
+	if last == "" {
+		return trimmed
+	}
+	return []byte(last)
 }
