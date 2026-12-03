@@ -227,6 +227,16 @@ func TestNormalizePath(t *testing.T) {
 	}
 }
 
+func TestRouteKey(t *testing.T) {
+	t.Parallel()
+
+	got := RouteKey(Route{Method: "GET", Path: "https://api.example.com/users/{id}"})
+	want := "GET /users/*"
+	if got != want {
+		t.Errorf("RouteKey() = %q, want %q", got, want)
+	}
+}
+
 func TestExtractAll(t *testing.T) {
 	t.Parallel()
 

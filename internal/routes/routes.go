@@ -118,3 +118,9 @@ func NormalizePath(raw string) string {
 
 	return p
 }
+
+// RouteKey returns the canonical method + normalized path key used when
+// matching routes.
+func RouteKey(r Route) string {
+	return r.Method + " " + NormalizePath(r.Path)
+}
