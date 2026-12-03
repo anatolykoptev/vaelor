@@ -157,3 +157,81 @@ func TestDataflowFetchWindow(t *testing.T) {
 		t.Fatalf("negative inputs window = %d, want %d", got, dataflowMaxResults)
 	}
 }
+
+// TestShapedPartialResult_FooterSurvivesWrapperReshape verifies #827: a partial
+// result whose body is within ~reserve bytes of the budget must keep its
+// partial footer intact after the addTool wrapper runs — the wrapper must not
+// re-shape the combined text and cut the partial footer with a generic
+// [truncated:] footer.
+//
+// Mutation: addtool.go shapedPartialResult, use mcpmeta.Shape and drop
+// MarkBudgetApplied again -> the budget-50 and budget rows lose the partial footer.
+func TestShapedPartialResult_FooterSurvivesWrapperReshape(t *testing.T) {
+	const budget = mcpmeta.DefaultBudget
+	// Reserve: partial footer (~110 bytes) + took footer. Computed the same
+	// way the implementation does.
+	elapsed := 3 * time.Second
+	partialFooter := mcpmeta.PartialFooter("LLM stage skipped", mcpmeta.DefaultRetryAfterSeconds)
+	reserve := len(partialFooter) + len(mcpmeta.TookFooter(elapsed))
+
+	makeBody := func(n int) string {
+		// Line-structured so Shape's newline-aware cut keeps the head.
+		var sb strings.Builder
+		for sb.Len() < n {
+			sb.WriteString("line of content\n")
+		}
+		return sb.String()[:n]
+	}
+
+	for _, row := range []struct {
+		name    string
+		bodyLen int
+	}{
+		{"budget-300", budget - 300},
+		{"budget-120", budget - 120},
+		{"budget-50", budget - 50},
+		{"budget", budget},
+		{"budget+500", budget + 500},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			body := makeBody(row.bodyLen)
+			res := shapedPartialResult(body, budget, "", "LLM stage skipped", elapsed)
+			applyBudgetAndTook(res, elapsed, mcpmeta.Envelope{})
+			got := textContentOf(t, res)
+
+			if !strings.Contains(got, "partial: true") {
+				t.Fatalf("partial footer must survive the wrapper, got tail:\n%s", got[len(got)-400:])
+			}
+			if !strings.Contains(got, "retry_after_seconds:") {
+				t.Fatalf("retry hint must survive the wrapper, got tail:\n%s", got[len(got)-400:])
+			}
+			if !strings.HasSuffix(got, mcpmeta.TookFooter(elapsed)) {
+				t.Fatalf("final text must end with the took_ms footer, got tail:\n%s", got[len(got)-200:])
+			}
+			// The generic wrapper [truncated: footer is only acceptable when
+			// the reserve step itself cut the body (bodyLen+reserve > budget).
+			bodyWasCut := row.bodyLen+reserve > budget
+			if !bodyWasCut && strings.Contains(got, "[truncated:") {
+				t.Fatalf("budget-300 row must not gain a truncation footer, got:\n%s", got)
+			}
+			if len(got) > budget+400 {
+				t.Fatalf("final text must stay within budget+400, got %d bytes", len(got))
+			}
+		})
+	}
+}
+
+// TestShapedPartialResult_SmallBody_NotMarked verifies the no-op contract: a
+// body far under budget comes out as body + partial footer + took footer and
+// nothing else (the budget-applied marker is stripped by the wrapper).
+func TestShapedPartialResult_SmallBody_NotMarked(t *testing.T) {
+	body := strings.Repeat("x", 200)
+	elapsed := 5 * time.Millisecond
+	res := shapedPartialResult(body, mcpmeta.DefaultBudget, "", "LLM stage skipped", elapsed)
+	applyBudgetAndTook(res, elapsed, mcpmeta.Envelope{})
+	got := textContentOf(t, res)
+	want := body + mcpmeta.PartialFooter("LLM stage skipped", mcpmeta.DefaultRetryAfterSeconds) + mcpmeta.TookFooter(elapsed)
+	if got != want {
+		t.Fatalf("small body must come out as body + partial + took, nothing else:\n got %q\nwant %q", got, want)
+	}
+}

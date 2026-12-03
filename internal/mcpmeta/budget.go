@@ -105,6 +105,28 @@ func ShapeWithHint(text string, budget int, continuationHint string) string {
 	return Shape(text, budget, continuationHint)
 }
 
+// ShapeReserving is like Shape but reserves room for a footer that the
+// caller will append AFTER the shape step (e.g. the partial footer + took_ms
+// tag of shapedPartialResult). When len(text)+reserve <= budget the text
+// fits with room to spare, so it is returned unchanged. Otherwise the text
+// is shaped at budget-reserve (never below MinBudget) so that the shaped
+// body plus the reserve-byte footer still ends within budget.
+//
+// Note: Shape appends its own continuation footer, which is NOT counted
+// against the budget (same as Shape) — the final result may therefore exceed
+// budget by the truncation footer's length (~60-120 bytes). Callers that
+// need a hard ceiling must subtract that slack from reserve.
+func ShapeReserving(text string, budget, reserve int, continuationHint string) string {
+	if budget <= 0 || len(text)+reserve <= budget {
+		return text
+	}
+	target := budget - reserve
+	if target < MinBudget {
+		target = MinBudget
+	}
+	return Shape(text, target, continuationHint)
+}
+
 // IsShaped reports whether text already carries a truncation footer emitted
 // by Shape, or a budget-applied marker emitted by ShapeWithHint. Used by the
 // addTool wrapper to skip double-shaping when a tool handler already applied
