@@ -145,6 +145,11 @@ type Config struct {
 	// Empty means web search is disabled in repo_search.
 	GoSearchURL string
 
+	// GoSearchToken is the go-search consumer bearer key sent on every
+	// GoSearchURL call (required once go-search runs MCP_AUTH_MODE=enforce).
+	// Empty = no Authorization header. Env: GO_SEARCH_TOKEN. Never logged.
+	GoSearchToken string
+
 	// GitLabToken is the optional GitLab API token (PRIVATE-TOKEN).
 	GitLabToken string
 

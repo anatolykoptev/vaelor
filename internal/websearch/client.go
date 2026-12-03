@@ -18,14 +18,29 @@ const httpTimeout = 15 * time.Second
 type Client struct {
 	baseURL    string
 	httpClient *http.Client
+	token      string // bearer consumer key; empty = no Authorization header
+}
+
+// Option configures a Client.
+type Option func(*Client)
+
+// WithToken sends "Authorization: Bearer <token>" on every request (go-search
+// consumer key, GO_SEARCH_TOKEN). An empty token sends no header. The token is
+// never logged or included in errors.
+func WithToken(token string) Option {
+	return func(c *Client) { c.token = token }
 }
 
 // NewClient creates a go-search client targeting the given MCP base URL.
-func NewClient(baseURL string) *Client {
-	return &Client{
+func NewClient(baseURL string, opts ...Option) *Client {
+	c := &Client{
 		baseURL:    baseURL,
 		httpClient: &http.Client{Timeout: httpTimeout},
 	}
+	for _, o := range opts {
+		o(c)
+	}
+	return c
 }
 
 // Result is a single web search result.
@@ -96,7 +111,11 @@ func (c *Client) Search(ctx context.Context, query string) ([]Result, error) {
 	}
 
 	var mcpResp mcpResponse
-	hc := httputil.NewWithHTTPClient(c.baseURL, c.httpClient)
+	var hopts []httputil.Option
+	if c.token != "" {
+		hopts = append(hopts, httputil.WithHeader("Authorization", "Bearer "+c.token))
+	}
+	hc := httputil.NewWithHTTPClient(c.baseURL, c.httpClient, hopts...)
 	if err := hc.PostJSON(ctx, "", reqBody, &mcpResp); err != nil {
 		return nil, fmt.Errorf("websearch: %w", err)
 	}

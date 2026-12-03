@@ -108,3 +108,36 @@ func TestSearchEmptyResults(t *testing.T) {
 		t.Errorf("expected 0 results, got %d", len(results))
 	}
 }
+
+func TestSearchSendsBearerToken(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, token, want string
+	}{
+		{"set", "k-123", "Bearer k-123"},
+		{"unset", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var got string
+			var present bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				got = r.Header.Get("Authorization")
+				_, present = r.Header["Authorization"]
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(mcpResponse{})
+			}))
+			defer srv.Close()
+
+			if _, err := NewClient(srv.URL, WithToken(tc.token)).Search(context.Background(), "q"); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("Authorization = %q, want %q", got, tc.want)
+			}
+			if tc.token == "" && present {
+				t.Error("Authorization header must be absent when token unset")
+			}
+		})
+	}
+}
