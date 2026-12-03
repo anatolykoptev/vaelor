@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"context"
 	_ "embed"
 
 	sitter "github.com/smacker/go-tree-sitter"
@@ -52,7 +53,7 @@ func remapCallLines(calls []CallSite, lineMap []uint32) []CallSite {
 // (Astro, Svelte) run the delegated grammar over the SCRIPT region ONLY, so the
 // template body is served solely by MarkupCalls — one producer per region, no
 // duplicate/garbled edges from parsing the raw non-TS file.
-func scriptRegionCalls(path string, vs *preproc.VirtualSource, ps *sitter.Parser) []CallSite {
+func scriptRegionCalls(ctx context.Context, path string, vs *preproc.VirtualSource, ps *sitter.Parser) []CallSite {
 	if vs == nil || len(vs.Code) == 0 {
 		return nil
 	}
@@ -61,7 +62,7 @@ func scriptRegionCalls(path string, vs *preproc.VirtualSource, ps *sitter.Parser
 		return nil
 	}
 
-	root, closeTree, err := parseTree(caps.SitterLanguage, vs.Code, ps)
+	root, closeTree, err := parseTree(ctx, caps.SitterLanguage, vs.Code, ps)
 	if err != nil {
 		return nil
 	}
@@ -89,7 +90,7 @@ func scriptRegionCalls(path string, vs *preproc.VirtualSource, ps *sitter.Parser
 // via remapCallLines; padding lines are dropped. This mirrors the
 // collectRuneSymbols / parseSvelteWithRunes post-parse-classifier precedent (operate
 // on the original src via a VirtualSource, remap afterwards).
-func markupExprReparse(path string, vs *preproc.VirtualSource, ps *sitter.Parser) []CallSite {
+func markupExprReparse(ctx context.Context, path string, vs *preproc.VirtualSource, ps *sitter.Parser) []CallSite {
 	if vs == nil || len(vs.Code) == 0 {
 		return nil
 	}
@@ -98,7 +99,7 @@ func markupExprReparse(path string, vs *preproc.VirtualSource, ps *sitter.Parser
 		return nil
 	}
 
-	root, closeTree, err := parseTree(lang, vs.Code, ps)
+	root, closeTree, err := parseTree(ctx, lang, vs.Code, ps)
 	if err != nil {
 		return nil
 	}
@@ -116,7 +117,7 @@ func markupExprReparse(path string, vs *preproc.VirtualSource, ps *sitter.Parser
 // calls come from the extracted frontmatter + <script> VirtualSource, clean and
 // line-remapped — never a raw CallsQuery over the .astro file.
 func (h *astroHandler) ScriptCalls(path string, src []byte, opts ParseOpts) []CallSite {
-	return scriptRegionCalls(path, preproc.ExtractAstro(src), opts.Parser)
+	return scriptRegionCalls(opts.Ctx, path, preproc.ExtractAstro(src), opts.Parser)
 }
 
 // MarkupCalls satisfies markupCallSource (see calls.go): the Astro handler's
@@ -126,14 +127,14 @@ func (h *astroHandler) ScriptCalls(path string, src []byte, opts ParseOpts) []Ca
 // handlers). opts.Parser is honored when non-nil so callers can reuse a parser
 // across files; the markup reparse is still language-fixed to TSX.
 func (h *astroHandler) MarkupCalls(path string, src []byte, opts ParseOpts) []CallSite {
-	return markupExprReparse(path, preproc.ExtractMarkupExprs(src), opts.Parser)
+	return markupExprReparse(opts.Ctx, path, preproc.ExtractMarkupExprs(src), opts.Parser)
 }
 
 // ScriptCalls satisfies scriptCallSource (see calls.go) for Svelte: script-region
 // calls come from the extracted <script>/<script module> VirtualSource, clean and
 // line-remapped — never a raw CallsQuery over the .svelte file.
 func (h *svelteHandler) ScriptCalls(path string, src []byte, opts ParseOpts) []CallSite {
-	return scriptRegionCalls(path, preproc.ExtractSvelte(src), opts.Parser)
+	return scriptRegionCalls(opts.Ctx, path, preproc.ExtractSvelte(src), opts.Parser)
 }
 
 // MarkupCalls satisfies markupCallSource (see calls.go) for Svelte: the template
@@ -145,7 +146,7 @@ func (h *svelteHandler) ScriptCalls(path string, src []byte, opts ParseOpts) []C
 // (the raw CallsQuery is not run for scriptCallSource handlers). opts.Parser is
 // honored when non-nil so callers can reuse a parser across files.
 func (h *svelteHandler) MarkupCalls(path string, src []byte, opts ParseOpts) []CallSite {
-	return markupExprReparse(path, preproc.ExtractSvelteMarkupExprs(src), opts.Parser)
+	return markupExprReparse(opts.Ctx, path, preproc.ExtractSvelteMarkupExprs(src), opts.Parser)
 }
 
 // ScriptCalls satisfies scriptCallSource (see calls.go) for Vue (issue #409):
@@ -164,7 +165,7 @@ func (h *svelteHandler) MarkupCalls(path string, src []byte, opts ParseOpts) []C
 // leak impossible, while producing byte-identical calls to the old path on every
 // valid Vue SFC.
 func (h *vueHandler) ScriptCalls(path string, src []byte, opts ParseOpts) []CallSite {
-	return scriptRegionCalls(path, preproc.ExtractVue(src), opts.Parser)
+	return scriptRegionCalls(opts.Ctx, path, preproc.ExtractVue(src), opts.Parser)
 }
 
 // MarkupCalls satisfies markupCallSource (see calls.go) for Vue. It returns nil:

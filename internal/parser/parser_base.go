@@ -58,7 +58,7 @@ func (p *parserBase) Parse(path string, src []byte, opts ParseOpts) (*ParseResul
 		return fallbackParse(path, src, p.lang), nil
 	}
 
-	root, closeTree, err := parseTree(p.caps.SitterLanguage, src, opts.Parser)
+	root, closeTree, err := parseTree(opts.Ctx, p.caps.SitterLanguage, src, opts.Parser)
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
@@ -119,14 +119,21 @@ func mustCompileQuery(src []byte, lang *sitter.Language, name string) *sitter.Qu
 // compiled from the same *sitter.Language at handler init() (mustCompileQuery),
 // so a non-nil query implies a non-nil SitterLanguage for every registered
 // handler today. This helper does not re-check lang itself.
-func parseTree(lang *sitter.Language, code []byte, ps *sitter.Parser) (root *sitter.Node, closeFn func(), err error) {
+func parseTree(ctx context.Context, lang *sitter.Language, code []byte, ps *sitter.Parser) (root *sitter.Node, closeFn func(), err error) {
 	ownParser := ps == nil
 	if ps == nil {
 		ps = sitter.NewParser()
 	}
 	ps.SetLanguage(lang)
 
-	tree, err := ps.ParseCtx(context.Background(), nil, code)
+	// A nil ctx means the caller carries no cancellation: fall back to
+	// context.Background(), whose Done() is nil — smacker then spawns no
+	// watcher goroutine, keeping the zero-overhead parse this helper had
+	// before the ctx was threaded (issue #403).
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tree, err := ps.ParseCtx(ctx, nil, code)
 	if err != nil {
 		if ownParser {
 			ps.Close()
