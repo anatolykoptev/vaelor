@@ -214,6 +214,11 @@ func TestShapedPartialResult_FooterSurvivesWrapperReshape(t *testing.T) {
 			if !bodyWasCut && strings.Contains(got, "[truncated:") {
 				t.Fatalf("budget-300 row must not gain a truncation footer, got:\n%s", got)
 			}
+			// And when the reserve does not fit, the body itself must be cut
+			// (with its notice): plain Shape would leave it whole here.
+			if bodyWasCut && !strings.Contains(got, "[truncated:") {
+				t.Fatalf("body+reserve over budget: the body must be cut with a truncation notice, got tail:\n%s", got[len(got)-400:])
+			}
 			if len(got) > budget+400 {
 				t.Fatalf("final text must stay within budget+400, got %d bytes", len(got))
 			}
