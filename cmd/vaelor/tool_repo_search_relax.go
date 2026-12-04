@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"sync"
 
@@ -47,6 +48,7 @@ func webSearchMultiQuery(ctx context.Context, query string, client *websearch.Cl
 			defer wg.Done()
 			results, err := client.Search(ctx, q)
 			if err != nil {
+				slog.Warn("repo_search: web search failed", slog.String("query", q), slog.Any("error", err))
 				return
 			}
 			var hits []repoHit
