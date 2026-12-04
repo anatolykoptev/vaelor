@@ -46,17 +46,18 @@ type repoHit struct {
 
 // enrichedRepo holds enriched repo data.
 type enrichedRepo struct {
-	Owner       string
-	Repo        string
-	URL         string
-	Description string
-	Stars       int
-	Language    string
-	Topics      []string
-	LastPush    string
-	Archived    bool
-	Readme      string
-	metaFetched bool
+	Owner              string
+	Repo               string
+	URL                string
+	Description        string
+	Stars              int
+	Language           string
+	Topics             []string
+	LastPush           string
+	LastPushIsActivity bool
+	Archived           bool
+	Readme             string
+	metaFetched        bool
 }
 
 // registerRepoSearch registers the repo_search MCP tool.

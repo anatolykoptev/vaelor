@@ -118,6 +118,7 @@ func enrichSingleRepo(ctx context.Context, hit repoHit, deps analyze.Deps) enric
 		out.Stars = meta.Stars
 		out.Language = meta.Language
 		out.LastPush = meta.PushedAt
+		out.LastPushIsActivity = f.Kind() == forge.GitLab
 		out.Topics = meta.Topics
 		out.Archived = meta.Archived
 	}()
@@ -178,7 +179,11 @@ func buildRepoSearchContext(enriched []enrichedRepo) string {
 			fmt.Fprintf(&sb, "Topics: %s\n", strings.Join(r.Topics, ", "))
 		}
 		if r.LastPush != "" {
-			fmt.Fprintf(&sb, "Last push: %s\n", r.LastPush)
+			label := "Last push"
+			if r.LastPushIsActivity {
+				label = "Last activity"
+			}
+			fmt.Fprintf(&sb, "%s: %s\n", label, r.LastPush)
 		}
 		if r.Archived {
 			sb.WriteString("Status: ARCHIVED\n")
