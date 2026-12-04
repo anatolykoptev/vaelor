@@ -102,3 +102,35 @@ func TestEnrichFromCargoLock_ReadsLockAtCloneRoot(t *testing.T) {
 		t.Fatalf("version = %q, want 1.0.200 from the clone-root Cargo.lock", deps[0].Version)
 	}
 }
+
+// A scan path that enters another checkout through a symlink must resolve to
+// the checkout it really lives in: ascending the lexical path would find the
+// symlink's own parent checkout and read that checkout's lockfile.
+//
+// Mutation: realPath returns p unchanged -> the version is 1.0.1 (the wrong
+// checkout's lock) and this test goes RED.
+func TestEnrichFromCargoLock_SymlinkedScanPathUsesRealCheckout(t *testing.T) {
+	lock := func(v string) string {
+		return "[[package]]\nname = \"serde\"\nversion = \"" + v + "\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n\n"
+	}
+	base := t.TempDir()
+	outer := filepath.Join(base, "outer") // the checkout the symlink sits in
+	inner := filepath.Join(base, "real")  // the checkout the scan path really enters
+	for _, d := range []string{filepath.Join(outer, ".git"), filepath.Join(inner, ".git"), filepath.Join(inner, "pkg")} {
+		if err := os.MkdirAll(d, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fsutiltest.WriteFile(t, outer, "Cargo.lock", lock("1.0.1"))
+	fsutiltest.WriteFile(t, inner, "Cargo.lock", lock("2.0.0"))
+	if err := os.Symlink(filepath.Join(inner, "pkg"), filepath.Join(outer, "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	root := filepath.Join(outer, "link")
+	deps := []Dependency{{Name: "serde", Version: "1.0", Language: langRust}}
+	enrichFromCargoLock(root, filepath.Join(root, "Cargo.toml"), deps)
+	if deps[0].Version != "2.0.0" {
+		t.Fatalf("version = %q, want 2.0.0 from the checkout the scan path really enters", deps[0].Version)
+	}
+}

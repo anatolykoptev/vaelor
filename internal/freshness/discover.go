@@ -1,6 +1,7 @@
 package freshness
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,10 +116,21 @@ func enrichFromCargoLock(root, cargoTomlPath string, deps []Dependency) {
 	EnrichWithCargoLock(deps, resolved)
 }
 
-// cloneRootOf walks up from root for the nearest directory containing a .git
-// entry (a directory, or a file for worktrees/submodules) and returns it. When
-// no checkout ancestor exists, it returns root itself.
+// realPath returns p with symlinks resolved, or p itself when that fails. The
+// clone-root search ascends by path components, which only names the real
+// parent directories once no component is a symlink.
+func realPath(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return p
+}
+
+// cloneRootOf walks up from root (symlinks resolved) for the nearest directory
+// containing a .git entry (a directory, or a file for worktrees/submodules) and
+// returns it. When no checkout ancestor exists, it returns the resolved root.
 func cloneRootOf(root string) string {
+	root = realPath(root)
 	dir := filepath.Clean(root)
 	for {
 		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
@@ -133,11 +145,14 @@ func cloneRootOf(root string) string {
 }
 
 // findCargoLock walks up from dir looking for Cargo.lock (max 5 levels) and
-// returns its path relative to the clone root. The walk never leaves the clone
+// returns its path relative to the clone root (see cloneRootOf; it is the
+// path ReadRepoFile takes against that root). The walk never leaves the clone
 // root: a lockfile above it belongs to something else. Only a regular file
-// counts (a symlinked Cargo.lock is ignored, matching ReadRepoFile).
+// counts: a Cargo.lock that exists but is a symlink or other non-regular file
+// is refused (counted and logged) and ends the search.
 func findCargoLock(root, dir string) string {
 	cloneRoot := cloneRootOf(root)
+	dir = realPath(dir)
 	for range 5 {
 		rel, err := filepath.Rel(cloneRoot, filepath.Join(dir, "Cargo.lock"))
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -147,8 +162,7 @@ func findCargoLock(root, dir string) string {
 			if fi.Mode().IsRegular() {
 				return rel
 			}
-			// A Cargo.lock that exists but is not a regular file (e.g. a
-			// symlink) is refused outright rather than skipped.
+			fsutil.ReportRefusal("freshness.cargo_lock", rel, fmt.Errorf("%w: %s", fsutil.ErrNotRegular, rel))
 			return ""
 		}
 		if filepath.Clean(dir) == filepath.Clean(cloneRoot) {
