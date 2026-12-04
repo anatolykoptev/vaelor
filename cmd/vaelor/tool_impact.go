@@ -187,6 +187,24 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 		}
 	}
 
+	// DirectHotspotCallers names only the hotspot callers ON THE PAGE, matched by
+	// file and name: a transitive caller named init/New in a hotspot file must not
+	// make a non-hotspot direct caller with the same name look like a hotspot.
+	// Always non-nil when hotspotSet is set, so the direct-page rung renders the
+	// empty list rather than a bare-name fallback.
+	var directHotspotCallers []string
+	if hotspotSet != nil {
+		seen := make(map[string]bool)
+		directHotspotCallers = make([]string, 0, len(result.DirectCallers))
+		for _, caller := range result.DirectCallers {
+			rel := gitRelPath(root, caller.File)
+			if hotspotSet[rel] && !seen[caller.Name] {
+				seen[caller.Name] = true
+				directHotspotCallers = append(directHotspotCallers, caller.Name)
+			}
+		}
+	}
+
 	// Build output with optional narrative.
 	var notes []string
 	if directCallersTruncNote != "" {
@@ -198,7 +216,7 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 	if n := callgraph.WarmNote(cg.Warm, cg.WarmCause); n != "" {
 		notes = append(notes, n)
 	}
-	output := impactOutput{Result: result, Tier: cg.Tier, HotspotCallers: hotspotCallers, Notes: notes}
+	output := impactOutput{Result: result, Tier: cg.Tier, HotspotCallers: hotspotCallers, DirectHotspotCallers: directHotspotCallers, Notes: notes}
 
 	if result.TotalAffected > 0 {
 		prefix := fmt.Sprintf("Changed symbol: %s\n\nImpact analysis:\n", input.Symbol)
@@ -372,10 +390,11 @@ func sortCallersByPageRank(ctx context.Context, callers []impact.AffectedSymbol,
 // can accept it.
 type impactOutput struct {
 	*impact.Result
-	Tier           string   `json:"tier,omitempty"`
-	Narrative      string   `json:"narrative,omitempty"`
-	HotspotCallers []string `json:"hotspot_callers,omitempty"` // caller symbol names whose file is a top hotspot
-	Notes          []string `json:"notes,omitempty"`           // informational messages about truncation etc.
+	Tier                 string   `json:"tier,omitempty"`
+	Narrative            string   `json:"narrative,omitempty"`
+	HotspotCallers       []string `json:"hotspot_callers,omitempty"` // caller symbol names whose file is a top hotspot, both tiers
+	DirectHotspotCallers []string `json:"-"`                         // page-only subset of HotspotCallers, matched by file+name
+	Notes                []string `json:"notes,omitempty"`           // informational messages about truncation etc.
 }
 
 // impactFormatCount is a test-only seam for the render-count laziness
@@ -490,10 +509,18 @@ func formatImpactDirectPage(output impactOutput) string {
 	if impactFormatCount != nil {
 		atomic.AddInt64(impactFormatCount, 1)
 	}
+	// The rung names only the hotspot callers on the page, matched by file and
+	// name — the direct-hotspot list built in handleImpact. Hand-built outputs
+	// (tests) that never set DirectHotspotCallers fall back to the bare-name
+	// intersection, the pre-#908 behaviour.
+	hotspots := output.DirectHotspotCallers
+	if hotspots == nil {
+		hotspots = hotspotsOnPage(output.HotspotCallers, output.DirectCallers)
+	}
 	page := impactDirectPageOutput{
 		impactCountsOutput: impactCounts(output),
 		DirectCallers:      output.DirectCallers,
-		HotspotCallers:     hotspotsOnPage(output.HotspotCallers, output.DirectCallers),
+		HotspotCallers:     hotspots,
 	}
 	if note := omittedCallerListsNote(len(output.TransitiveCallers), len(output.HiddenCallers)); note != "" {
 		page.Notes = append(slices.Clone(page.Notes), note)
@@ -507,7 +534,9 @@ func formatImpactDirectPage(output impactOutput) string {
 
 // hotspotsOnPage keeps the hotspot caller names that are on the direct-caller
 // page: the hotspot list spans both tiers, and a rung without the transitive
-// list must not name callers it does not carry.
+// list must not name callers it does not carry. It matches on bare name, so
+// it is only a fallback for hand-built outputs — production sets
+// DirectHotspotCallers (file+name matched) and never reaches this path.
 func hotspotsOnPage(hotspots []string, page []impact.AffectedSymbol) []string {
 	onPage := make(map[string]bool, len(page))
 	for _, c := range page {
