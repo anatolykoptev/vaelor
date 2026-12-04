@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"sync/atomic"
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
 	"github.com/anatolykoptev/vaelor/internal/codegraph"
@@ -412,11 +413,24 @@ func formatCodeSearchXMLSummary(input CodeSearchInput, matches []codesearch.Sear
 	}
 }
 
+// codeSearchRenderCount is a test-only seam for the render-count laziness
+// assertion. Nil in production (zero overhead); tests set it to an int64
+// counter that marshalSearchXML increments via atomic.AddInt64. The test then
+// asserts EXACTLY ONE increment when rung 1 fits — proving the unreached rungs
+// were never rendered. The increment MUST live inside the rendering function
+// (the shared marshalSearchXML call), not inside the rung closures: PickFitting
+// only calls the closure it reaches, so a closure-level spy cannot tell lazy
+// from eager rendering and passes either way.
+var codeSearchRenderCount *int64
+
 // marshalSearchXML renders a code_search XML response struct (any of the
 // ladder rung shapes) as a complete XML document string with the xml.Header
 // prolog and the meta envelope footer. Each rung closure in the ladder uses
 // this so every rendering is a self-consistent, parseable document.
 func marshalSearchXML(v any) string {
+	if codeSearchRenderCount != nil {
+		atomic.AddInt64(codeSearchRenderCount, 1)
+	}
 	data, err := xml.Marshal(v)
 	if err != nil {
 		return xmlMarshalErrorFragment(err)
