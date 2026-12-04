@@ -36,6 +36,7 @@ func registerReviewDelta(server *mcp.Server, _ Config, deps analyze.Deps, graphS
 		Description: "Analyze changes between two git refs and compute differential impact. " +
 			"Returns changed files, changed symbols, impacted downstream symbols, " +
 			"untested changes, and risk guidance. " +
+			"Use suggest_reviewers to rank reviewers for changed files. " +
 			"Ideal for pre-merge review: shows blast radius of a branch's changes. " +
 			"Set head= to shape the DIFF as base..head; when head differs from the " +
 			"current checkout, impacted-symbol analysis runs against an isolated " +
