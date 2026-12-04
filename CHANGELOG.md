@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.77.15](https://github.com/anatolykoptev/vaelor/compare/v1.77.14...v1.77.15) (2026-12-04)
+
+
+### Fixed
+
+* **callgraph:** prefer longest import-path suffix ([#1060](https://github.com/anatolykoptev/vaelor/issues/1060)) ([00c276a](https://github.com/anatolykoptev/vaelor/commit/00c276aef5380b603c34626c342c1600752460ab))
+
 ## [1.77.14](https://github.com/anatolykoptev/go-code/compare/v1.77.13...v1.77.14) (2026-12-04)
 
 

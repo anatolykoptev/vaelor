@@ -211,15 +211,36 @@ func (g *goResolver) resolveDotImported(cs *parser.CallSite, scope *goFileScope)
 		if imp.alias != goDotImport {
 			continue
 		}
+		best := 0
+		ambiguous := false
+		var impHit *parser.Symbol
 		for _, sym := range g.byName[cs.Name] {
-			if sym.Kind != parser.KindFunction || !dirMatchesImport(filepath.Dir(sym.File), imp.path) {
+			if sym.Kind != parser.KindFunction {
 				continue
 			}
-			if hit != nil && hit != sym {
-				return nil
+			score := dirImportSuffixLen(filepath.Dir(sym.File), imp.path)
+			if score == 0 {
+				continue
 			}
-			hit = sym
+			switch {
+			case score > best:
+				best = score
+				impHit = sym
+				ambiguous = false
+			case score == best && impHit != sym:
+				ambiguous = true
+			}
 		}
+		if ambiguous {
+			return nil
+		}
+		if impHit == nil {
+			continue
+		}
+		if hit != nil && hit != impHit {
+			return nil
+		}
+		hit = impHit
 	}
 	return hit
 }
@@ -231,17 +252,30 @@ func (g *goResolver) resolveQualified(cs *parser.CallSite, scope *goFileScope) *
 	cands := g.byName[cs.Name]
 
 	if scope != nil {
+		best := 0
+		ambiguous := false
 		var hit *parser.Symbol
 		for _, sym := range cands {
-			if sym.Kind != parser.KindFunction || g.samePackage(cs, sym) || !g.importNames(scope, sym, cs.Receiver) {
+			if sym.Kind != parser.KindFunction || g.samePackage(cs, sym) {
 				continue
 			}
-			if hit != nil {
-				return nil
+			score := g.importNameScore(scope, sym, cs.Receiver)
+			if score == 0 {
+				continue
 			}
-			hit = sym
+			switch {
+			case score > best:
+				best = score
+				hit = sym
+				ambiguous = false
+			case score == best && hit != sym:
+				ambiguous = true
+			}
 		}
 		if hit != nil {
+			if ambiguous {
+				return nil
+			}
 			return hit
 		}
 	}
@@ -260,40 +294,45 @@ func (g *goResolver) resolveQualified(cs *parser.CallSite, scope *goFileScope) *
 	return nil
 }
 
-// importNames reports whether scope imports sym's package under the name q:
-// the spec's alias, else the package's declared name.
-func (g *goResolver) importNames(scope *goFileScope, sym *parser.Symbol, q string) bool {
+// importNameScore returns the longest import-path suffix by which scope
+// imports sym's package under the name q: the spec's alias, else the package's
+// declared name. Zero means no import names it.
+func (g *goResolver) importNameScore(scope *goFileScope, sym *parser.Symbol, q string) int {
 	dir := filepath.Dir(sym.File)
 	declared := g.pkgName(sym.File)
 	if declared == "" {
 		declared = filepath.Base(dir)
 	}
+	best := 0
 	for _, imp := range scope.imports {
-		if imp.alias == goDotImport || imp.alias == goBlankImport || !dirMatchesImport(dir, imp.path) {
+		if imp.alias == goDotImport || imp.alias == goBlankImport {
 			continue
 		}
 		name := imp.alias
 		if name == "" {
 			name = declared
 		}
-		if name == q {
-			return true
+		if name != q {
+			continue
+		}
+		if score := dirImportSuffixLen(dir, imp.path); score > best {
+			best = score
 		}
 	}
-	return false
+	return best
 }
 
-// dirMatchesImport reports whether the import path ends with the directory's
-// trailing path elements (the module prefix is not known here, so at least the
-// last element must agree).
-func dirMatchesImport(dir, importPath string) bool {
+// dirImportSuffixLen returns how many trailing path elements dir and
+// importPath share. The module prefix is not known here, so callers compare
+// this length across candidate directories and prefer the longest match.
+func dirImportSuffixLen(dir, importPath string) int {
 	d := strings.Split(filepath.ToSlash(dir), "/")
 	p := strings.Split(importPath, "/")
 	n := 0
 	for i, j := len(d)-1, len(p)-1; i >= 0 && j >= 0 && d[i] == p[j]; i, j = i-1, j-1 {
 		n++
 	}
-	return n > 0
+	return n
 }
 
 func isExported(name string) bool {
