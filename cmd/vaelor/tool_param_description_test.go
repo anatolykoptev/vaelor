@@ -11,6 +11,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/anatolykoptev/go-kit/sparse"
+	"github.com/anatolykoptev/vaelor/internal/analyze"
+	"github.com/anatolykoptev/vaelor/internal/codegraph"
+	"github.com/anatolykoptev/vaelor/internal/embeddings"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -91,60 +95,93 @@ func TestCodeSearchRequiredMatchesHandler(t *testing.T) {
 	}
 }
 
+// registrationSparseEmbedder is the smallest SparseEmbedder double needed to
+// satisfy registration-time capability gates. Its methods are never called by
+// registration; they exist only to satisfy the interface.
+type registrationSparseEmbedder struct{}
+
+func (registrationSparseEmbedder) EmbedSparse(_ context.Context, texts []string) ([]sparse.SparseVector, error) {
+	return make([]sparse.SparseVector, len(texts)), nil
+}
+
+func (e registrationSparseEmbedder) EmbedSparseQuery(ctx context.Context, text string) (sparse.SparseVector, error) {
+	return sparse.EmbedSparseQueryViaEmbed(ctx, e, text)
+}
+
+func (registrationSparseEmbedder) VocabSize() int { return 30522 }
+func (registrationSparseEmbedder) Close() error   { return nil }
+
 // TestAllRegisteredToolsHaveParamDescriptions is Guard A for issue #684: every
 // property of EVERY registered tool must carry a non-empty description in the
 // JSON schema generated from its input struct.
 //
 // The tool set is data-driven off registeredToolInputs — the slice addTool
-// populates as a side effect of registerTools — NOT a hardcoded tool list, so
-// this guard cannot rot the moment someone adds a tool. registerTools is run
-// in-process with a zero Config (no DATABASE_URL / EMBED_URL / LLM_API_KEY):
-// every optional subsystem no-ops, no goroutines are spawned, no os.Exit path
-// is reachable, so the only durable side effect is tool registration.
+// populates as a side effect of registration — NOT a hardcoded tool list, so
+// this guard cannot rot the moment someone adds a tool. DB-gated tools are
+// registered through the same production registerToolSet surface against
+// non-nil stores backed by nil pools; registration captures the stores in
+// closures but never queries them.
 //
 // The schema is generated via jsonschema.ForType — the SAME path the MCP SDK
 // uses internally (mcpserver.AddTool → jsonschema.ForType) — so this reflects
 // what an agent sees in tools/list. A failure names the offending tool + param.
 func TestAllRegisteredToolsHaveParamDescriptions(t *testing.T) {
-	registeredToolInputs = nil // reset in case an earlier test registered tools
-	server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "test"}, nil)
-	// Zero Config with the cheap URL/allowlist fields set so the four
-	// config-gated tools (debug_investigate, resolve_frame, site_analyze,
-	// site_crawl) register too. No DB/LLM/embed env → every optional subsystem
-	// no-ops, no goroutines spawn, no os.Exit path is reachable; the only
-	// durable side effect is tool registration. SourcemapRateLimit is left 0
-	// so resolve_frame does not start its rate-limiter cleanup goroutine.
-	registerTools(context.Background(), server, Config{
+	// Cheap URL/allowlist fields are set so the four config-gated tools
+	// (debug_investigate, resolve_frame, site_analyze, site_crawl) register too.
+	// SourcemapRateLimit is left 0 so resolve_frame does not start its
+	// rate-limiter cleanup goroutine. read_output registers only when
+	// OUTPUT_DIR is set — give it one so its input params land in
+	// registeredToolInputs and get checked.
+	cfg := Config{
 		PrometheusURL:         "http://127.0.0.1:1",
 		JaegerURL:             "http://127.0.0.1:1",
 		OxBrowserURL:          "http://127.0.0.1:1",
 		SourcemapAllowedHosts: []string{"example.com"},
-		// read_output registers only when OUTPUT_DIR is set — give it one so
-		// its input params land in registeredToolInputs and get checked.
-		OutputDir: t.TempDir(),
-	}, nil)
+		OutputDir:             t.TempDir(),
+	}
+	deps := analyze.Deps{}
 
-	if len(registeredToolInputs) == 0 {
-		t.Fatal("registerTools registered zero tools — registeredToolInputs is empty; the guard cannot run")
+	register := func(semDeps SemanticDeps, graphStore *codegraph.Store) map[string]struct{} {
+		registeredToolInputs = nil // reset in case an earlier test registered tools
+		server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "test"}, nil)
+		registerToolSet(server, cfg, deps, &semDeps, graphStore, DesignDeps{})
+		names := make(map[string]struct{}, len(registeredToolInputs))
+		for _, rt := range registeredToolInputs {
+			names[rt.Name] = struct{}{}
+		}
+		return names
 	}
 
-	// dbGatedTools only register when a live DATABASE_URL (+ SPARSE_EMBED_URL /
-	// AGE) is present, which a unit test cannot provide. They are covered here
-	// directly via their input struct types so the guard still asserts their
-	// param descriptions. Guard B (dead-tag scan) covers them too. A future
-	// DB-gated tool that early-returns from its registerXxx when the store is
-	// nil must be added to this list — this comment is the contract.
-	dbGatedTools := []struct {
-		name string
-		in   reflect.Type
-	}{
-		{"code_graph", reflect.TypeFor[CodeGraphInput]()},
-		{"find_duplicates", reflect.TypeFor[FindDuplicatesInput]()},
-		{"orphan_sweep", reflect.TypeFor[OrphanSweepInput]()},
-		{"reconcile_paths", reflect.TypeFor[ReconcilePathsInput]()},
-		{"list_flows", reflect.TypeFor[ListFlowsInput]()},
-		{"sparse_backfill", reflect.TypeFor[SparseBackfillInput]()},
-		{"remember_graph_insights", reflect.TypeFor[RememberGraphInsightsInput]()},
+	// A nil-store pass and a stub-store pass both go through the production
+	// registration surface. Their dynamic delta proves the doubles really open
+	// the store-gated registration path without naming those tools in the test.
+	withoutStores := register(SemanticDeps{}, nil)
+
+	embedStore := embeddings.NewStore(nil)
+	graphStore := codegraph.NewStore(nil)
+	semDeps := SemanticDeps{
+		Store:        embedStore,
+		Pipeline:     embeddings.NewPipeline(nil, embedStore, "registration-test"),
+		AnalyzeDeps:  deps,
+		GraphStore:   graphStore,
+		SparseClient: registrationSparseEmbedder{},
+	}
+	withStores := register(semDeps, graphStore)
+
+	var storeGated []string
+	for name := range withStores {
+		if _, ok := withoutStores[name]; !ok {
+			storeGated = append(storeGated, name)
+		}
+	}
+	if len(storeGated) == 0 {
+		t.Fatal("stub stores did not enable any additional tools — DB-gated registration is not being exercised")
+	}
+	sort.Strings(storeGated)
+	t.Logf("store-gated registration delta: %s", strings.Join(storeGated, ", "))
+
+	if len(registeredToolInputs) == 0 {
+		t.Fatal("registerToolSet registered zero tools — registeredToolInputs is empty; the guard cannot run")
 	}
 
 	var (
@@ -152,33 +189,27 @@ func TestAllRegisteredToolsHaveParamDescriptions(t *testing.T) {
 		paramsSeen int
 		missing    []string
 	)
-	check := func(name string, in reflect.Type) {
+	for _, rt := range registeredToolInputs {
 		toolsSeen++
-		schema, err := jsonschema.ForType(in, &jsonschema.ForOptions{})
+		schema, err := jsonschema.ForType(rt.In, &jsonschema.ForOptions{})
 		if err != nil {
-			t.Errorf("%s: jsonschema.ForType: %v", name, err)
-			return
+			t.Errorf("%s: jsonschema.ForType: %v", rt.Name, err)
+			continue
 		}
 		if schema.Properties == nil {
-			return // no properties (e.g. a tool that takes no input)
+			continue // no properties (e.g. a tool that takes no input)
 		}
 		for _, prop := range schema.PropertyOrder {
 			ps := schema.Properties[prop]
 			if ps == nil {
-				missing = append(missing, name+"."+prop+" (nil schema)")
+				missing = append(missing, rt.Name+"."+prop+" (nil schema)")
 				continue
 			}
 			paramsSeen++
 			if ps.Description == "" {
-				missing = append(missing, name+"."+prop)
+				missing = append(missing, rt.Name+"."+prop)
 			}
 		}
-	}
-	for _, rt := range registeredToolInputs {
-		check(rt.Name, rt.In)
-	}
-	for _, rt := range dbGatedTools {
-		check(rt.name, rt.in)
 	}
 	t.Logf("Guard A coverage: %d tools, %d params", toolsSeen, paramsSeen)
 	if len(missing) > 0 {
