@@ -62,19 +62,22 @@ func TestRegisterTools_StartsAutoIndexWithSemanticPipeline(t *testing.T) {
 	}
 
 	var call *ast.CallExpr
-	ast.Inspect(body, func(n ast.Node) bool {
-		c, ok := n.(*ast.CallExpr)
+	for _, stmt := range body.List {
+		expr, ok := stmt.(*ast.ExprStmt)
 		if !ok {
-			return true
+			continue
+		}
+		c, ok := expr.X.(*ast.CallExpr)
+		if !ok {
+			continue
 		}
 		if fn, ok := c.Fun.(*ast.Ident); ok && fn.Name == "startAutoIndex" {
 			call = c
-			return false
+			break
 		}
-		return true
-	})
+	}
 	if call == nil {
-		t.Fatal("registerTools must call startAutoIndex")
+		t.Fatal("registerTools must call startAutoIndex as a direct expression statement in its top-level body")
 	}
 	var args []string
 	for _, arg := range call.Args {
