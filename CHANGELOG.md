@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.77.13](https://github.com/anatolykoptev/vaelor/compare/v1.77.12...v1.77.13) (2026-12-04)
+
+
+### Fixed
+
+* **review:** surface cold call-graph warming in reviews and explore ([#1048](https://github.com/anatolykoptev/vaelor/issues/1048)) ([7818f7e](https://github.com/anatolykoptev/vaelor/commit/7818f7e47be0a2b19024b1d96808a85a5ee8e59c))
+
 ## [1.77.12](https://github.com/anatolykoptev/vaelor/compare/v1.77.11...v1.77.12) (2026-12-04)
 
 
