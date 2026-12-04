@@ -43,6 +43,20 @@ func resolvedCallees(t *testing.T, cg *CallGraph, caller string) map[string]bool
 	return out
 }
 
+func assertOneCalleeFile(t *testing.T, cg *CallGraph, caller, calleeName, wantSuffix string) {
+	t.Helper()
+	var got []string
+	for _, e := range cg.Edges {
+		if e.Caller == nil || e.Caller.Name != caller || e.CalleeName != calleeName || e.Callee == nil {
+			continue
+		}
+		got = append(got, filepath.ToSlash(e.Callee.File))
+	}
+	if len(got) != 1 || !strings.HasSuffix(got[0], wantSuffix) {
+		t.Errorf("%s %s target = %v, want one file ending %s", caller, calleeName, got, wantSuffix)
+	}
+}
+
 // TestBuildFromRepo_GoReferenceScoping pins Go's scoping rules for the
 // heuristic argument-position / struct-literal-value captures (@call.argref,
 // @call.argref_method), which the call graph resolves by bare name:
@@ -288,6 +302,60 @@ func Wire() { Register("a", other.Handle) }
 		if !got["Handle@b"] || got["Handle@a"] {
 			t.Errorf("Wire must reference b.Handle only; edges=%v", got)
 		}
+	})
+}
+
+// Two imported packages may share the same last path element. The import path
+// must still pick the package whose directory matches the longest suffix:
+// `example.com/scoped/a/util` is a/util even though b/util agrees on "util".
+func TestBuildFromRepo_GoSameLeafImportPrefersLongestSuffix(t *testing.T) {
+	tiers(t, func(t *testing.T, withModule bool, wantTier string) {
+		dir := writeGoFixture(t, withModule, map[string]string{
+			"app/app.go": `package app
+
+import (
+	"example.com/scoped/a/util"
+	butil "example.com/scoped/b/util"
+)
+
+func Register(string, func()) {}
+
+func RefUtil()  { Register("a", util.Handle) }
+func RefBUtil() { Register("b", butil.Handle) }
+`,
+			"a/util/util.go": "package util\n\nfunc Handle() {}\n",
+			"b/util/util.go": "package util\n\nfunc Handle() {}\n",
+		})
+		cg := buildTier(t, dir, wantTier)
+		assertOneCalleeFile(t, cg, "RefUtil", "Handle", "/a/util/util.go")
+		assertOneCalleeFile(t, cg, "RefBUtil", "Handle", "/b/util/util.go")
+	})
+}
+
+// Dot imports are file-scoped, so two files may import same-leaf packages
+// independently; each must still bind through its own longest suffix match.
+func TestBuildFromRepo_GoSameLeafDotImportPrefersLongestSuffix(t *testing.T) {
+	tiers(t, func(t *testing.T, withModule bool, wantTier string) {
+		dir := writeGoFixture(t, withModule, map[string]string{
+			"app/register.go": "package app\n\nfunc Register(string, func()) {}\n",
+			"app/ref_a.go": `package app
+
+import . "example.com/scoped/a/util"
+
+func RefDotA() { Register("a", Handle) }
+`,
+			"app/ref_b.go": `package app
+
+import . "example.com/scoped/b/util"
+
+func RefDotB() { Register("b", Handle) }
+`,
+			"a/util/util.go": "package util\n\nfunc Handle() {}\n",
+			"b/util/util.go": "package util\n\nfunc Handle() {}\n",
+		})
+		cg := buildTier(t, dir, wantTier)
+		assertOneCalleeFile(t, cg, "RefDotA", "Handle", "/a/util/util.go")
+		assertOneCalleeFile(t, cg, "RefDotB", "Handle", "/b/util/util.go")
 	})
 }
 
