@@ -59,6 +59,7 @@ func registerDepGraph(server *mcp.Server, cfg Config, deps analyze.Deps) {
 			"then constructs a directed graph of package or module dependencies. " +
 			"Supports output as Mermaid diagrams, Graphviz DOT, or JSON adjacency lists. " +
 			"Can detect cycles, hotspots, and layering violations. " +
+			"For cross-repo co-change, use federated_cochange. " +
 			"Set cross_language=true to add HTTP Route edges connecting frontend callers to backend handlers.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input DepGraphInput) (*mcp.CallToolResult, error) {
 		if input.Repo == "" {

@@ -2,6 +2,30 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.77.10](https://github.com/anatolykoptev/go-code/compare/v1.77.9...v1.77.10) (2026-12-04)
+
+
+### Fixed
+
+* **impact:** generate the narrative lazily after the ladder probe ([#1033](https://github.com/anatolykoptev/go-code/issues/1033)) ([ac177fb](https://github.com/anatolykoptev/go-code/commit/ac177fbf0a7ff28a318569801c8c31c66366231a))
+* **mcp:** reap stale spill files on write ([#1035](https://github.com/anatolykoptev/go-code/issues/1035)) ([ac83967](https://github.com/anatolykoptev/go-code/commit/ac83967f90ec276d64be20768366f9bef52b860b))
+
+## [1.77.9](https://github.com/anatolykoptev/vaelor/compare/v1.77.8...v1.77.9) (2026-12-04)
+
+
+### Fixed
+
+* **freshness:** the Cargo.lock lookup reaches the clone root, still confined ([#943](https://github.com/anatolykoptev/vaelor/issues/943) item 2) ([#1031](https://github.com/anatolykoptev/vaelor/issues/1031)) ([f16b855](https://github.com/anatolykoptev/vaelor/commit/f16b8556c71723c08383b683e4f82a5c964742f8))
+* **mcp:** name web-search competitors in github_code_search ([#1032](https://github.com/anatolykoptev/vaelor/issues/1032)) ([729f98c](https://github.com/anatolykoptev/vaelor/commit/729f98ca0b7a80a45e048e0fab9f0ad140e60c28))
+
+## [1.77.8](https://github.com/anatolykoptev/vaelor/compare/v1.77.7...v1.77.8) (2026-12-04)
+
+
+### Fixed
+
+* **callgraph:** snapshot callgraph L2 under mutex ([#1034](https://github.com/anatolykoptev/vaelor/issues/1034)) ([f69410f](https://github.com/anatolykoptev/vaelor/commit/f69410f0a49cffb043eabdeda3c12a944e1ab779))
+* **impact:** the direct-page hotspot list matches callers by file, not by bare name ([#908](https://github.com/anatolykoptev/vaelor/issues/908) item 1) ([#1030](https://github.com/anatolykoptev/vaelor/issues/1030)) ([4607713](https://github.com/anatolykoptev/vaelor/commit/460771314a0c34911e2d5f53ee3a60a5c8acf5b7))
+
 ## [1.77.7](https://github.com/anatolykoptev/vaelor/compare/v1.77.6...v1.77.7) (2026-12-04)
 
 

@@ -46,6 +46,7 @@ func registerReviewPR(server *mcp.Server, _ Config, deps analyze.Deps, graphStor
 		Description: "Review a pull request: fetches PR metadata and diff, " +
 			"then runs differential impact analysis on all changes. " +
 			"Returns changed symbols, blast radius, untested code, and risk guidance. " +
+			"Use suggest_reviewers to rank reviewers for changed files. " +
 			"impacted_symbols is capped to the top " + strconv.Itoa(maxReviewImpacted) +
 			" entries by default (ranked by impact distance then confidence); " +
 			"set full_impact=true for the complete list. " +

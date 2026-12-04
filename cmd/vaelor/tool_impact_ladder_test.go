@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -573,5 +574,95 @@ func TestImpact_Rung2DropsNarrative_IsRung2ValidSmaller(t *testing.T) {
 	if len(rung2JSON) >= len(rung1JSON) {
 		t.Fatalf("rung 2 must be STRICTLY smaller than rung 1: len(rung2)=%d >= len(rung1)=%d\nrung2 (first 200): %s\nrung1 (first 200): %s",
 			len(rung2JSON), len(rung1JSON), truncForLog(rung2JSON, 200), truncForLog(rung1JSON, 200))
+	}
+}
+
+// countingNarrativeLLM is a spy llm.Completer that counts Complete calls and
+// returns a fixed narrative. It proves whether the LLM narrative was
+// generated at all — the #731 laziness property — which a fixed stub cannot
+// see (it returns the narrative whether or not the call was wasted).
+type countingNarrativeLLM struct {
+	calls     int64
+	narrative string
+}
+
+func (c *countingNarrativeLLM) Complete(_ context.Context, _, _ string, _ ...llm.ChatOption) (string, error) {
+	atomic.AddInt64(&c.calls, 1)
+	return c.narrative, nil
+}
+
+// TestImpact_NarrativeLazy_NotGeneratedWhenProbeOverflows is THE bug test
+// for #731: when even the no-narrative rendering overflows the budget, the
+// ladder can never choose rung 1 — the narrative would be dropped by rung 2
+// no matter what — so the LLM must never be called. Before the fix the
+// narrative was generated eagerly before the ladder ran, so a condensed
+// answer cost a ~15 s LLM call whose product was thrown away.
+//
+// RED-on-revert: restore the eager generateNarrative call in handleImpact
+// and the spy counts exactly 1 call → RED.
+func TestImpact_NarrativeLazy_NotGeneratedWhenProbeOverflows(t *testing.T) {
+	root := t.TempDir()
+	// 30 direct callers with long paths: the topology ALONE overflows
+	// DefaultBudget — no narrative of any size could make rung 1 fit.
+	cg := buildLargeImpactCallGraph(root)
+	cleanup := setupImpactBuildSeam(t, cg)
+	defer cleanup()
+
+	spy := &countingNarrativeLLM{narrative: "probe-wasted-narrative"}
+	deps := analyze.Deps{LLM: spy, LLMHasKey: true}
+
+	res, err := handleImpact(context.Background(),
+		ImpactInput{Repo: root, Symbol: "Foo"}, deps, nil, "")
+	if err != nil {
+		t.Fatalf("handleImpact: %v", err)
+	}
+	text := impactResultText(t, res)
+
+	// Scenario pin: the test is meaningless unless the ladder actually
+	// condensed — that is the case the issue is about.
+	if !strings.Contains(text, "<!-- condensed:") {
+		t.Fatalf("test requires the condensed path (topology overflows the budget), got (first 200):\n%s",
+			truncForLog(text, 200))
+	}
+	if got := atomic.LoadInt64(&spy.calls); got != 0 {
+		t.Fatalf("narrative must NOT be generated when even the no-narrative probe overflows the budget: "+
+			"LLM calls=%d — the generated narrative is dropped by rung 2 unread (eager-generation regression, #731)", got)
+	}
+}
+
+// TestImpact_NarrativeLazy_GeneratedWhenRung1Fits pins the positive half of
+// #731: laziness must not starve the common case. When the full rendering
+// (topology + narrative) fits the budget, the narrative IS generated,
+// exactly once, and lands in the rung-1 response.
+func TestImpact_NarrativeLazy_GeneratedWhenRung1Fits(t *testing.T) {
+	root := t.TempDir()
+	cg := buildSmallImpactCallGraph(root)
+	cleanup := setupImpactBuildSeam(t, cg)
+	defer cleanup()
+
+	spy := &countingNarrativeLLM{narrative: "a short narrative that fits the budget"}
+	deps := analyze.Deps{LLM: spy, LLMHasKey: true}
+
+	res, err := handleImpact(context.Background(),
+		ImpactInput{Repo: root, Symbol: "Foo"}, deps, nil, "")
+	if err != nil {
+		t.Fatalf("handleImpact: %v", err)
+	}
+	text := impactResultText(t, res)
+
+	if strings.Contains(text, "<!-- condensed:") {
+		t.Fatalf("small result must fit rung 1 (no condensation note), got (first 200):\n%s", truncForLog(text, 200))
+	}
+	var body struct {
+		Narrative string `json:"narrative"`
+	}
+	if err := json.Unmarshal([]byte(jsonBodyOf(text)), &body); err != nil {
+		t.Fatalf("rung 1 must be parseable JSON: %v", err)
+	}
+	if body.Narrative != spy.narrative {
+		t.Fatalf("rung-1-fits case must carry the generated narrative, got %q", truncForLog(body.Narrative, 80))
+	}
+	if got := atomic.LoadInt64(&spy.calls); got != 1 {
+		t.Fatalf("narrative must be generated EXACTLY ONCE when rung 1 fits, got %d calls", got)
 	}
 }
