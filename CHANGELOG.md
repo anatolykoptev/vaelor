@@ -2,6 +2,15 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.77.6](https://github.com/anatolykoptev/go-code/compare/v1.77.5...v1.77.6) (2026-12-04)
+
+
+### Fixed
+
+* **debug:** extractBodySource reads through fsutil.ReadRepoFile ([#943](https://github.com/anatolykoptev/go-code/issues/943) item 4) ([#1019](https://github.com/anatolykoptev/go-code/issues/1019)) ([93e4453](https://github.com/anatolykoptev/go-code/commit/93e4453abaf76eb854efbd66f78033a230a72a79))
+* **http-auth:** report-mode log limiter keys on the caller IP, not ip:port ([#948](https://github.com/anatolykoptev/go-code/issues/948) item 1) ([#1021](https://github.com/anatolykoptev/go-code/issues/1021)) ([5399cc1](https://github.com/anatolykoptev/go-code/commit/5399cc110a3443e313876ec24d6ec2b573316ccb))
+* **repo-search:** an unrecognised host is not enriched from GitHub ([#960](https://github.com/anatolykoptev/go-code/issues/960) item 4) ([#1022](https://github.com/anatolykoptev/go-code/issues/1022)) ([65f3d08](https://github.com/anatolykoptev/go-code/commit/65f3d08409ac2439cbe10e68878c54bad8d7ee48))
+
 ## [1.77.5](https://github.com/anatolykoptev/vaelor/compare/v1.77.4...v1.77.5) (2026-12-04)
 
 
