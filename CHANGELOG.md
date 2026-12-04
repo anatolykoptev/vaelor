@@ -2,6 +2,14 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.77.9](https://github.com/anatolykoptev/vaelor/compare/v1.77.8...v1.77.9) (2026-12-04)
+
+
+### Fixed
+
+* **freshness:** the Cargo.lock lookup reaches the clone root, still confined ([#943](https://github.com/anatolykoptev/vaelor/issues/943) item 2) ([#1031](https://github.com/anatolykoptev/vaelor/issues/1031)) ([f16b855](https://github.com/anatolykoptev/vaelor/commit/f16b8556c71723c08383b683e4f82a5c964742f8))
+* **mcp:** name web-search competitors in github_code_search ([#1032](https://github.com/anatolykoptev/vaelor/issues/1032)) ([729f98c](https://github.com/anatolykoptev/vaelor/commit/729f98ca0b7a80a45e048e0fab9f0ad140e60c28))
+
 ## [1.77.8](https://github.com/anatolykoptev/vaelor/compare/v1.77.7...v1.77.8) (2026-12-04)
 
 
