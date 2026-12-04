@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.77.7](https://github.com/anatolykoptev/vaelor/compare/v1.77.6...v1.77.7) (2026-12-04)
+
+
+### Fixed
+
+* **callgraph:** the load budget weight does not count nested modules' Go files ([#887](https://github.com/anatolykoptev/vaelor/issues/887) item 2) ([#1028](https://github.com/anatolykoptev/vaelor/issues/1028)) ([e759799](https://github.com/anatolykoptev/vaelor/commit/e759799ddc31ae0342776b501d6ef38e4fffa460))
+
 ## [1.77.6](https://github.com/anatolykoptev/go-code/compare/v1.77.5...v1.77.6) (2026-12-04)
 
 
