@@ -2,6 +2,21 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.77.2](https://github.com/anatolykoptev/go-code/compare/v1.77.1...v1.77.2) (2026-12-04)
+
+
+### Fixed
+
+* **parser:** a cancelled parse is never cached as complete ([#1011](https://github.com/anatolykoptev/go-code/issues/1011)) ([81bf00a](https://github.com/anatolykoptev/go-code/commit/81bf00a5b02625e6e80a341ebb36723e3d7d7187))
+* **vaelor:** an unfetched repo's meta prints n/a, not 0 stars ([#960](https://github.com/anatolykoptev/go-code/issues/960) item 2) ([#1008](https://github.com/anatolykoptev/go-code/issues/1008)) ([25d4b9a](https://github.com/anatolykoptev/go-code/commit/25d4b9a6e8490e6d07e4c20a08070edf81ef82c1))
+* **vaelor:** log when a ladder result cannot be spilled to a file ([#908](https://github.com/anatolykoptev/go-code/issues/908) item 3) ([#1004](https://github.com/anatolykoptev/go-code/issues/1004)) ([62987d0](https://github.com/anatolykoptev/go-code/commit/62987d0f15d6aff3320cfbf135d65904aa1e341a))
+* **vaelor:** the gocache trimmer refuses to run when HOME is unset ([#939](https://github.com/anatolykoptev/go-code/issues/939) item 6) ([#1006](https://github.com/anatolykoptev/go-code/issues/1006)) ([afd2f8c](https://github.com/anatolykoptev/go-code/commit/afd2f8c2ea2a50f2956925b56b5d6a7945c59024))
+
+
+### Changed
+
+* **goanalysis:** name the scrub HOME directory mode ([#935](https://github.com/anatolykoptev/go-code/issues/935) item 2) ([#1005](https://github.com/anatolykoptev/go-code/issues/1005)) ([5c6ebc0](https://github.com/anatolykoptev/go-code/commit/5c6ebc05321fc6b057af99850dd2eba8e8e3d983))
+
 ## [1.77.1](https://github.com/anatolykoptev/vaelor/compare/v1.77.0...v1.77.1) (2026-12-03)
 
 
