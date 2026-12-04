@@ -206,7 +206,7 @@ func TestGithubCodeSearchDescriptionNamesWebSearchCompetitors(t *testing.T) {
 	if description == "" {
 		t.Fatal("github_code_search was not registered or has an empty description")
 	}
-	for _, want := range []string{"research", "raw_web_search", "web_url_read", "code rather than prose"} {
+	for _, want := range []string{"research", "raw_web_search", "web_url_read", "matching source lines on GitHub"} {
 		if !strings.Contains(description, want) {
 			t.Errorf("github_code_search description missing %q; got: %s", want, description)
 		}
