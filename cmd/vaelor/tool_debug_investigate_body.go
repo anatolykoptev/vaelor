@@ -2,12 +2,13 @@
 package main
 
 import (
+	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
+	"github.com/anatolykoptev/vaelor/internal/fsutil"
 	"github.com/anatolykoptev/vaelor/internal/investigate"
 )
 
@@ -26,16 +27,11 @@ const maxBodyFileBytes = 1 * 1024 * 1024
 //   - file larger than maxBodyFileBytes → ("", error)
 //   - startLine < 1 → normalised to 1
 func extractBodySource(file string, startLine, endLine int, maxLines int) (string, error) {
-	info, err := os.Stat(file)
+	data, err := fsutil.ReadRepoFile(filepath.Dir(file), filepath.Base(file), maxBodyFileBytes)
 	if err != nil {
-		return "", fmt.Errorf("extractBodySource: stat %q: %w", file, err)
-	}
-	if info.Size() > maxBodyFileBytes {
-		return "", fmt.Errorf("extractBodySource: file %q exceeds 1 MiB limit (%d bytes)", file, info.Size())
-	}
-
-	data, err := os.ReadFile(file)
-	if err != nil {
+		if errors.Is(err, fsutil.ErrTooLarge) {
+			return "", fmt.Errorf("extractBodySource: file %q exceeds 1 MiB limit", file)
+		}
 		return "", fmt.Errorf("extractBodySource: read %q: %w", file, err)
 	}
 

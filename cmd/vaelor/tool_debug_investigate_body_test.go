@@ -499,3 +499,29 @@ func TestRunBodyExtractionPhase_RepoArgDerivedDir_FindsFile(t *testing.T) {
 		t.Errorf("expected BodySource populated via repo-dir derived path, got empty; warnings: %v", diags.Warnings)
 	}
 }
+
+// TestExtractBodySource_RefusesSymlinkedFile: a symlink in the final component
+// is refused by the bounded repo-file read helper.
+func TestExtractBodySource_RefusesSymlinkedFile(t *testing.T) {
+	dir := t.TempDir()
+	outside := t.TempDir()
+
+	outsideFile := filepath.Join(outside, "outside.go")
+	content := "package main\n\nfunc main() {\n\tprintln(\"hello\")\n}\n"
+	if err := os.WriteFile(outsideFile, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	linked := filepath.Join(dir, "linked.go")
+	if err := os.Symlink(outsideFile, linked); err != nil {
+		t.Fatalf("cannot create symlink: %v", err)
+	}
+
+	got, err := extractBodySource(linked, 1, 5, 10)
+	if err == nil {
+		t.Fatal("expected error for symlinked file, got nil")
+	}
+	if got != "" {
+		t.Errorf("expected empty string on error, got %q", got)
+	}
+}
