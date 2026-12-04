@@ -91,7 +91,7 @@ func readGoScope(file string) *goFileScope {
 		return nil
 	}
 	f, err := goparser.ParseFile(token.NewFileSet(), "", src, goparser.ImportsOnly)
-	if f == nil || f.Name == nil {
+	if f == nil || f.Name == nil || f.Name.Name == "" {
 		_ = err
 		return nil
 	}

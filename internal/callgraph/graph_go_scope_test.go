@@ -418,3 +418,21 @@ func TestY(t *testing.T) {
 		}
 	})
 }
+
+// Issue #957 item 1: readGoScope reads only a 64 KiB header prefix; when the
+// package clause sits past it (here a leading block comment of ~70 KB),
+// go/parser returns a non-nil file whose f.Name.Name is empty. That must be
+// treated as unreadable so the resolver falls back to the directory scope
+// instead of binding "readable but empty" and dropping the edge.
+func TestBuildFromRepo_GoLeadingCommentOverHeaderLimit(t *testing.T) {
+	tiers(t, func(t *testing.T, withModule bool, wantTier string) {
+		dir := writeGoFixture(t, withModule, map[string]string{
+			"app/app.go": "/*" + strings.Repeat("x", 70*1024) + "*/\npackage app\n\nimport \"example.com/scoped/dep\"\n\nfunc Run() { dep.Fn() }\n",
+			"dep/dep.go": "package dep\n\nfunc Fn() {}\n",
+		})
+		cg := buildTier(t, dir, wantTier)
+		if got := resolvedCallees(t, cg, "Run"); !got["Fn@dep"] {
+			t.Errorf("Run -> dep.Fn lost: an unreached package clause must fall back to the directory scope; edges=%v", got)
+		}
+	})
+}
