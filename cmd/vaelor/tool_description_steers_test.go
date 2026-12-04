@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
-	"github.com/anatolykoptev/vaelor/internal/codegraph"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -34,15 +33,14 @@ func serverToolDescriptions(t *testing.T, server *mcp.Server) map[string]string 
 }
 
 func TestSiblingDescriptionsSteerToUnderusedTools(t *testing.T) {
-	server := newTestServer(t)
+	// The production registration surface, so a steer's target must be a tool
+	// that is really registered, not only a name in a description.
 	deps := analyze.Deps{}
-	graphStore := codegraph.NewStore(nil)
-
-	registerCodeGraph(server, Config{}, deps, graphStore)
-	registerReviewPR(server, Config{}, deps, nil)
-	registerReviewDelta(server, Config{}, deps, nil)
-	registerDepGraph(server, Config{}, deps)
-	registerCodeHealth(server, Config{}, deps, nil, nil)
+	semDeps, graphStore := stubStoreSemanticDeps(deps)
+	cfg := Config{OutputDir: t.TempDir()}
+	registeredToolInputs = nil
+	server := newTestServer(t)
+	registerToolSet(server, cfg, deps, &semDeps, graphStore, DesignDeps{})
 
 	descriptions := serverToolDescriptions(t, server)
 	checks := []struct {
@@ -60,6 +58,9 @@ func TestSiblingDescriptionsSteerToUnderusedTools(t *testing.T) {
 		if !ok {
 			t.Errorf("%s was not registered", check.sibling)
 			continue
+		}
+		if _, ok := descriptions[check.target]; !ok {
+			t.Errorf("%s steers to %s, which is not a registered tool", check.sibling, check.target)
 		}
 		if !strings.Contains(description, check.target) {
 			t.Errorf("%s description does not steer to %s: %s", check.sibling, check.target, description)

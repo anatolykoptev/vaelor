@@ -111,6 +111,20 @@ func (e registrationSparseEmbedder) EmbedSparseQuery(ctx context.Context, text s
 func (registrationSparseEmbedder) VocabSize() int { return 30522 }
 func (registrationSparseEmbedder) Close() error   { return nil }
 
+// stubStoreSemanticDeps returns SemanticDeps and a graph store backed by nil
+// pools: enough to open every store-gated registration path without querying.
+func stubStoreSemanticDeps(deps analyze.Deps) (SemanticDeps, *codegraph.Store) {
+	embedStore := embeddings.NewStore(nil)
+	graphStore := codegraph.NewStore(nil)
+	return SemanticDeps{
+		Store:        embedStore,
+		Pipeline:     embeddings.NewPipeline(nil, embedStore, "registration-test"),
+		AnalyzeDeps:  deps,
+		GraphStore:   graphStore,
+		SparseClient: registrationSparseEmbedder{},
+	}, graphStore
+}
+
 // TestAllRegisteredToolsHaveParamDescriptions is Guard A for issue #684: every
 // property of EVERY registered tool must carry a non-empty description in the
 // JSON schema generated from its input struct.
@@ -157,15 +171,7 @@ func TestAllRegisteredToolsHaveParamDescriptions(t *testing.T) {
 	// the store-gated registration path without naming those tools in the test.
 	withoutStores := register(SemanticDeps{}, nil)
 
-	embedStore := embeddings.NewStore(nil)
-	graphStore := codegraph.NewStore(nil)
-	semDeps := SemanticDeps{
-		Store:        embedStore,
-		Pipeline:     embeddings.NewPipeline(nil, embedStore, "registration-test"),
-		AnalyzeDeps:  deps,
-		GraphStore:   graphStore,
-		SparseClient: registrationSparseEmbedder{},
-	}
+	semDeps, graphStore := stubStoreSemanticDeps(deps)
 	withStores := register(semDeps, graphStore)
 
 	var storeGated []string
