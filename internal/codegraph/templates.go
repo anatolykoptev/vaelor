@@ -150,7 +150,7 @@ var templates = map[string]*Template{
 		ID:          "dead_code",
 		Description: "Find functions that are never called",
 		Params:      []string{},
-		Cypher:      "MATCH (s:Symbol) WHERE s.kind = 'function' OPTIONAL MATCH (caller:Symbol)-[:CALLS]->(s) WITH s, caller WHERE caller IS NULL RETURN s LIMIT 100",
+		Cypher:      "MATCH (s:Symbol) WHERE s.kind = 'function' AND NOT (s.name STARTS WITH 'Test' AND s.file ENDS WITH '_test.go') AND s.name <> 'main' AND NOT (s.name = 'init' AND s.file ENDS WITH '.go') OPTIONAL MATCH (caller:Symbol)-[:CALLS]->(s) WITH s, caller WHERE caller IS NULL RETURN s LIMIT 100",
 		Cols:        1,
 	},
 	"depends_on": {
