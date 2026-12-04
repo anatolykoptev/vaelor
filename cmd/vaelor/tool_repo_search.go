@@ -48,6 +48,7 @@ type repoHit struct {
 type enrichedRepo struct {
 	Owner       string
 	Repo        string
+	URL         string
 	Description string
 	Stars       int
 	Language    string

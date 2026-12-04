@@ -418,3 +418,43 @@ func TestY(t *testing.T) {
 		}
 	})
 }
+
+// Issue #957 item 1: readGoScope reads only a 64 KiB header prefix; when the
+// package clause sits past it (here a leading block comment of ~70 KB), the
+// prefix parse fails and the retry bounded by the source-size limit reads the
+// header so the edge survives via the import table.
+func TestBuildFromRepo_GoLeadingCommentOverHeaderLimit(t *testing.T) {
+	tiers(t, func(t *testing.T, withModule bool, wantTier string) {
+		dir := writeGoFixture(t, withModule, map[string]string{
+			"app/app.go": "/*" + strings.Repeat("x", 70*1024) + "*/\npackage app\n\nimport \"example.com/scoped/dep\"\n\nfunc Run() { dep.Fn() }\n",
+			"dep/dep.go": "package dep\n\nfunc Fn() {}\n",
+		})
+		cg := buildTier(t, dir, wantTier)
+		if got := resolvedCallees(t, cg, "Run"); !got["Fn@dep"] {
+			t.Errorf("Run -> dep.Fn lost: the header retry must still bind the import; edges=%v", got)
+		}
+	})
+}
+
+// Codex gate review of #1007 (MAJOR silent_downgrade): a file whose leading
+// comment exceeds the 64 KiB header prefix must not acquire a false edge to
+// an unrelated package-level function. hooks.Run() is a function-valued
+// field on the receiver — not an imported package — so with the header retry
+// the scope is readable and no import names hooks: no edge may be bound.
+func TestBuildFromRepo_GoOversizeCommentNoFalsePackageEdge(t *testing.T) {
+	tiers(t, func(t *testing.T, withModule bool, wantTier string) {
+		dir := writeGoFixture(t, withModule, map[string]string{
+			"app/app.go":       "/*" + strings.Repeat("x", 70*1024) + "*/\npackage app\n\nimport \"example.com/scoped/dep\"\n\ntype Hooks struct{ Run func() }\n\nfunc Wire(hooks Hooks) {\n\tdep.Fn()\n\thooks.Run()\n}\n",
+			"dep/dep.go":       "package dep\n\nfunc Fn() {}\n",
+			"runner/runner.go": "package runner\n\nfunc Run() {}\n",
+		})
+		cg := buildTier(t, dir, wantTier)
+		got := resolvedCallees(t, cg, "Wire")
+		if got["Run@runner"] {
+			t.Errorf("Wire -> runner.Run: a function-valued field call bound to an unrelated package function; edges=%v", got)
+		}
+		if !got["Fn@dep"] {
+			t.Errorf("Wire -> dep.Fn lost: the header retry must still bind the real import; edges=%v", got)
+		}
+	})
+}
