@@ -91,7 +91,11 @@ func TestEnrichRepoResults_PassesPushTopicsArchived(t *testing.T) {
 				analyze.Deps{Forges: reg})
 			got := buildRepoSearchContext(enriched)
 
-			if want := "Last push: " + wantPush + "\n"; !strings.Contains(got, want) {
+			wantLabel := "Last push: "
+			if tc.kind == forge.GitLab {
+				wantLabel = "Last activity: "
+			}
+			if want := wantLabel + wantPush + "\n"; !strings.Contains(got, want) {
 				t.Errorf("missing %q in context:\n%s", want, got)
 			}
 			if want := "Topics: " + strings.Join(wantTopics, ", ") + "\n"; !strings.Contains(got, want) {
