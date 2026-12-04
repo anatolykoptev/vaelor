@@ -1,6 +1,7 @@
 package freshness
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -101,11 +102,12 @@ func parseManifestFile(path, root string, parser func([]byte) ManifestInfo) *Man
 // enrichFromCargoLock finds Cargo.lock by walking up from Cargo.toml directory
 // (Cargo workspaces place Cargo.lock at the workspace root, not next to members).
 func enrichFromCargoLock(root, cargoTomlPath string, deps []Dependency) {
+	cloneRoot := cloneRootOf(root)
 	lockRel := findCargoLock(root, filepath.Dir(cargoTomlPath))
 	if lockRel == "" {
 		return
 	}
-	lockData, err := fsutil.ReadRepoFile(root, lockRel, manifestMaxBytes)
+	lockData, err := fsutil.ReadRepoFile(cloneRoot, lockRel, manifestMaxBytes)
 	if err != nil {
 		fsutil.ReportRefusal("freshness.cargo_lock", lockRel, err)
 		return
@@ -114,20 +116,56 @@ func enrichFromCargoLock(root, cargoTomlPath string, deps []Dependency) {
 	EnrichWithCargoLock(deps, resolved)
 }
 
+// realPath returns p with symlinks resolved, or p itself when that fails. The
+// clone-root search ascends by path components, which only names the real
+// parent directories once no component is a symlink.
+func realPath(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return p
+}
+
+// cloneRootOf walks up from root (symlinks resolved) for the nearest directory
+// containing a .git entry (a directory, or a file for worktrees/submodules) and
+// returns it. When no checkout ancestor exists, it returns the resolved root.
+func cloneRootOf(root string) string {
+	root = realPath(root)
+	dir := filepath.Clean(root)
+	for {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return root
+		}
+		dir = parent
+	}
+}
+
 // findCargoLock walks up from dir looking for Cargo.lock (max 5 levels) and
-// returns its path relative to root. The walk never leaves root: a lockfile
-// above the repo belongs to something else. Only a regular file counts (a
-// symlinked Cargo.lock is ignored, matching ReadRepoFile).
+// returns its path relative to the clone root (see cloneRootOf; it is the
+// path ReadRepoFile takes against that root). The walk never leaves the clone
+// root: a lockfile above it belongs to something else. Only a regular file
+// counts: a Cargo.lock that exists but is a symlink or other non-regular file
+// is refused (counted and logged) and ends the search.
 func findCargoLock(root, dir string) string {
+	cloneRoot := cloneRootOf(root)
+	dir = realPath(dir)
 	for range 5 {
-		rel, err := filepath.Rel(root, filepath.Join(dir, "Cargo.lock"))
+		rel, err := filepath.Rel(cloneRoot, filepath.Join(dir, "Cargo.lock"))
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return ""
 		}
-		if fi, err := os.Lstat(filepath.Join(root, rel)); err == nil && fi.Mode().IsRegular() {
-			return rel
+		if fi, err := os.Lstat(filepath.Join(cloneRoot, rel)); err == nil {
+			if fi.Mode().IsRegular() {
+				return rel
+			}
+			fsutil.ReportRefusal("freshness.cargo_lock", rel, fmt.Errorf("%w: %s", fsutil.ErrNotRegular, rel))
+			return ""
 		}
-		if filepath.Clean(dir) == filepath.Clean(root) {
+		if filepath.Clean(dir) == filepath.Clean(cloneRoot) {
 			break
 		}
 		parent := filepath.Dir(dir)
