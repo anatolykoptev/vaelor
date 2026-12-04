@@ -99,6 +99,10 @@ func largeTextResult(text, toolName, outputDir string) *mcp.CallToolResult {
 	return textResult(summary)
 }
 
+// outputEntryTTL bounds how long spill files remain in outputDir. The pointer
+// is consumed within one agent turn, so an hour is generous.
+const outputEntryTTL = time.Hour
+
 // saveToFile writes content to a timestamped file in outputDir.
 // Returns the file path and true on success, or empty string and false on error.
 func saveToFile(content, toolName, outputDir string) (string, bool) {
@@ -113,8 +117,27 @@ func saveToFile(content, toolName, outputDir string) (string, bool) {
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil { //nolint:mnd,gosec
 		return "", false
 	}
+	reapOutputDir(outputDir, time.Now())
 
 	return path, true
+}
+
+// reapOutputDir deletes outputDir entries older than outputEntryTTL. Cleanup is
+// best-effort: a missing directory, unreadable entry, or concurrent delete must
+// never fail the save that triggered it.
+func reapOutputDir(outputDir string, now time.Time) {
+	entries, err := os.ReadDir(outputDir)
+	if err != nil {
+		return
+	}
+	cutoff := now.Add(-outputEntryTTL)
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		_ = os.Remove(filepath.Join(outputDir, entry.Name()))
+	}
 }
 
 // xmlMarshalFileResult marshals v as compact XML and always saves to file.
