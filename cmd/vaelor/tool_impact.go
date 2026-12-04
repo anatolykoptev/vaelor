@@ -197,9 +197,17 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 	}
 	output := impactOutput{Result: result, Tier: cg.Tier, HotspotCallers: hotspotCallers, DirectHotspotCallers: directHotspotCallers, Notes: notes}
 
-	if result.TotalAffected > 0 {
+	// #731: the narrative is NOT generated here. Rung 2 of the ladder below
+	// drops exactly this field, so generating it eagerly wastes a ~15 s LLM
+	// call on every condensation — the common case for a widely used symbol.
+	// The closure is invoked lazily inside rung 1's rendering, and only when
+	// the no-narrative probe fits the budget (see formatImpactFullLazy).
+	genNarrative := func() string {
+		if result.TotalAffected == 0 {
+			return ""
+		}
 		prefix := fmt.Sprintf("Changed symbol: %s\n\nImpact analysis:\n", input.Symbol)
-		output.Narrative = generateNarrative(ctx, deps.LLM, prompts.SystemPromptImpact, result, prefix)
+		return generateNarrative(ctx, deps.LLM, prompts.SystemPromptImpact, result, prefix)
 	}
 
 	// Progressive result-shortening ladder (#685 part 3): full →
@@ -229,14 +237,20 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 	// Laziness: each rung's rendering work (json.Marshal + appendMetaFooter)
 	// is INSIDE the closure, so an unreached rung is never rendered. The
 	// common case (full result fits rung 1) does exactly one render, not
-	// three. The narrative generation happens before the ladder (data
-	// assembly, not rendering) — matching call_trace's precedent.
+	// three. The narrative is generated lazily inside rung 1's rendering
+	// (#731), after the no-narrative probe proves the rung can fit —
+	// unlike call_trace, whose rung 2 keeps the narrative.
 	//
 	// Budget ownership: the LADDER owns the budget. When max_bytes > 0,
 	// MarkBudgetApplied appends the sentinel so the wrapper skips
 	// re-shaping at DefaultBudget (matches semantic_search's behaviour).
+	budget := mcpmeta.ResolveBudget(input.MaxBytes, mcpmeta.DefaultBudget)
+	// The probe must be measured against the SAME budget PickFitting will
+	// enforce — including the file-pointer reserve — or the laziness gate
+	// mispredicts in the reserve-wide band.
+	probeBudget := ladderEffectiveBudget("impact_analysis", outputDir, budget)
 	ladder := mcpmeta.Ladder{
-		{Name: "full", Render: func() string { return formatImpactFull(output) }},
+		{Name: "full", Render: func() string { return formatImpactFullLazy(output, probeBudget, genNarrative) }},
 		{Name: "no-narrative", Render: func() string { return formatImpactNoNarrative(output) }},
 	}
 	if input.IncludeSnippets {
@@ -258,7 +272,6 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 		}
 	}
 	ladder = append(ladder, mcpmeta.Rung{Name: "counts", Render: func() string { return formatImpactCounts(output) }})
-	budget := mcpmeta.ResolveBudget(input.MaxBytes, mcpmeta.DefaultBudget)
 	body := renderLadder(ladder, "impact_analysis", outputDir, budget)
 	if input.MaxBytes > 0 {
 		body = mcpmeta.MarkBudgetApplied(body)
@@ -414,6 +427,35 @@ func formatImpactFull(output impactOutput) string {
 		return fmt.Sprintf(`{"error":"marshal: %s"}`, err.Error())
 	}
 	return string(data)
+}
+
+// formatImpactFullLazy is ladder rung 1's rendering with lazy narrative
+// generation (#731). The narrative is the only rung-1 field rung 2 drops,
+// so generating it before the ladder picks a rung wastes a ~15 s LLM call
+// on every condensation. Instead the no-narrative probe is rendered first:
+// if even that does not fit the budget, rung 1 can never be chosen — the
+// probe IS the full rendering minus exactly the field rung 2 drops — so the
+// LLM call is never made. When the probe fits, the narrative is generated
+// and the true full rendering returned; whether it fits is then PickFitting's
+// call. If it does not, rung 2 drops the narrative exactly as before — that
+// band is irreducible, because the narrative's length is unknown before it
+// exists. Cost: one extra marshal of an in-memory payload when a narrative
+// is generated; saving: the LLM call whenever it would have been thrown away.
+//
+// output.Narrative must be empty on entry — the probe is the no-narrative
+// form by construction, not by copying-and-clearing.
+func formatImpactFullLazy(output impactOutput, budget int, genNarrative func() string) string {
+	probe := formatImpactFull(output)
+	if len(probe) > budget {
+		return probe
+	}
+	narrative := genNarrative()
+	if narrative == "" {
+		return probe
+	}
+	full := output
+	full.Narrative = narrative
+	return formatImpactFull(full)
 }
 
 // formatImpactNoNarrative is ladder rung 2: the impactOutput JSON with the
