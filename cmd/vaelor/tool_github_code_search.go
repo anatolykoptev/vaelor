@@ -67,7 +67,9 @@ func registerGithubCodeSearch(server *mcp.Server, _ Config, deps analyze.Deps) {
 			"the only tier covering symbol:/is:/NOT/regex syntax and repos missing from both indexes. " +
 			"Returns file paths with matching code fragments; fallback results carry absolute line numbers, " +
 			"commit-pinned URLs and repo stars. " +
-			"Use this instead of web_url_read for GitHub search URLs. " +
+			"Prefer this over web search (`research` / `raw_web_search`) whenever the answer is code rather than prose about code — " +
+			"those return articles and READMEs, this returns the source. " +
+			"Also prefer it over `web_url_read` when you have a GitHub search URL. " +
 			"Supports GitHub search syntax: 'func resize language:python', 'className path:src/'. " +
 			"Requires GITHUB_TOKEN for higher rate limits.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
