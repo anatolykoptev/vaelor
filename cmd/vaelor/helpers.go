@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -128,24 +129,56 @@ func saveToFile(content, toolName, outputDir string) (string, bool) {
 // (.xml, .json, .txt). Anything else in outputDir is not ours to delete.
 var spillNameRe = regexp.MustCompile(`^[a-z][a-z0-9_]*_[0-9]{15,20}\.(?:txt|xml|json)$`)
 
-// reapBatch caps how many of our own spill files one reap pass examines, so a
-// spill never pays for a large backlog. The directory is listed by name only
-// and filtered before any stat, so unrelated entries never count against the
-// cap or starve the pass; the fresh spill files that can fill the cap expire
-// within outputEntryTTL.
+// reapBatch caps how many of our own regular spill files one reap pass
+// examines. The directory is listed by name and filtered by spillNameRe before
+// any stat, and only regular files count against the cap, so unrelated entries
+// and spill-shaped directories or symlinks never starve the pass; the fresh
+// spill files that can fill the cap expire within outputEntryTTL.
 const reapBatch = 256
+
+// reapInterval is the least time between two reap passes over one directory.
+// A pass lists the whole directory, so a spill pays that cost at most once per
+// interval however many spills a minute the server writes.
+const reapInterval = time.Minute
+
+// reapLast records when each directory was last reaped (dir -> time.Time).
+var reapLast sync.Map
+
+// reapDue reports whether dir may be reaped at now, and claims the slot when
+// it may, so concurrent spills run at most one pass per interval.
+func reapDue(dir string, now time.Time) bool {
+	for {
+		prev, loaded := reapLast.Load(dir)
+		if !loaded {
+			if _, raced := reapLast.LoadOrStore(dir, now); !raced {
+				return true
+			}
+			continue
+		}
+		if now.Sub(prev.(time.Time)) < reapInterval { //nolint:forcetypeassert // only reapDue stores here
+			return false
+		}
+		if reapLast.CompareAndSwap(dir, prev, now) {
+			return true
+		}
+	}
+}
 
 // reapOutputDir deletes our own spill files in outputDir that are older than
 // outputEntryTTL: regular files (never a symlink or directory) whose name
 // matches spillNameRe. outputDir is the dedicated spill directory (read_output
-// serves it), so an aged file with a spill name in it is ours. Cleanup is
-// best-effort: a missing directory, unreadable entry, or concurrent delete must
-// never fail the save that triggered it.
+// serves it), so an aged file with a spill name in it is ours. At most one
+// pass per reapInterval per directory. Cleanup is best-effort: a missing
+// directory, unreadable entry, or concurrent delete must never fail the save
+// that triggered it.
 func reapOutputDir(outputDir string, now time.Time) {
-	reapOutputDirBatch(outputDir, now, reapBatch)
+	if reapDue(outputDir, now) {
+		reapOutputDirBatch(outputDir, now, reapBatch)
+	}
 }
 
-// reapOutputDirBatch is reapOutputDir with the batch cap as a parameter.
+// reapOutputDirBatch is one unthrottled reap pass with the batch cap as a
+// parameter.
 func reapOutputDirBatch(outputDir string, now time.Time, batch int) {
 	dir, err := os.Open(outputDir) //nolint:gosec // operator-configured spill directory
 	if err != nil {
@@ -159,15 +192,17 @@ func reapOutputDirBatch(outputDir string, now time.Time, batch int) {
 		if !spillNameRe.MatchString(name) {
 			continue
 		}
+		path := filepath.Join(outputDir, name)
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
 		if examined++; examined > batch {
 			return
 		}
-		path := filepath.Join(outputDir, name)
-		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() || !info.ModTime().Before(cutoff) {
-			continue
+		if info.ModTime().Before(cutoff) {
+			_ = os.Remove(path)
 		}
-		_ = os.Remove(path)
 	}
 }
 

@@ -151,3 +151,60 @@ func TestSpillNameRe_MatchesWhatTheWritersProduce(t *testing.T) {
 		}
 	}
 }
+
+// TestReapOutputDir_RunsOncePerInterval: a spill never pays for a second pass
+// inside reapInterval. RED when the throttle is removed: the second file is
+// reaped at once.
+func TestReapOutputDir_RunsOncePerInterval(t *testing.T) {
+	dir := t.TempDir()
+	aged := func(name string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		old := time.Now().Add(-outputEntryTTL - time.Minute)
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	now := time.Now()
+	first := aged("code_search_1764800000000000000.txt")
+	reapOutputDir(dir, now)
+	if _, err := os.Lstat(first); !os.IsNotExist(err) {
+		t.Fatalf("first pass did not reap: %v", err)
+	}
+	second := aged("code_search_1764800000000000001.txt")
+	reapOutputDir(dir, now.Add(reapInterval/2))
+	if _, err := os.Lstat(second); err != nil {
+		t.Fatalf("a pass inside the interval reaped: %v", err)
+	}
+	reapOutputDir(dir, now.Add(reapInterval))
+	if _, err := os.Lstat(second); !os.IsNotExist(err) {
+		t.Fatalf("pass after the interval did not reap: %v", err)
+	}
+}
+
+// TestReapOutputDir_SpillShapedDirsDoNotStarveTheBatch: persistent entries that
+// look like spill files but are not regular files do not use up the cap.
+func TestReapOutputDir_SpillShapedDirsDoNotStarveTheBatch(t *testing.T) {
+	dir := t.TempDir()
+	for i := range 100 {
+		d := filepath.Join(dir, "code_search_17648000000000001"+strconv.Itoa(i%10)+strconv.Itoa(i/10)+".txt")
+		if err := os.Mkdir(d, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stale := filepath.Join(dir, "code_search_1764800000000000000.txt")
+	if err := os.WriteFile(stale, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-outputEntryTTL - time.Minute)
+	if err := os.Chtimes(stale, old, old); err != nil {
+		t.Fatal(err)
+	}
+	reapOutputDirBatch(dir, time.Now(), 2)
+	if _, err := os.Lstat(stale); !os.IsNotExist(err) {
+		t.Fatalf("expired spill file survived behind 100 spill-shaped directories with a batch of 2: %v", err)
+	}
+}
