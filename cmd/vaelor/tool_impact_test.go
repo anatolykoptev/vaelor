@@ -65,6 +65,8 @@ func TestImpact_DirectPageHotspotAssignmentUsesDirectCallers(t *testing.T) {
 	git := func(args ...string) {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", root}, args...)...)
+		// Isolate from the host git config (gpgsign, hooksPath), as internal/biomarkers gitTestEnv does (#811).
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
