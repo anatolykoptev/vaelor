@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -300,6 +301,54 @@ func TestCallGraphCache_L2SkipsStaleEntry(t *testing.T) {
 	if fake.dels != 1 {
 		t.Fatalf("expected stale L2 entry to be deleted, got dels=%d", fake.dels)
 	}
+}
+
+// TestCallGraphCache_GetL2AccessSynchronizedWithWriter exercises the c.l2
+// read/write pair under the race detector. The writer mirrors SetL2's
+// mutex-protected update with a test double; get must snapshot c.l2 while
+// holding c.mu rather than reading it lock-free.
+func TestCallGraphCache_GetL2AccessSynchronizedWithWriter(t *testing.T) {
+	InvalidateBuildCache()
+	cgCache.mu.Lock()
+	old := cgCache.l2
+	cgCache.l2 = nil
+	cgCache.mu.Unlock()
+	t.Cleanup(func() {
+		InvalidateBuildCache()
+		cgCache.mu.Lock()
+		cgCache.l2 = old
+		cgCache.mu.Unlock()
+	})
+
+	const iterations = 2000
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		for range iterations {
+			_, _ = cgCache.get("missing", "")
+			runtime.Gosched()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		fake := newFakeL2()
+		for i := range iterations {
+			cgCache.mu.Lock()
+			if i%2 == 0 {
+				cgCache.l2 = fake
+			} else {
+				cgCache.l2 = nil
+			}
+			cgCache.mu.Unlock()
+			runtime.Gosched()
+		}
+	}()
+	close(start)
+	wg.Wait()
 }
 
 // parserSymbol returns a minimal parser.Symbol for test construction.

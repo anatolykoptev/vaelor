@@ -201,6 +201,10 @@ type moduleScan struct {
 func scanModule(root string) moduleScan {
 	h := fnv.New64a()
 	n := 0
+	// Nested-module roots: directories with their own go.mod. Their .go files
+	// are not this module's files for budget purposes, but they stay in the
+	// fingerprint (identity unchanged).
+	var nested []string
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil //nolint:nilerr // best-effort; unreadable subtrees count as empty
@@ -210,6 +214,11 @@ func scanModule(root string) moduleScan {
 			case ".git", "vendor", "node_modules", "testdata":
 				return fs.SkipDir
 			}
+			if path != root {
+				if _, serr := os.Stat(filepath.Join(path, "go.mod")); serr == nil {
+					nested = append(nested, path)
+				}
+			}
 			return nil
 		}
 		name := d.Name()
@@ -217,7 +226,7 @@ func scanModule(root string) moduleScan {
 		if !isGo && name != "go.mod" && name != "go.sum" {
 			return nil
 		}
-		if isGo {
+		if isGo && !underNestedRoot(path, nested) {
 			n++
 		}
 		if info, ierr := d.Info(); ierr == nil {
@@ -227,6 +236,17 @@ func scanModule(root string) moduleScan {
 		return nil
 	})
 	return moduleScan{files: n, fingerprint: strconv.FormatUint(h.Sum64(), 36)}
+}
+
+// underNestedRoot reports whether path is inside one of the nested-module
+// roots (a directory with its own go.mod) found so far.
+func underNestedRoot(path string, nested []string) bool {
+	for _, dir := range nested {
+		if strings.HasPrefix(path, dir+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 // sharedLoad is one in-flight or completed typed load, shared by every caller
