@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,6 +17,45 @@ import (
 	"github.com/anatolykoptev/vaelor/internal/investigate"
 	"github.com/anatolykoptev/vaelor/internal/parser"
 )
+
+// warmingSignalPRRepo builds a local clone whose origin carries main plus a
+// refs/pull/1/head ref, so handleReviewPR can exercise its real fetch +
+// worktree path without network access. The returned checkout sits on main.
+func warmingSignalPRRepo(t *testing.T) string {
+	t.Helper()
+	base := t.TempDir()
+	remote := filepath.Join(base, "remote.git")
+	work := filepath.Join(base, "work")
+	if err := os.Mkdir(work, 0o755); err != nil {
+		t.Fatalf("mkdir work: %v", err)
+	}
+	run := func(dir string, args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@test.com",
+			"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@test.com")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %s: %s", args, err, out)
+		}
+	}
+	run(base, "init", "--bare", remote)
+	run(work, "init", "-b", "main")
+	run(work, "config", "user.email", "test@test.com")
+	run(work, "config", "user.name", "test")
+	writeFile(t, filepath.Join(work, "main.go"), "package main\n\nfunc main() {}\n")
+	run(work, "add", ".")
+	run(work, "commit", "-m", "initial")
+	run(work, "remote", "add", "origin", remote)
+	run(work, "push", "-u", "origin", "main")
+	run(work, "checkout", "-b", "pr-feature")
+	writeFile(t, filepath.Join(work, "pr_only.go"), "package main\n\nfunc PROnly() {}\n")
+	run(work, "add", ".")
+	run(work, "commit", "-m", "pr change")
+	run(work, "push", "origin", "pr-feature:refs/pull/1/head")
+	run(work, "checkout", "main")
+	return work
+}
 
 // TestWarmingSignal_AllTools_SurfaceInOutput is the red-on-revert gate for the
 // go/types warming note across every tool that reaches callgraph.BuildFromRepo.
@@ -215,6 +255,64 @@ func TestWarmingSignal_AllTools_SurfaceInOutput(t *testing.T) {
 				return textContentOf(t, res)
 			},
 		},
+		{
+			name: "explore",
+			run: func(t *testing.T) string {
+				orig := exploreBuildFromRepo
+				defer func() { exploreBuildFromRepo = orig }()
+				exploreBuildFromRepo = func(_ context.Context, in callgraph.TraceRepoInput) (*callgraph.CallGraph, error) {
+					return makeWarmingCG(in.Root), nil
+				}
+				root := t.TempDir()
+				writeFile(t, filepath.Join(root, "main.go"), "package main\n\nfunc Foo() {}\n")
+				res, err := handleExplore(context.Background(), ExploreInput{Repo: root}, analyze.Deps{})
+				if err != nil {
+					t.Fatalf("handleExplore: %v", err)
+				}
+				out := textContentOf(t, res)
+				if strings.Contains(out, "retry_after_seconds") {
+					t.Fatalf("warming partial must not carry the deadline footer retry hint: %s", truncForLog(out, 400))
+				}
+				return out
+			},
+		},
+		{
+			name: "review_delta",
+			run: func(t *testing.T) string {
+				orig := reviewDeltaBuildFromRepo
+				defer func() { reviewDeltaBuildFromRepo = orig }()
+				reviewDeltaBuildFromRepo = func(_ context.Context, in callgraph.TraceRepoInput) (*callgraph.CallGraph, error) {
+					return makeWarmingCG(in.Root), nil
+				}
+				root := deltaTestGitRepo(t)
+				res, err := handleReviewDelta(context.Background(), ReviewDeltaInput{
+					Repo:            root,
+					Base:            "main",
+					Head:            "feature",
+					ExcludeSnippets: true,
+				}, analyze.Deps{}, nil)
+				if err != nil {
+					t.Fatalf("handleReviewDelta: %v", err)
+				}
+				return textContentOf(t, res)
+			},
+		},
+		{
+			name: "review_pr",
+			run: func(t *testing.T) string {
+				orig := reviewPRBuildFromRepo
+				defer func() { reviewPRBuildFromRepo = orig }()
+				reviewPRBuildFromRepo = func(_ context.Context, in callgraph.TraceRepoInput) (*callgraph.CallGraph, error) {
+					return makeWarmingCG(in.Root), nil
+				}
+				root := warmingSignalPRRepo(t)
+				res, err := handleReviewPR(context.Background(), ReviewPRInput{Repo: root, PR: 1}, analyze.Deps{}, nil)
+				if err != nil {
+					t.Fatalf("handleReviewPR: %v", err)
+				}
+				return textContentOf(t, res)
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -293,6 +391,60 @@ func TestWarmingSignal_WarmPath_NoNote(t *testing.T) {
 				res, err := handlePrepareChange(context.Background(), PrepareChangeInput{Repo: root, Symbol: target}, analyze.Deps{}, nil)
 				if err != nil {
 					t.Fatalf("handlePrepareChange: %v", err)
+				}
+				return textContentOf(t, res)
+			},
+		},
+		{
+			name: "explore",
+			run: func(t *testing.T) string {
+				orig := exploreBuildFromRepo
+				defer func() { exploreBuildFromRepo = orig }()
+				exploreBuildFromRepo = func(_ context.Context, in callgraph.TraceRepoInput) (*callgraph.CallGraph, error) {
+					return makeWarmCG(in.Root), nil
+				}
+				root := t.TempDir()
+				writeFile(t, filepath.Join(root, "main.go"), "package main\n\nfunc Foo() {}\n")
+				res, err := handleExplore(context.Background(), ExploreInput{Repo: root}, analyze.Deps{})
+				if err != nil {
+					t.Fatalf("handleExplore: %v", err)
+				}
+				return textContentOf(t, res)
+			},
+		},
+		{
+			name: "review_delta",
+			run: func(t *testing.T) string {
+				orig := reviewDeltaBuildFromRepo
+				defer func() { reviewDeltaBuildFromRepo = orig }()
+				reviewDeltaBuildFromRepo = func(_ context.Context, in callgraph.TraceRepoInput) (*callgraph.CallGraph, error) {
+					return makeWarmCG(in.Root), nil
+				}
+				root := deltaTestGitRepo(t)
+				res, err := handleReviewDelta(context.Background(), ReviewDeltaInput{
+					Repo:            root,
+					Base:            "main",
+					Head:            "feature",
+					ExcludeSnippets: true,
+				}, analyze.Deps{}, nil)
+				if err != nil {
+					t.Fatalf("handleReviewDelta: %v", err)
+				}
+				return textContentOf(t, res)
+			},
+		},
+		{
+			name: "review_pr",
+			run: func(t *testing.T) string {
+				orig := reviewPRBuildFromRepo
+				defer func() { reviewPRBuildFromRepo = orig }()
+				reviewPRBuildFromRepo = func(_ context.Context, in callgraph.TraceRepoInput) (*callgraph.CallGraph, error) {
+					return makeWarmCG(in.Root), nil
+				}
+				root := warmingSignalPRRepo(t)
+				res, err := handleReviewPR(context.Background(), ReviewPRInput{Repo: root, PR: 1}, analyze.Deps{}, nil)
+				if err != nil {
+					t.Fatalf("handleReviewPR: %v", err)
 				}
 				return textContentOf(t, res)
 			},

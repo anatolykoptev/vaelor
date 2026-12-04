@@ -7,12 +7,17 @@ import (
 	"time"
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
+	"github.com/anatolykoptev/vaelor/internal/callgraph"
 	"github.com/anatolykoptev/vaelor/internal/compare"
 	"github.com/anatolykoptev/vaelor/internal/envdetect"
 	"github.com/anatolykoptev/vaelor/internal/explore"
 	"github.com/anatolykoptev/vaelor/internal/mcpmeta"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// exploreBuildFromRepo is the production seam for callgraph.BuildFromRepo;
+// handler-level tests can override it to avoid heavy parsing.
+var exploreBuildFromRepo = callgraph.BuildFromRepo
 
 // ExploreInput is the input schema for the explore tool.
 type ExploreInput struct {
@@ -55,9 +60,10 @@ const freshnessTimeout = 5 * time.Second
 // through MCP request/response marshaling or repo resolution.
 func buildExploreOutput(ctx context.Context, root string, input ExploreInput) (*exploreOutput, error) {
 	result, err := explore.Run(ctx, explore.Input{
-		Root:     root,
-		Language: input.Language,
-		Focus:    input.Focus,
+		Root:           root,
+		Language:       input.Language,
+		Focus:          input.Focus,
+		BuildCallGraph: exploreBuildFromRepo,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("explore: %w", err)
@@ -147,8 +153,10 @@ func handleExplore(ctx context.Context, input ExploreInput, deps analyze.Deps) (
 		return errResult(err.Error()), nil
 	}
 
-	// Fast path (no deadline hit): byte-identical JSON output.
-	if softCtx.Err() == nil && (output.Result == nil || !output.Partial) {
+	// Fast path (no deadline hit): byte-identical JSON output. A warming
+	// note already carries its own retry semantics in partial_reason; the
+	// generic partial footer is only for deadline-truncated output.
+	if softCtx.Err() == nil {
 		return jsonMarshalResult(output), nil
 	}
 
