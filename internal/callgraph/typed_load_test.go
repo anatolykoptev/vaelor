@@ -534,3 +534,22 @@ func TestTypedLoad_ObservesPeakHeap(t *testing.T) {
 	stop := trackHeapPeak()
 	assert.Positive(t, stop(), "the sampler must read a nonzero heap")
 }
+
+func TestScanModule_NestedModuleFilesNotCounted(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel, body string) {
+		p := filepath.Join(dir, rel)
+		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o750))
+		require.NoError(t, os.WriteFile(p, []byte(body), 0o600))
+	}
+	write("go.mod", "module x\n")
+	write("a.go", "package x\n")
+	write("sub/go.mod", "module x/sub\n")
+	write("sub/b.go", "package sub\n")
+	write("sub/c.go", "package sub\n")
+
+	scan := scanModule(dir)
+	assert.Equal(t, 1, scan.files, "nested-module Go files are not counted")
+	assert.NotEmpty(t, scan.fingerprint)
+	assert.Equal(t, scan.fingerprint, scanModule(dir).fingerprint, "fingerprint is stable across calls")
+}
