@@ -2,6 +2,14 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.77.10](https://github.com/anatolykoptev/go-code/compare/v1.77.9...v1.77.10) (2026-12-04)
+
+
+### Fixed
+
+* **impact:** generate the narrative lazily after the ladder probe ([#1033](https://github.com/anatolykoptev/go-code/issues/1033)) ([ac177fb](https://github.com/anatolykoptev/go-code/commit/ac177fbf0a7ff28a318569801c8c31c66366231a))
+* **mcp:** reap stale spill files on write ([#1035](https://github.com/anatolykoptev/go-code/issues/1035)) ([ac83967](https://github.com/anatolykoptev/go-code/commit/ac83967f90ec276d64be20768366f9bef52b860b))
+
 ## [1.77.9](https://github.com/anatolykoptev/vaelor/compare/v1.77.8...v1.77.9) (2026-12-04)
 
 
