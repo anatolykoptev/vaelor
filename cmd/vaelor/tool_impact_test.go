@@ -172,3 +172,43 @@ func init() {
 		t.Fatalf("hotspot_callers_count = %d, want 1: the transitive hotspot init is still counted", resp.HotspotCallersCount)
 	}
 }
+
+// #908 item 2: hotspot_callers_count must count the same set the response
+// returns. The direct-page rung shows only the page subset in
+// hotspot_callers, so the count is that page's length here — the both-tier
+// full list is not what this rung returns.
+//
+// Mutation: in impactCounts (cmd/vaelor/tool_impact.go) put the count
+// expression back to len(output.HotspotCallers) while the returned list is
+// the page -> the count becomes 4 (both tiers) against the [B A] page list
+// and the count assertion below goes RED.
+func TestImpact_HotspotCallersCountMatchesReturnedSet(t *testing.T) {
+	out := impactOutput{
+		Result: &impact.Result{
+			Symbol:        "Foo",
+			Found:         true,
+			DirectCallers: []impact.AffectedSymbol{{Name: "A"}, {Name: "B"}},
+			// T1 and T2 are transitive hotspot callers: both-tier members
+			// that are NOT on the returned page.
+			TransitiveCallers: []impact.AffectedSymbol{{Name: "T1"}, {Name: "T2"}},
+		},
+		HotspotCallers:       []string{"T1", "B", "T2", "A"}, // both tiers
+		DirectHotspotCallers: []string{"B", "A"},             // page-only subset
+	}
+	var resp struct {
+		HotspotCallers      []string `json:"hotspot_callers"`
+		HotspotCallersCount int      `json:"hotspot_callers_count"`
+	}
+	if err := json.Unmarshal([]byte(formatImpactDirectPage(out)), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(resp.HotspotCallers, ",") != "B,A" {
+		t.Fatalf("hotspot_callers = %v, want [B A]: the rung returns the page list", resp.HotspotCallers)
+	}
+	if resp.HotspotCallersCount != 2 {
+		t.Fatalf("hotspot_callers_count = %d, want 2: both T1 and T2 are off the returned page", resp.HotspotCallersCount)
+	}
+	if resp.HotspotCallersCount != len(resp.HotspotCallers) {
+		t.Fatalf("hotspot_callers_count = %d, want len(hotspot_callers) = %d: the count must equal the length of the list the response returns", resp.HotspotCallersCount, len(resp.HotspotCallers))
+	}
+}

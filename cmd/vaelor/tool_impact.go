@@ -502,7 +502,7 @@ func formatImpactCounts(output impactOutput) string {
 	if impactFormatCount != nil {
 		atomic.AddInt64(impactFormatCount, 1)
 	}
-	counts := impactCounts(output)
+	counts := impactCounts(output, output.HotspotCallers)
 	data, err := json.Marshal(&counts)
 	if err != nil {
 		return fmt.Sprintf(`{"error":"marshal: %s"}`, err.Error())
@@ -511,8 +511,12 @@ func formatImpactCounts(output impactOutput) string {
 }
 
 // impactCounts builds the counts view of an impact result, shared by the
-// counts and direct-page rungs.
-func impactCounts(output impactOutput) impactCountsOutput {
+// counts and direct-page rungs. hotspotCallers is the list the rung returns
+// as hotspot_callers (the full both-tier list, or the page subset on the
+// direct-page rung), so hotspot_callers_count always equals the length of
+// the list the response shows (#908 item 2) — one expression, no second
+// len() copy to drift.
+func impactCounts(output impactOutput, hotspotCallers []string) impactCountsOutput {
 	return impactCountsOutput{
 		Symbol:                 output.Symbol,
 		Found:                  output.Found,
@@ -525,7 +529,7 @@ func impactCounts(output impactOutput) impactCountsOutput {
 		BlastRadius:            output.BlastRadius,
 		RiskScore:              output.RiskScore,
 		Tier:                   output.Tier,
-		HotspotCallersCount:    len(output.HotspotCallers),
+		HotspotCallersCount:    len(hotspotCallers),
 		TestsCoveringCount:     len(output.TestsCovering),
 		Notes:                  output.Notes,
 	}
@@ -534,7 +538,10 @@ func impactCounts(output impactOutput) impactCountsOutput {
 // impactDirectPageOutput is the ladder rung between the full caller lists
 // and counts: every count, plus the direct-caller page and the hotspot
 // names on that page, with the transitive and hidden caller lists left out.
-// hotspot_callers_count still counts hotspot callers across both tiers.
+// hotspot_callers_count still counts hotspot callers across both tiers, over
+// the list this response returns: on this rung that is the page (#908 item 2),
+// so the count equals len(hotspot_callers) here, unlike the counts rung
+// where the full both-tier list is not returned at all.
 type impactDirectPageOutput struct {
 	impactCountsOutput
 	DirectCallers  []impact.AffectedSymbol `json:"direct_callers"`
@@ -547,7 +554,7 @@ func formatImpactDirectPage(output impactOutput) string {
 		atomic.AddInt64(impactFormatCount, 1)
 	}
 	page := impactDirectPageOutput{
-		impactCountsOutput: impactCounts(output),
+		impactCountsOutput: impactCounts(output, output.DirectHotspotCallers),
 		DirectCallers:      output.DirectCallers,
 		HotspotCallers:     output.DirectHotspotCallers,
 	}
