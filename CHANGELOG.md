@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.77.12](https://github.com/anatolykoptev/vaelor/compare/v1.77.11...v1.77.12) (2026-12-04)
+
+
+### Changed
+
+* **embeddings:** single source for fast-path reconcile outcome labels ([#1040](https://github.com/anatolykoptev/vaelor/issues/1040)) ([a276b07](https://github.com/anatolykoptev/vaelor/commit/a276b072cd663948ff3703470c1f2f4b5e3c5000))
+
 ## [1.77.11](https://github.com/anatolykoptev/vaelor/compare/v1.77.10...v1.77.11) (2026-12-04)
 
 
