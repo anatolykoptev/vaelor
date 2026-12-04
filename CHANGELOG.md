@@ -2,6 +2,14 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.77.3](https://github.com/anatolykoptev/vaelor/compare/v1.77.2...v1.77.3) (2026-12-04)
+
+
+### Fixed
+
+* **callgraph:** an unreached package clause falls back to the directory scope ([#957](https://github.com/anatolykoptev/vaelor/issues/957) item 1) ([#1007](https://github.com/anatolykoptev/vaelor/issues/1007)) ([413d8e4](https://github.com/anatolykoptev/vaelor/commit/413d8e4ef605719d93534c4b7e5e9911b89ae6fc))
+* **vaelor:** repo_search context carries each repo's URL ([#960](https://github.com/anatolykoptev/vaelor/issues/960) item 3) ([#1009](https://github.com/anatolykoptev/vaelor/issues/1009)) ([4e6fcb6](https://github.com/anatolykoptev/vaelor/commit/4e6fcb60d3e74bbbe3128fc7e00cf8293196723d))
+
 ## [1.77.2](https://github.com/anatolykoptev/go-code/compare/v1.77.1...v1.77.2) (2026-12-04)
 
 
