@@ -14,23 +14,29 @@ import (
 // Used for .svelte.ts/.svelte.js files where the source is the whole file (see
 // typescriptHandler.Parse). The in-component .svelte path parses vs.Code only
 // ONCE (parseSvelteWithRunes) and does not go through this helper.
-func collectRuneSymbols(ctx context.Context, src []byte, path string, ps *sitter.Parser) []*Symbol {
+func collectRuneSymbols(ctx context.Context, src []byte, path string, ps *sitter.Parser) ([]*Symbol, error) {
 	if len(src) == 0 {
-		return nil
+		return nil, nil
 	}
 	caps := tsLang.Capabilities()
 	if caps.SitterLanguage == nil {
-		return nil
+		return nil, nil
 	}
 	root, closeTree, err := parseTree(ctx, caps.SitterLanguage, src, ps)
 	if err != nil {
-		return nil
+		// Cancellation must not be swallowed as an empty result — it propagates so a
+		// cancelled parse is never cached as complete. Non-cancellation errors keep
+		// the historical swallow (no rune symbols, no error).
+		if ctx != nil && ctx.Err() != nil {
+			return nil, err
+		}
+		return nil, nil
 	}
 	defer closeTree()
 
 	var syms []*Symbol
 	walkRuneNodes(root, src, &syms, path)
-	return syms
+	return syms, nil
 }
 
 // parseSvelteWithRunes parses vs.Code ONCE with the TypeScript grammar and, from

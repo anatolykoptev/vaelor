@@ -53,23 +53,29 @@ func remapCallLines(calls []CallSite, lineMap []uint32) []CallSite {
 // (Astro, Svelte) run the delegated grammar over the SCRIPT region ONLY, so the
 // template body is served solely by MarkupCalls — one producer per region, no
 // duplicate/garbled edges from parsing the raw non-TS file.
-func scriptRegionCalls(ctx context.Context, path string, vs *preproc.VirtualSource, ps *sitter.Parser) []CallSite {
+func scriptRegionCalls(ctx context.Context, path string, vs *preproc.VirtualSource, ps *sitter.Parser) ([]CallSite, error) {
 	if vs == nil || len(vs.Code) == 0 {
-		return nil
+		return nil, nil
 	}
 	caps := tsLang.Capabilities()
 	if caps.CallsQuery == nil || caps.SitterLanguage == nil {
-		return nil
+		return nil, nil
 	}
 
 	root, closeTree, err := parseTree(ctx, caps.SitterLanguage, vs.Code, ps)
 	if err != nil {
-		return nil
+		// Cancellation must not be swallowed as an empty result — it propagates so a
+		// cancelled parse is never cached as complete. Non-cancellation errors keep
+		// the historical swallow (empty calls, no error).
+		if ctx != nil && ctx.Err() != nil {
+			return nil, err
+		}
+		return nil, nil
 	}
 	defer closeTree()
 
 	calls := runCallQuery(caps.CallsQuery, root, vs.Code, path)
-	return remapCallLines(calls, vs.LineMap)
+	return remapCallLines(calls, vs.LineMap), nil
 }
 
 // markupExprReparse extracts the function/method/argref call sites embedded in a
@@ -90,18 +96,24 @@ func scriptRegionCalls(ctx context.Context, path string, vs *preproc.VirtualSour
 // via remapCallLines; padding lines are dropped. This mirrors the
 // collectRuneSymbols / parseSvelteWithRunes post-parse-classifier precedent (operate
 // on the original src via a VirtualSource, remap afterwards).
-func markupExprReparse(ctx context.Context, path string, vs *preproc.VirtualSource, ps *sitter.Parser) []CallSite {
+func markupExprReparse(ctx context.Context, path string, vs *preproc.VirtualSource, ps *sitter.Parser) ([]CallSite, error) {
 	if vs == nil || len(vs.Code) == 0 {
-		return nil
+		return nil, nil
 	}
 	lang := tsxLang.Capabilities().SitterLanguage
 	if lang == nil {
-		return nil
+		return nil, nil
 	}
 
 	root, closeTree, err := parseTree(ctx, lang, vs.Code, ps)
 	if err != nil {
-		return nil
+		// Cancellation must not be swallowed as an empty result — it propagates so a
+		// cancelled parse is never cached as complete. Non-cancellation errors keep
+		// the historical swallow (empty calls, no error).
+		if ctx != nil && ctx.Err() != nil {
+			return nil, err
+		}
+		return nil, nil
 	}
 	defer closeTree()
 
@@ -110,13 +122,13 @@ func markupExprReparse(ctx context.Context, path string, vs *preproc.VirtualSour
 	calls := runCallQuery(tsxLang.Capabilities().CallsQuery, root, vs.Code, path)
 	calls = append(calls, runCallQuery(markupRefsQuery, root, vs.Code, path)...)
 
-	return remapCallLines(calls, vs.LineMap)
+	return remapCallLines(calls, vs.LineMap), nil
 }
 
 // ScriptCalls satisfies scriptCallSource (see calls.go) for Astro: script-region
 // calls come from the extracted frontmatter + <script> VirtualSource, clean and
 // line-remapped — never a raw CallsQuery over the .astro file.
-func (h *astroHandler) ScriptCalls(path string, src []byte, opts ParseOpts) []CallSite {
+func (h *astroHandler) ScriptCalls(path string, src []byte, opts ParseOpts) ([]CallSite, error) {
 	return scriptRegionCalls(opts.Ctx, path, preproc.ExtractAstro(src), opts.Parser)
 }
 
@@ -126,14 +138,14 @@ func (h *astroHandler) ScriptCalls(path string, src []byte, opts ParseOpts) []Ca
 // template-region calls (the raw CallsQuery is not run for scriptCallSource
 // handlers). opts.Parser is honored when non-nil so callers can reuse a parser
 // across files; the markup reparse is still language-fixed to TSX.
-func (h *astroHandler) MarkupCalls(path string, src []byte, opts ParseOpts) []CallSite {
+func (h *astroHandler) MarkupCalls(path string, src []byte, opts ParseOpts) ([]CallSite, error) {
 	return markupExprReparse(opts.Ctx, path, preproc.ExtractMarkupExprs(src), opts.Parser)
 }
 
 // ScriptCalls satisfies scriptCallSource (see calls.go) for Svelte: script-region
 // calls come from the extracted <script>/<script module> VirtualSource, clean and
 // line-remapped — never a raw CallsQuery over the .svelte file.
-func (h *svelteHandler) ScriptCalls(path string, src []byte, opts ParseOpts) []CallSite {
+func (h *svelteHandler) ScriptCalls(path string, src []byte, opts ParseOpts) ([]CallSite, error) {
 	return scriptRegionCalls(opts.Ctx, path, preproc.ExtractSvelte(src), opts.Parser)
 }
 
@@ -145,7 +157,7 @@ func (h *svelteHandler) ScriptCalls(path string, src []byte, opts ParseOpts) []C
 // (markupExprReparse). This is the SOLE producer of Svelte's template-region calls
 // (the raw CallsQuery is not run for scriptCallSource handlers). opts.Parser is
 // honored when non-nil so callers can reuse a parser across files.
-func (h *svelteHandler) MarkupCalls(path string, src []byte, opts ParseOpts) []CallSite {
+func (h *svelteHandler) MarkupCalls(path string, src []byte, opts ParseOpts) ([]CallSite, error) {
 	return markupExprReparse(opts.Ctx, path, preproc.ExtractSvelteMarkupExprs(src), opts.Parser)
 }
 
@@ -164,7 +176,7 @@ func (h *svelteHandler) MarkupCalls(path string, src []byte, opts ParseOpts) []C
 // </script> into the markup. Extracting from the isolated <script> region makes the
 // leak impossible, while producing byte-identical calls to the old path on every
 // valid Vue SFC.
-func (h *vueHandler) ScriptCalls(path string, src []byte, opts ParseOpts) []CallSite {
+func (h *vueHandler) ScriptCalls(path string, src []byte, opts ParseOpts) ([]CallSite, error) {
 	return scriptRegionCalls(opts.Ctx, path, preproc.ExtractVue(src), opts.Parser)
 }
 
@@ -183,6 +195,6 @@ func (h *vueHandler) ScriptCalls(path string, src []byte, opts ParseOpts) []Call
 // template calls yet" producer: identical call-graph output to the historical
 // whole-file path on every valid Vue SFC (where <template> error-recovered to
 // zero clean calls), minus the garbled-edge hazard.
-func (h *vueHandler) MarkupCalls(_ string, _ []byte, _ ParseOpts) []CallSite {
-	return nil
+func (h *vueHandler) MarkupCalls(_ string, _ []byte, _ ParseOpts) ([]CallSite, error) {
+	return nil, nil
 }

@@ -110,7 +110,8 @@ func ParseFileWithCalls(path string, source []byte, opts ParseOpts) (*ParseResul
 // tree-sitter parse over already-readable bytes with a non-nil grammar), and the
 // historical callers only debug-logged that error and never dropped the file; so on
 // the theoretical error the file is kept with empty calls, preserving call-graph
-// output.
+// output. Exception: a cancelled ctx — a partial parse must never be cached as a
+// complete result, so cancellation always propagates.
 func parseFileThenExtractCalls(handler LanguageHandler, path string, source []byte, opts ParseOpts, lang string) (*ParseResult, []CallSite, error) {
 	result, err := handler.Parse(path, source, opts)
 	if err != nil {
@@ -118,6 +119,25 @@ func parseFileThenExtractCalls(handler LanguageHandler, path string, source []by
 	}
 	result.Language = lang
 
-	calls, _ := ExtractCalls(path, source, opts)
+	calls, err := ExtractCalls(path, source, opts)
+	if cErr := parseCtxErr(opts); cErr != nil {
+		// Cancellation during the second parse (or a swallowed error while cancelled):
+		// return the error instead of the partial result so the caller skips cache Put.
+		if err != nil {
+			return nil, nil, err
+		}
+		return nil, nil, cErr
+	}
+	// Non-cancellation error: keep historical behaviour (file kept, empty calls).
+	_ = err
 	return result, calls, nil
+}
+
+// parseCtxErr returns opts.Ctx.Err(), or nil when opts carries no context (nil Ctx means
+// the caller carries no cancellation — historical zero-overhead behaviour).
+func parseCtxErr(opts ParseOpts) error {
+	if opts.Ctx == nil {
+		return nil
+	}
+	return opts.Ctx.Err()
 }

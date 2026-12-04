@@ -40,7 +40,7 @@ type CallSite struct {
 // garbled error-recovery edge. Handlers that do not implement it are unaffected
 // (they keep the raw CallsQuery path).
 type scriptCallSource interface {
-	ScriptCalls(path string, src []byte, opts ParseOpts) []CallSite
+	ScriptCalls(path string, src []byte, opts ParseOpts) ([]CallSite, error)
 }
 
 // markupCallSource is implemented by preprocessor-language handlers (Astro,
@@ -51,7 +51,7 @@ type scriptCallSource interface {
 // that do not implement it are unaffected. Invoked independently of CallsQuery, so
 // a future markup-only handler with a nil CallsQuery still contributes markup calls.
 type markupCallSource interface {
-	MarkupCalls(path string, src []byte, opts ParseOpts) []CallSite
+	MarkupCalls(path string, src []byte, opts ParseOpts) ([]CallSite, error)
 }
 
 // ExtractCalls parses a source file and returns all function/method call sites.
@@ -75,7 +75,11 @@ func ExtractCalls(path string, source []byte, opts ParseOpts) ([]CallSite, error
 		// Preprocessor handler: script-region calls only (clean, remapped). The
 		// raw CallsQuery is deliberately NOT run — it would surface garbled
 		// template calls that duplicate MarkupCalls below.
-		calls = append(calls, sc.ScriptCalls(path, source, opts)...)
+		scCalls, err := sc.ScriptCalls(path, source, opts)
+		if err != nil {
+			return nil, err
+		}
+		calls = append(calls, scCalls...)
 	} else if caps := handler.Capabilities(); caps.CallsQuery != nil {
 		root, closeTree, err := parseTree(opts.Ctx, caps.SitterLanguage, source, opts.Parser)
 		if err != nil {
@@ -89,7 +93,18 @@ func ExtractCalls(path string, source []byte, opts ParseOpts) ([]CallSite, error
 	// Template-body calls (Astro, Svelte). For scriptCallSource handlers this is
 	// the SOLE producer of the template region — no duplicate, no garbled edge.
 	if mc, ok := handler.(markupCallSource); ok {
-		calls = append(calls, mc.MarkupCalls(path, source, opts)...)
+		mcCalls, err := mc.MarkupCalls(path, source, opts)
+		if err != nil {
+			return nil, err
+		}
+		calls = append(calls, mcCalls...)
+	}
+
+	// A cancelled ctx during the script/markup helpers: they swallow parse errors
+	// as nil (the historical contract for non-cancellation errors), so surface the
+	// cancellation here instead of returning a partial result as complete.
+	if opts.Ctx != nil && opts.Ctx.Err() != nil {
+		return nil, opts.Ctx.Err()
 	}
 
 	return calls, nil
