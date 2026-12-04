@@ -91,6 +91,7 @@ func SetL2(redisURL string) {
 // cannot mutate the LRU entry through it.
 func (c *callGraphCache) getWithAt(key, root string) (*CallGraph, time.Time, bool) {
 	c.mu.Lock()
+	l2 := c.l2
 	e, ok := c.lru.Get(key)
 	if ok {
 		if time.Since(e.at) <= cgCacheTTL {
@@ -102,11 +103,11 @@ func (c *callGraphCache) getWithAt(key, root string) (*CallGraph, time.Time, boo
 	}
 	c.mu.Unlock()
 
-	if c.l2 == nil {
+	if l2 == nil {
 		return nil, time.Time{}, false
 	}
 
-	data, err := c.l2.Get(context.Background(), key)
+	data, err := l2.Get(context.Background(), key)
 	if err != nil {
 		return nil, time.Time{}, false
 	}
@@ -118,8 +119,12 @@ func (c *callGraphCache) getWithAt(key, root string) (*CallGraph, time.Time, boo
 
 	// Validate content hash before trusting a cross-process L2 entry.
 	if ingest.RepoContentHash(root) != entry.ContentHash {
-		// Stale L2 entry; delete it to avoid serving it again.
-		_ = c.l2.Del(context.Background(), key)
+		// Stale L2 entry; delete it to avoid serving it again. A concurrent
+		// set may write a fresh entry between the hash check and this Del, so
+		// the delete can discard that fresh entry. That costs one rebuild but
+		// can never serve stale data, which is acceptable for this best-effort
+		// cache with a TTL backstop.
+		_ = l2.Del(context.Background(), key)
 		return nil, time.Time{}, false
 	}
 
