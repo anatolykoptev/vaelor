@@ -2,6 +2,14 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.77.1](https://github.com/anatolykoptev/vaelor/compare/v1.77.0...v1.77.1) (2026-12-03)
+
+
+### Fixed
+
+* **callgraph:** skip eager warm for excluded repos ([#995](https://github.com/anatolykoptev/vaelor/issues/995)) ([955fb74](https://github.com/anatolykoptev/vaelor/commit/955fb74c54200b004e44fd49f6ac7f1a1970f6b8))
+* **compare:** exclude mechanical paths from coupling ([#997](https://github.com/anatolykoptev/vaelor/issues/997)) ([406e771](https://github.com/anatolykoptev/vaelor/commit/406e771ab960ba58a8b31d94922d412d1d6e9ea3))
+
 ## [1.77.0](https://github.com/anatolykoptev/vaelor/compare/v1.76.1...v1.77.0) (2026-12-03)
 
 

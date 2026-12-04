@@ -45,6 +45,11 @@ type FileParseCache interface {
 func ParseFilesParallel(ctx context.Context, files []*File, opts parser.ParseOpts, parseCache FileParseCache) []FileParseResult {
 	results := make([]FileParseResult, len(files))
 
+	// Thread the pipeline ctx into every per-file tree-sitter parse so
+	// cancellation interrupts the in-flight file too, not just the gaps
+	// between files (issue #403).
+	opts.Ctx = ctx
+
 	workers := runtime.NumCPU()
 	if workers < 1 {
 		workers = 1

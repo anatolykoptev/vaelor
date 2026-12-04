@@ -40,7 +40,7 @@ var recordEagerWarmFn = recordEagerWarm
 // not block the MCP server bring-up. The caller is responsible for goroutine
 // dispatch — this function blocks until completion to make tests deterministic.
 func EagerWarmRepos(ctx context.Context, dirs []string) {
-	roots := discoverGoRepos(dirs)
+	roots := excludeSkippedGoRepos(discoverGoRepos(dirs), os.Getenv("EAGER_WARM_SKIP_PATHS"))
 	if len(roots) == 0 {
 		slog.Info("eager warm: no Go repos discovered", "dirs", dirs)
 		return
@@ -104,6 +104,34 @@ func EagerWarmRepos(ctx context.Context, dirs []string) {
 	}
 	wg.Wait()
 	slog.Info("eager warm: done")
+}
+
+// excludeSkippedGoRepos removes exact repo roots named by the comma-separated
+// EAGER_WARM_SKIP_PATHS list. The list is for repos the operator knows are not
+// meant to build (issue #354): without it each restart spends warm parallelism
+// on a fixed failure and emits a WARN that has no vaelor-side remediation.
+func excludeSkippedGoRepos(roots []string, skipList string) []string {
+	if skipList == "" {
+		return roots
+	}
+	skip := make(map[string]struct{})
+	for _, path := range strings.Split(skipList, ",") {
+		if path = strings.TrimSpace(path); path != "" {
+			skip[filepath.Clean(path)] = struct{}{}
+		}
+	}
+	if len(skip) == 0 {
+		return roots
+	}
+	kept := roots[:0]
+	for _, root := range roots {
+		if _, ok := skip[filepath.Clean(root)]; ok {
+			slog.Debug("eager warm: skipping operator-excluded repo", "root", root)
+			continue
+		}
+		kept = append(kept, root)
+	}
+	return kept
 }
 
 // discoverGoRepos returns repos under each dir that contain a go.mod at
