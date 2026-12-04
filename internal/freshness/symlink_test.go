@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/anatolykoptev/vaelor/internal/fsutil/fsutiltest"
 )
 
@@ -74,10 +76,42 @@ func TestFindCargoLock_ReachesCloneRoot(t *testing.T) {
 
 	// A symlinked Cargo.lock at the scanned root is refused even though the
 	// clone root holds a regular lockfile.
+	before := refusedCount(t, "freshness.cargo_lock", "not_regular")
 	fsutiltest.Symlink(t, root, "Cargo.lock", filepath.Join(clone, "Cargo.lock"))
 	if got := findCargoLock(root, root); got != "" {
 		t.Fatalf("symlinked Cargo.lock accepted: %q", got)
 	}
+	// The refusal is counted, not silent: without it the scan quietly falls
+	// back to the manifest versions. Mutation: drop the ReportRefusal call in
+	// findCargoLock -> this assertion goes RED.
+	if got := refusedCount(t, "freshness.cargo_lock", "not_regular"); got != before+1 {
+		t.Fatalf("refusal counter for the symlinked lock = %v, want %v", got, before+1)
+	}
+}
+
+// refusedCount reads gocode_repo_file_refused_total{site,reason} from the
+// default registry (the counter itself is private to fsutil).
+func refusedCount(t *testing.T, site, reason string) float64 {
+	t.Helper()
+	mfs, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mf := range mfs {
+		if mf.GetName() != "gocode_repo_file_refused_total" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			labels := map[string]string{}
+			for _, l := range m.GetLabel() {
+				labels[l.GetName()] = l.GetValue()
+			}
+			if labels["site"] == site && labels["reason"] == reason {
+				return m.GetCounter().GetValue()
+			}
+		}
+	}
+	return 0
 }
 
 // The lockfile read goes through the clone root: findCargoLock returns a path
