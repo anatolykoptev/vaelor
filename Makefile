@@ -21,6 +21,13 @@ LDFLAGS  = -s -w -X main.version=$(VERSION) -X main.buildSHA=$(GIT_SHA)
 # → gocode_build_info chain.
 BUILD_INFO_TEST_SHA ?= 0123456789abcdef0123456789abcdef01234567
 
+# BUILD_INFO_TEST_NAME is the single definition of the guarded test name,
+# shared by the -run selector, the PASS-event grep matcher and the failure
+# diagnostic in test-build-info-ldflags — rename it here and all three move
+# together, so a rename can never leave the real test passing while the
+# matcher rejects its event.
+BUILD_INFO_TEST_NAME = TestBuildInfoMetricCarriesInjectedSHA
+
 .PHONY: build lint fmt-check test test-short test-race test-build-info-ldflags govulncheck preflight run deploy clean vendor
 
 build:
@@ -72,16 +79,16 @@ test-race:
 # fails instead of skipping into a synthetic green.
 test-build-info-ldflags:
 	@out=$$(mktemp); \
-	GOWORK=off VAELOR_BUILD_INFO_TEST_SHA=$(BUILD_INFO_TEST_SHA) go test -json -mod=vendor -count=1 -run '^TestBuildInfoMetricCarriesInjectedSHA$$' -ldflags="-X github.com/anatolykoptev/vaelor/cmd/vaelor.buildSHA=$(BUILD_INFO_TEST_SHA)" ./cmd/vaelor >"$$out"; \
+	GOWORK=off VAELOR_BUILD_INFO_TEST_SHA=$(BUILD_INFO_TEST_SHA) go test -json -mod=vendor -count=1 -run '^$(BUILD_INFO_TEST_NAME)$$' -ldflags="-X github.com/anatolykoptev/vaelor/cmd/vaelor.buildSHA=$(BUILD_INFO_TEST_SHA)" ./cmd/vaelor >"$$out"; \
 	status=$$?; \
 	cat "$$out"; \
 	if [ $$status -ne 0 ]; then \
 		rm -f "$$out"; \
 		exit $$status; \
 	fi; \
-	if ! grep -q '"Action":"pass".*"Test":"TestBuildInfoMetricCarriesInjectedSHA"' "$$out"; then \
+	if ! grep -q '"Action":"pass".*"Test":"$(BUILD_INFO_TEST_NAME)"' "$$out"; then \
 		rm -f "$$out"; \
-		echo "test-build-info-ldflags: no PASS event for TestBuildInfoMetricCarriesInjectedSHA" >&2; \
+		echo "test-build-info-ldflags: no PASS event for $(BUILD_INFO_TEST_NAME)" >&2; \
 		exit 1; \
 	fi; \
 	rm -f "$$out"

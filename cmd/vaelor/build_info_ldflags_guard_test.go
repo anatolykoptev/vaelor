@@ -35,6 +35,10 @@ skip)
 	printf '%s\n' '{"Time":"2026-01-01T00:00:00Z","Action":"skip","Package":"github.com/anatolykoptev/vaelor/cmd/vaelor","Test":"TestBuildInfoMetricCarriesInjectedSHA","Elapsed":0}'
 	printf '%s\n' '{"Time":"2026-01-01T00:00:00Z","Action":"pass","Package":"github.com/anatolykoptev/vaelor/cmd/vaelor","Elapsed":0}'
 	;;
+otherpass)
+	printf '%s\n' '{"Time":"2026-01-01T00:00:00Z","Action":"pass","Package":"github.com/anatolykoptev/vaelor/cmd/vaelor","Test":"TestSomeOtherBuildInfoTest","Elapsed":0}'
+	printf '%s\n' '{"Time":"2026-01-01T00:00:00Z","Action":"pass","Package":"github.com/anatolykoptev/vaelor/cmd/vaelor","Elapsed":0}'
+	;;
 none)
 	printf '%s\n' '{"Time":"2026-01-01T00:00:00Z","Action":"pass","Package":"github.com/anatolykoptev/vaelor/cmd/vaelor","Elapsed":0}'
 	;;
@@ -61,7 +65,10 @@ exit "${FAKE_GO_EXIT:-0}"
 	if err != nil {
 		t.Fatalf("named PASS event should satisfy the guard: %v\n%s", err, out)
 	}
-	for _, mode := range []string{"skip", "none"} {
+	// "otherpass" is the zero-exit negative case for a loosened matcher: a
+	// PASS event naming a DIFFERENT test must still be rejected, otherwise
+	// the grep could degrade to accepting any named test PASS unnoticed.
+	for _, mode := range []string{"skip", "none", "otherpass"} {
 		out, err := runTarget(mode, "0")
 		if err == nil {
 			t.Fatalf("guard accepted output without a PASS event for the named test (mode %s):\n%s", mode, out)
