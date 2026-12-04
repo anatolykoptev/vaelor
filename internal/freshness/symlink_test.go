@@ -79,3 +79,26 @@ func TestFindCargoLock_ReachesCloneRoot(t *testing.T) {
 		t.Fatalf("symlinked Cargo.lock accepted: %q", got)
 	}
 }
+
+// The lockfile read goes through the clone root: findCargoLock returns a path
+// relative to it, so reading it relative to the scanned sub-directory would
+// refuse silently and leave the manifest versions un-enriched.
+//
+// Mutation: enrichFromCargoLock, ReadRepoFile(root, ...) instead of
+// ReadRepoFile(cloneRoot, ...) -> the version stays "1.0" and this test goes RED.
+func TestEnrichFromCargoLock_ReadsLockAtCloneRoot(t *testing.T) {
+	clone := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(clone, ".git"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	fsutiltest.WriteFile(t, clone, "Cargo.lock",
+		"[[package]]\nname = \"serde\"\nversion = \"1.0.200\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n\n")
+	root := filepath.Join(clone, "crates", "a")
+	fsutiltest.WriteFile(t, root, "Cargo.toml", "[package]\n")
+
+	deps := []Dependency{{Name: "serde", Version: "1.0", Language: langRust}}
+	enrichFromCargoLock(root, filepath.Join(root, "Cargo.toml"), deps)
+	if deps[0].Version != "1.0.200" {
+		t.Fatalf("version = %q, want 1.0.200 from the clone-root Cargo.lock", deps[0].Version)
+	}
+}
