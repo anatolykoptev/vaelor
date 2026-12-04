@@ -128,32 +128,41 @@ func saveToFile(content, toolName, outputDir string) (string, bool) {
 // (.xml, .json, .txt). Anything else in outputDir is not ours to delete.
 var spillNameRe = regexp.MustCompile(`^[a-z][a-z0-9_]*_[0-9]{15,20}\.(?:txt|xml|json)$`)
 
-// reapBatch caps the entries one reap pass reads, so a spill never pays for a
-// directory with a large backlog. Each pass removes the stale spill files among
-// the entries it read, so later passes reach the rest.
+// reapBatch caps how many of our own spill files one reap pass examines, so a
+// spill never pays for a large backlog. The directory is listed by name only
+// and filtered before any stat, so unrelated entries never count against the
+// cap or starve the pass; the fresh spill files that can fill the cap expire
+// within outputEntryTTL.
 const reapBatch = 256
 
 // reapOutputDir deletes our own spill files in outputDir that are older than
 // outputEntryTTL: regular files (never a symlink or directory) whose name
-// matches spillNameRe. Cleanup is best-effort: a missing directory, unreadable
-// entry, or concurrent delete must never fail the save that triggered it.
+// matches spillNameRe. outputDir is the dedicated spill directory (read_output
+// serves it), so an aged file with a spill name in it is ours. Cleanup is
+// best-effort: a missing directory, unreadable entry, or concurrent delete must
+// never fail the save that triggered it.
 func reapOutputDir(outputDir string, now time.Time) {
 	dir, err := os.Open(outputDir) //nolint:gosec // operator-configured spill directory
 	if err != nil {
 		return
 	}
-	defer func() { _ = dir.Close() }()
-	entries, _ := dir.ReadDir(reapBatch) // a partial read still reaps what it got
+	names, _ := dir.Readdirnames(-1) // a partial listing still reaps what it got
+	_ = dir.Close()
 	cutoff := now.Add(-outputEntryTTL)
-	for _, entry := range entries {
-		if !entry.Type().IsRegular() || !spillNameRe.MatchString(entry.Name()) {
+	examined := 0
+	for _, name := range names {
+		if !spillNameRe.MatchString(name) {
 			continue
 		}
-		info, err := entry.Info()
-		if err != nil || !info.ModTime().Before(cutoff) {
+		if examined++; examined > reapBatch {
+			return
+		}
+		path := filepath.Join(outputDir, name)
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || !info.ModTime().Before(cutoff) {
 			continue
 		}
-		_ = os.Remove(filepath.Join(outputDir, entry.Name()))
+		_ = os.Remove(path)
 	}
 }
 

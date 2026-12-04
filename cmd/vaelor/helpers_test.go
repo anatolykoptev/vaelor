@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -101,4 +102,51 @@ func TestSaveToFile_ReapsStaleSpillFiles(t *testing.T) {
 // TestReapOutputDir_MissingDirIsSilent: a failed cleanup never fails anything.
 func TestReapOutputDir_MissingDirIsSilent(t *testing.T) {
 	reapOutputDir(filepath.Join(t.TempDir(), "absent"), time.Now())
+}
+
+// TestReapOutputDir_UnrelatedEntriesDoNotStarveTheBatch: more unrelated
+// entries than the batch cap must not hide an expired spill file.
+func TestReapOutputDir_UnrelatedEntriesDoNotStarveTheBatch(t *testing.T) {
+	dir := t.TempDir()
+	for i := range reapBatch + 10 {
+		name := filepath.Join(dir, "keep_"+strconv.Itoa(i)+".log")
+		if err := os.WriteFile(name, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stale := filepath.Join(dir, "code_search_1764800000000000000.txt")
+	if err := os.WriteFile(stale, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-outputEntryTTL - time.Minute)
+	if err := os.Chtimes(stale, old, old); err != nil {
+		t.Fatal(err)
+	}
+	reapOutputDir(dir, time.Now())
+	if _, err := os.Lstat(stale); !os.IsNotExist(err) {
+		t.Fatalf("expired spill file survived behind %d unrelated entries: %v", reapBatch+10, err)
+	}
+}
+
+// TestSpillNameRe_MatchesWhatTheWritersProduce: the reaper's name rule is
+// checked against the real writers' output, not a hand-written list.
+func TestSpillNameRe_MatchesWhatTheWritersProduce(t *testing.T) {
+	dir := t.TempDir()
+	var names []string
+	if path, ok := saveToFile("x", "code_search", dir); ok {
+		names = append(names, filepath.Base(path))
+	}
+	for _, format := range []string{formatJSON, formatText, formatXML} {
+		if path, ok := saveAnalysisFile("x", format, dir); ok {
+			names = append(names, filepath.Base(path))
+		}
+	}
+	if len(names) != 4 {
+		t.Fatalf("writers produced %d files, want 4", len(names))
+	}
+	for _, n := range names {
+		if !spillNameRe.MatchString(n) {
+			t.Errorf("writer output %q is not matched by spillNameRe: the reaper would never remove it", n)
+		}
+	}
 }
