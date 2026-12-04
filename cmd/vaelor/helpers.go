@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -122,16 +123,32 @@ func saveToFile(content, toolName, outputDir string) (string, bool) {
 	return path, true
 }
 
-// reapOutputDir deletes outputDir entries older than outputEntryTTL. Cleanup is
-// best-effort: a missing directory, unreadable entry, or concurrent delete must
-// never fail the save that triggered it.
+// spillNameRe matches the names our writers give spill files:
+// <tool>_<UnixNano>.<ext> from saveToFile (.txt) and saveAnalysisFile
+// (.xml, .json, .txt). Anything else in outputDir is not ours to delete.
+var spillNameRe = regexp.MustCompile(`^[a-z][a-z0-9_]*_[0-9]{15,20}\.(?:txt|xml|json)$`)
+
+// reapBatch caps the entries one reap pass reads, so a spill never pays for a
+// directory with a large backlog. Each pass removes the stale spill files among
+// the entries it read, so later passes reach the rest.
+const reapBatch = 256
+
+// reapOutputDir deletes our own spill files in outputDir that are older than
+// outputEntryTTL: regular files (never a symlink or directory) whose name
+// matches spillNameRe. Cleanup is best-effort: a missing directory, unreadable
+// entry, or concurrent delete must never fail the save that triggered it.
 func reapOutputDir(outputDir string, now time.Time) {
-	entries, err := os.ReadDir(outputDir)
+	dir, err := os.Open(outputDir) //nolint:gosec // operator-configured spill directory
 	if err != nil {
 		return
 	}
+	defer func() { _ = dir.Close() }()
+	entries, _ := dir.ReadDir(reapBatch) // a partial read still reaps what it got
 	cutoff := now.Add(-outputEntryTTL)
 	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !spillNameRe.MatchString(entry.Name()) {
+			continue
+		}
 		info, err := entry.Info()
 		if err != nil || !info.ModTime().Before(cutoff) {
 			continue

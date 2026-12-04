@@ -42,26 +42,36 @@ func TestAppendMetaFooter_NonEmptyAppends(t *testing.T) {
 	}
 }
 
-// TestSaveToFile_ReapsStaleEntries verifies that writing a spill file reaps
-// outputDir entries older than the TTL while preserving fresh entries and the
-// file just written. RED-on-revert: removing the reaper leaves stale.txt behind.
-func TestSaveToFile_ReapsStaleEntries(t *testing.T) {
+// TestSaveToFile_ReapsStaleSpillFiles verifies that writing a spill file reaps
+// our own spill files older than the TTL while keeping fresh ones, the file
+// just written, and everything that is not a regular spill file: an unrelated
+// file and a spill-named directory, both aged past the TTL. RED-on-revert: removing the reaper leaves the stale spill file behind;
+// dropping the name check deletes notes.txt, dropping the regular-file check
+// removes the directory.
+func TestSaveToFile_ReapsStaleSpillFiles(t *testing.T) {
 	dir := t.TempDir()
-	stale := filepath.Join(dir, "stale.txt")
-	fresh := filepath.Join(dir, "fresh.txt")
-	for path, content := range map[string]string{stale: "stale", fresh: "fresh"} {
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+	stale := filepath.Join(dir, "code_search_1764800000000000000.txt")
+	staleXML := filepath.Join(dir, "repo_analyze_1764800000000000001.xml")
+	fresh := filepath.Join(dir, "code_search_1764800000000000002.txt")
+	unrelated := filepath.Join(dir, "notes.txt")
+	spillDir := filepath.Join(dir, "code_search_1764800000000000004.txt")
+	for _, path := range []string{stale, staleXML, fresh, unrelated} {
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
 			t.Fatalf("write fixture %s: %v", path, err)
 		}
 	}
-
-	now := time.Now()
-	staleTime := now.Add(-time.Hour - time.Minute)
-	if err := os.Chtimes(stale, staleTime, staleTime); err != nil {
-		t.Fatalf("age stale fixture: %v", err)
+	if err := os.Mkdir(spillDir, 0o750); err != nil {
+		t.Fatalf("dir fixture: %v", err)
 	}
-	freshTime := now.Add(-time.Hour + time.Minute)
-	if err := os.Chtimes(fresh, freshTime, freshTime); err != nil {
+
+	old := time.Now().Add(-outputEntryTTL - time.Minute)
+	for _, path := range []string{stale, staleXML, unrelated, spillDir} {
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatalf("age fixture %s: %v", path, err)
+		}
+	}
+	young := time.Now().Add(-outputEntryTTL + time.Minute)
+	if err := os.Chtimes(fresh, young, young); err != nil {
 		t.Fatalf("age fresh fixture: %v", err)
 	}
 
@@ -69,11 +79,15 @@ func TestSaveToFile_ReapsStaleEntries(t *testing.T) {
 	if !ok {
 		t.Fatal("saveToFile failed")
 	}
-	if _, err := os.Stat(stale); !os.IsNotExist(err) {
-		t.Fatalf("stale entry still exists or stat failed unexpectedly: %v", err)
+	for _, gone := range []string{stale, staleXML} {
+		if _, err := os.Lstat(gone); !os.IsNotExist(err) {
+			t.Fatalf("stale spill file %s still exists or lstat failed unexpectedly: %v", filepath.Base(gone), err)
+		}
 	}
-	if _, err := os.Stat(fresh); err != nil {
-		t.Fatalf("fresh entry missing: %v", err)
+	for _, kept := range []string{fresh, unrelated, spillDir} {
+		if _, err := os.Lstat(kept); err != nil {
+			t.Fatalf("%s must survive the reap: %v", filepath.Base(kept), err)
+		}
 	}
 	got, err := os.ReadFile(path)
 	if err != nil {
@@ -82,4 +96,9 @@ func TestSaveToFile_ReapsStaleEntries(t *testing.T) {
 	if string(got) != "new" {
 		t.Fatalf("returned file content = %q, want %q", got, "new")
 	}
+}
+
+// TestReapOutputDir_MissingDirIsSilent: a failed cleanup never fails anything.
+func TestReapOutputDir_MissingDirIsSilent(t *testing.T) {
+	reapOutputDir(filepath.Join(t.TempDir(), "absent"), time.Now())
 }
