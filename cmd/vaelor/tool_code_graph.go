@@ -84,6 +84,7 @@ func registerCodeGraph(server *mcp.Server, cfg Config, deps analyze.Deps, store 
 			"community detection (Louvain clusters — 'show communities'), " +
 			"surprise scoring (hidden cross-package dependencies — 'find hidden dependencies'), " +
 			"and graph diff (what changed since last rebuild — 'what changed in the graph'). " +
+			"After indexing, use list_flows for precomputed execution flows. " +
 			"Results include raw graph rows and an LLM narrative. " +
 			"Template results are capped at limit rows; truncated=\"true\" on the result means more matched — raise limit (max 500) or narrow with file/path. " +
 			"To skip LLM classification pass template + params instead of (or with) query (? = optional): " +
