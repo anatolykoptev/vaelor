@@ -153,6 +153,23 @@ var templates = map[string]*Template{
 		Cypher:      "MATCH (s:Symbol) WHERE s.kind = 'function' AND NOT (s.name STARTS WITH 'Test' AND s.file ENDS WITH '_test.go') AND s.name <> 'main' AND NOT (s.name = 'init' AND s.file ENDS WITH '.go') OPTIONAL MATCH (caller:Symbol)-[:CALLS]->(s) WITH s, caller WHERE caller IS NULL RETURN s LIMIT 100",
 		Cols:        1,
 	},
+	"tests_of": {
+		ID:          "tests_of",
+		Description: "Find test symbols (in _test.go files) that call the named symbol",
+		Params:      []string{paramName, paramFile, paramLimit},
+		Optional:    []string{paramFile},
+		Defaults:    map[string]string{paramLimit: "100"},
+		Cypher:      "MATCH (caller:Symbol)-[:CALLS]->(target:Symbol) WHERE target.name = '{name}' AND target.file CONTAINS '{file}' AND caller.file ENDS WITH '_test.go' RETURN DISTINCT caller.name, caller.kind, caller.file, toInteger(caller.start_line) AS line, target.file ORDER BY caller.file, line LIMIT {limit}",
+		Cols:        5,
+	},
+	"untested": {
+		ID:          "untested",
+		Description: "Find Go functions with no direct call from a Go test file",
+		Params:      []string{paramLimit},
+		Defaults:    map[string]string{paramLimit: "100"},
+		Cypher:      "MATCH (s:Symbol) WHERE s.file ENDS WITH '.go' AND s.kind = 'function' AND NOT (s.name STARTS WITH 'Test' AND s.file ENDS WITH '_test.go') AND s.name <> 'main' AND NOT (s.name = 'init' AND s.file ENDS WITH '.go') AND NOT s.file ENDS WITH '_test.go' OPTIONAL MATCH (caller:Symbol)-[:CALLS]->(s) WHERE caller.file ENDS WITH '_test.go' WITH s, caller WHERE caller IS NULL RETURN s.name, s.file ORDER BY s.file LIMIT {limit}",
+		Cols:        2,
+	},
 	"depends_on": {
 		ID:          "depends_on",
 		Description: "Find distinct packages depended on by files matching a path prefix",

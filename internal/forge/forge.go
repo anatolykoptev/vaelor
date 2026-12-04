@@ -161,7 +161,6 @@ type RepoSearchResult struct {
 	Stars       int
 	Language    string
 	Topics      []string
-	LastPush    string
 	Archived    bool
 	HTMLURL     string
 }

@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.79.0](https://github.com/anatolykoptev/go-code/compare/v1.78.0...v1.79.0) (2026-12-04)
+
+
+### Added
+
+* **codegraph:** add tests_of and untested templates ([#797](https://github.com/anatolykoptev/go-code/issues/797) item 2) ([#1067](https://github.com/anatolykoptev/go-code/issues/1067)) ([961df09](https://github.com/anatolykoptev/go-code/commit/961df0969fd18a094b7930c22eb3fb8199225434))
+
 ## [1.78.0](https://github.com/anatolykoptev/vaelor/compare/v1.77.16...v1.78.0) (2026-12-04)
 
 
