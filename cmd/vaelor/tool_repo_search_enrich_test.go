@@ -99,6 +99,9 @@ func TestEnrichRepoResults_PassesPushTopicsArchived(t *testing.T) {
 			if has := strings.Contains(got, "Status: ARCHIVED"); has != tc.wantArchived {
 				t.Errorf("ARCHIVED marker = %v, want %v:\n%s", has, tc.wantArchived, got)
 			}
+			if want := "URL: " + tc.hitURL + "\n"; !strings.Contains(got, want) {
+				t.Errorf("missing %q in context:\n%s", want, got)
+			}
 		})
 	}
 }
@@ -118,3 +121,77 @@ func TestBuildRepoSearchContextUnfetchedMetaIsNA(t *testing.T) {
 	}
 }
 
+func TestWebSearchMultiQuery_NormalizesWebHits(t *testing.T) {
+	sources := `[
+		{"title":"issue","url":"https://github.com/o/r/issues/12"},
+		{"title":"file","url":"https://github.com/o/r/blob/main/x.go"},
+		{"title":"subgroup","url":"https://gitlab.com/group/sub/repo"},
+		{"title":"undeterminable","url":"https://example.com/a/b"}
+	]`
+	searchText := `{"query":"q","sources":` + sources + `}`
+	resp := fmt.Sprintf(`{"result":{"content":[{"type":"text","text":%q}]}}`, searchText)
+	searchSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(resp))
+	}))
+	defer searchSrv.Close()
+
+	hits := webSearchMultiQuery(context.Background(), "q", websearch.NewClient(searchSrv.URL))
+
+	seen := map[string]bool{}
+	for _, h := range hits {
+		seen[h.Owner+"/"+h.Repo] = true
+		if strings.Contains(h.URL, "issues/12") || strings.Contains(h.URL, "blob/main") || strings.Contains(h.URL, "example.com") {
+			t.Errorf("hit URL not normalized to repository root: %+v", h)
+		}
+		if h.Owner == "o" && h.Repo == "r" && h.URL != "https://github.com/o/r" {
+			t.Errorf("github hit URL = %q, want repository root", h.URL)
+		}
+		if h.Owner == "group/sub" && h.Repo == "repo" && h.URL != "https://gitlab.com/group/sub/repo" {
+			t.Errorf("gitlab subgroup hit URL = %q, want full path", h.URL)
+		}
+	}
+	if !seen["o/r"] {
+		t.Errorf("missing o/r hit from issue/file URLs: %+v", hits)
+	}
+	if !seen["group/sub/repo"] {
+		t.Errorf("missing group/sub/repo subgroup hit: %+v", hits)
+	}
+	if len(seen) > 2 {
+		t.Errorf("expected exactly o/r and group/sub/repo, got: %+v", hits)
+	}
+
+	// Enrich and render through the production path.
+	body := readFixture(t, "github_repo.json")
+	metaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/readme") || strings.HasSuffix(r.URL.Path, "/repository/files/README.md/raw") {
+			_, _ = w.Write([]byte("readme"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+	}))
+	defer metaSrv.Close()
+
+	reg := forge.NewRegistry()
+	reg.Register(forge.GitHub, forge.NewGitHubForge("", forge.AppConfig{}, forge.WithAPIBase(metaSrv.URL)))
+	reg.Register(forge.GitLab, forge.NewGitLabForge("", metaSrv.URL))
+
+	enriched := enrichRepoResults(context.Background(), hits, analyze.Deps{Forges: reg})
+	got := buildRepoSearchContext(enriched)
+
+	if !strings.Contains(got, "## o/r") {
+		t.Errorf("context missing github slug:\n%s", got)
+	}
+	if !strings.Contains(got, "URL: https://github.com/o/r\n") {
+		t.Errorf("github hits did not render as repository root:\n%s", got)
+	}
+	if !strings.Contains(got, "## group/sub/repo") {
+		t.Errorf("context missing subgroup slug:\n%s", got)
+	}
+	if !strings.Contains(got, "URL: https://gitlab.com/group/sub/repo\n") {
+		t.Errorf("gitlab subgroup did not keep its full path:\n%s", got)
+	}
+	if strings.Contains(got, "example.com") || strings.Contains(got, "issues/12") || strings.Contains(got, "blob/main") {
+		t.Errorf("context contains unnormalized paths:\n%s", got)
+	}
+}
