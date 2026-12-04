@@ -2,6 +2,18 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.78.0](https://github.com/anatolykoptev/vaelor/compare/v1.77.16...v1.78.0) (2026-12-04)
+
+
+### Added
+
+* **gocache-trim:** count the roots the trimmer skips ([#939](https://github.com/anatolykoptev/vaelor/issues/939) item 4) ([#1070](https://github.com/anatolykoptev/vaelor/issues/1070)) ([e586153](https://github.com/anatolykoptev/vaelor/commit/e5861533ef751676bd9529daeeadb0c34725d9d6))
+
+
+### Fixed
+
+* **impact:** hotspot_callers_count counts the set the response returns ([#908](https://github.com/anatolykoptev/vaelor/issues/908) item 2) ([#1068](https://github.com/anatolykoptev/vaelor/issues/1068)) ([5fafea0](https://github.com/anatolykoptev/vaelor/commit/5fafea0a0a160b76b2cf2aa961b90a1ff3d94b0c))
+
 ## [1.77.16](https://github.com/anatolykoptev/vaelor/compare/v1.77.15...v1.77.16) (2026-12-04)
 
 
