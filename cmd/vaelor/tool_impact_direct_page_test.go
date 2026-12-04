@@ -157,7 +157,8 @@ func TestImpact_DirectPageHotspotsStayOnPage(t *testing.T) {
 			DirectCallers:     []impact.AffectedSymbol{{Name: "A"}, {Name: "B"}},
 			TransitiveCallers: []impact.AffectedSymbol{{Name: "T1"}, {Name: "T2"}},
 		},
-		HotspotCallers: []string{"T1", "B", "T2", "A"},
+		HotspotCallers:       []string{"T1", "B", "T2", "A"},
+		DirectHotspotCallers: []string{"B", "A"},
 	}
 	var resp struct {
 		HotspotCallers      []string `json:"hotspot_callers"`
