@@ -168,8 +168,10 @@ func init() {
 	if len(resp.HotspotCallers) != 0 {
 		t.Fatalf("hotspot_callers = %v, want none: the direct init is not in a hotspot file", resp.HotspotCallers)
 	}
-	if resp.HotspotCallersCount != 1 {
-		t.Fatalf("hotspot_callers_count = %d, want 1: the transitive hotspot init is still counted", resp.HotspotCallersCount)
+	// #908 item 2: the count equals the list the response returns — the page.
+	// The transitive hotspot init is off the page, so it is not counted here.
+	if resp.HotspotCallersCount != 0 {
+		t.Fatalf("hotspot_callers_count = %d, want 0: the count matches the empty page list", resp.HotspotCallersCount)
 	}
 }
 
