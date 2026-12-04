@@ -385,7 +385,10 @@ func kickFedBackground(
 		}
 		full := &FederatedCoChangeResult{
 			Pairs: verified,
-			Meta:  mcpmeta.Wrap(0, ""),
+			// Zero-value envelope: the poll path measures the real duration on
+			// read (marshalFedResult). Wrap(0, "") would clamp to 1 ms and the
+			// duration guard in marshalFedResult would then never re-measure.
+			Meta: mcpmeta.Envelope{},
 		}
 		slog.Info("federated_cochange background complete",
 			slog.String("key", cacheKey), slog.Int("pairs", len(verified)))
@@ -405,10 +408,13 @@ func reposToRootsMap(repos []federate.RepoRef) map[string]string {
 // marshalFedResult serialises a FederatedCoChangeResult.
 // status "ready" is the zero value — omitempty omits it for back-compat.
 func marshalFedResult(out *FederatedCoChangeResult, t0 time.Time) (*mcp.CallToolResult, error) {
-	if out.Meta.DurationMS == 0 {
-		out.Meta = mcpmeta.Wrap(time.Since(t0), out.Meta.Hint)
+	// Measure on a shallow copy: `out` may be the shared cached pointer, and
+	// the first reader must not freeze its own duration into the cache.
+	c := *out
+	if c.Meta.DurationMS == 0 {
+		c.Meta = mcpmeta.Wrap(time.Since(t0), c.Meta.Hint)
 	}
-	return jsonMarshalResult(out), nil
+	return jsonMarshalResult(&c), nil
 }
 
 // registerFederatedCoChange registers the federated_cochange tool on the MCP server.
