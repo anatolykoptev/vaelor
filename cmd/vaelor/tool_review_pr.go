@@ -122,13 +122,14 @@ func handleReviewPR(ctx context.Context, input ReviewPRInput, deps analyze.Deps,
 	}
 
 	result, err := review.DeltaReview(ctx, review.DeltaInput{
-		Root:           analysisRoot,
-		Base:           base,
-		Head:           head,
-		Depth:          depth,
-		Language:       input.Language,
-		OxCodes:        deps.OxCodes,
-		BuildCallGraph: reviewPRBuildFromRepo,
+		Root:             analysisRoot,
+		Base:             base,
+		Head:             head,
+		Depth:            depth,
+		Language:         input.Language,
+		OxCodes:          deps.OxCodes,
+		BuildCallGraph:   reviewPRBuildFromRepo,
+		TempAnalysisRoot: analysisRoot != root,
 	})
 	if err != nil {
 		return errResult(fmt.Sprintf("review: %s", err)), nil

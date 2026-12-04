@@ -31,6 +31,11 @@ type DeltaInput struct {
 	// CreatePRWorktree flow.
 	AnalysisRoot string
 
+	// TempAnalysisRoot marks AnalysisRoot as a per-call worktree that is removed
+	// when the handler returns. The warm graph is never kept for it, so a
+	// warming note would promise a retry that cannot reach this tree.
+	TempAnalysisRoot bool
+
 	// PathRewrite, when non-nil, is applied to gitdir paths extracted from
 	// worktree .git pointer files. Use this when git commands run inside a
 	// container where filesystem paths differ from host paths embedded in
@@ -168,7 +173,9 @@ func DeltaReview(ctx context.Context, input DeltaInput) (*DeltaResult, error) {
 	})
 
 	var warnings []string
-	if note := callgraph.WarmNote(cg.Warm, cg.WarmCause); note != "" {
+	if input.TempAnalysisRoot && cg.Warm != callgraph.WarmNone {
+		warnings = []string{"type-aware enrichment is unavailable for this head's temporary worktree (the warm graph is not kept for it); the tree-sitter tier shown is final for this call"}
+	} else if note := callgraph.WarmNote(cg.Warm, cg.WarmCause); note != "" {
 		warnings = []string{note}
 	}
 

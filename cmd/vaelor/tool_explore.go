@@ -104,7 +104,7 @@ func registerExplore(server *mcp.Server, _ Config, deps analyze.Deps) {
 			"Use as a first step when encountering an unfamiliar codebase. " +
 			"Fast on a warm repo (no LLM calls) — purely static analysis. " +
 			"A first call on a cold repo may take up to ~90s while it is indexed; " +
-			"a 'partial: true' result carries retry_after_seconds — wait that long and re-call.",
+			"a 'partial: true' result from a deadline carries retry_after_seconds — wait that long and re-call; a partial that only notes warming carries partial_reason instead.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input ExploreInput) (*mcp.CallToolResult, error) {
 		return handleExplore(ctx, input, deps)
 	})

@@ -178,16 +178,17 @@ func handleReviewDelta(ctx context.Context, input ReviewDeltaInput, deps analyze
 	}
 
 	result, err := review.DeltaReview(ctx, review.DeltaInput{
-		Root:            root,
-		AnalysisRoot:    analysisRoot,
-		Base:            input.Base,
-		Head:            input.Head,
-		Depth:           depth,
-		Language:        input.Language,
-		IncludeSnippets: !input.ExcludeSnippets,
-		OxCodes:         deps.OxCodes,
-		PathRewrite:     makePathRewrite(deps.PathMappings),
-		BuildCallGraph:  reviewDeltaBuildFromRepo,
+		Root:             root,
+		AnalysisRoot:     analysisRoot,
+		TempAnalysisRoot: analysisRoot != root,
+		Base:             input.Base,
+		Head:             input.Head,
+		Depth:            depth,
+		Language:         input.Language,
+		IncludeSnippets:  !input.ExcludeSnippets,
+		OxCodes:          deps.OxCodes,
+		PathRewrite:      makePathRewrite(deps.PathMappings),
+		BuildCallGraph:   reviewDeltaBuildFromRepo,
 	})
 	if err != nil {
 		return errResult(fmt.Sprintf("delta review: %s", err)), nil

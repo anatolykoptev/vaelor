@@ -96,8 +96,9 @@ func TestWarmingSignal_AllTools_SurfaceInOutput(t *testing.T) {
 	}
 
 	cases := []struct {
-		name string
-		run  func(t *testing.T) string
+		name         string
+		tempWorktree bool
+		run          func(t *testing.T) string
 	}{
 		{
 			name: "understand",
@@ -277,7 +278,11 @@ func TestWarmingSignal_AllTools_SurfaceInOutput(t *testing.T) {
 			},
 		},
 		{
-			name: "review_delta",
+			// Head differs from the checkout, so the handler analyses a
+			// temporary worktree: the warm graph is not kept for it and the
+			// note must say so instead of promising a retry.
+			name:         "review_delta",
+			tempWorktree: true,
 			run: func(t *testing.T) string {
 				orig := reviewDeltaBuildFromRepo
 				defer func() { reviewDeltaBuildFromRepo = orig }()
@@ -298,7 +303,8 @@ func TestWarmingSignal_AllTools_SurfaceInOutput(t *testing.T) {
 			},
 		},
 		{
-			name: "review_pr",
+			name:         "review_pr",
+			tempWorktree: true,
 			run: func(t *testing.T) string {
 				orig := reviewPRBuildFromRepo
 				defer func() { reviewPRBuildFromRepo = orig }()
@@ -318,6 +324,12 @@ func TestWarmingSignal_AllTools_SurfaceInOutput(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := tc.run(t)
+			if tc.tempWorktree {
+				if !strings.Contains(got, "temporary worktree") || strings.Contains(got, "retry for the enhanced tier") {
+					t.Errorf("%s: expected temporary-worktree note without a retry promise, got (first 400):\n%s", tc.name, truncForLog(got, 400))
+				}
+				return
+			}
 			if !strings.Contains(got, "type-aware enrichment is warming") {
 				t.Errorf("%s: expected warming note in output, got (first 400):\n%s", tc.name, truncForLog(got, 400))
 			}
