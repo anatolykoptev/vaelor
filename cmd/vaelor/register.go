@@ -269,38 +269,6 @@ func registerTools(ctx context.Context, server *mcp.Server, cfg Config, reg *kit
 		}
 	}
 
-	registerRepoAnalyze(server, cfg, deps)
-	registerFileParse(server, cfg, deps)
-	registerCodeCompare(server, cfg, deps, &semDeps, graphStore)
-	registerDepGraph(server, cfg, deps)
-	registerSymbolSearch(server, cfg, deps, &semDeps)
-	registerCallTrace(server, cfg, deps, &semDeps, graphStore)
-	registerImpact(server, cfg, deps, &semDeps)
-	registerDeadCode(server, cfg, deps, graphStore)
-	registerExplore(server, cfg, deps)
-	registerCodeHealth(server, cfg, deps, &semDeps, graphStore)
-	registerCodeGraph(server, cfg, deps, graphStore)
-	registerRememberGraphInsights(server, cfg, deps, graphStore)
-	registerRepoSearch(server, cfg, deps)
-	registerGithubCodeSearch(server, cfg, deps)
-	registerCodeSearch(server, cfg, deps, &semDeps)
-	registerWPPluginSearch(server, cfg, deps)
-	registerSemanticSearch(server, cfg, semDeps)
-	registerSparseBackfill(server, cfg, semDeps)
-	registerOrphanSweep(server, semDeps)
-	registerReconcilePaths(server, semDeps)
-	registerListFlows(server, graphStore, semDeps)
-	registerFindDuplicates(server, semDeps)
-	registerCodeResearch(server, cfg, deps, &semDeps)
-	registerSiteAnalyze(server, cfg)
-	registerSiteCrawl(server, cfg)
-	registerReadOutput(server, cfg)
-	registerUnderstand(server, cfg, deps, &semDeps, graphStore)
-	registerPrepareChange(server, cfg, deps, &semDeps)
-	registerReviewDelta(server, cfg, deps, graphStore)
-	registerReviewPR(server, cfg, deps, graphStore)
-	registerRewrite(server, cfg, deps)
-	registerDataflow(server, cfg, deps)
 	// Design search deps (optional — needs DESIGN_EMBED_URL + DATABASE_URL).
 	var designDeps DesignDeps
 	if cfg.DesignEmbedURL != "" && dataPool != nil {
@@ -314,18 +282,13 @@ func registerTools(ctx context.Context, server *mcp.Server, cfg Config, reg *kit
 			}
 		}
 	}
-	registerDesignSearch(server, cfg, designDeps)
-	registerDebugInvestigate(server, cfg, deps)
-	registerFleetVersions(server, cfg, deps)
+
+	registerToolSet(server, cfg, deps, &semDeps, graphStore, designDeps)
 
 	// Register ox-codes cache stats Prometheus collector (if ox-codes is configured).
 	if deps.OxCodes != nil {
 		prometheus.MustRegister(newOxCodesCollector(deps.OxCodes))
 	}
-	registerResolveFrame(server, cfg)
-	registerFileHealth(server, cfg, deps)
-	registerSuggestReviewers(server, cfg, deps)
-	registerFederatedCoChange(server, cfg, deps)
 
 	// Publish the unified capability gauge for every subsystem whose
 	// enable/disable state is resolved here in registerTools (the subsystem
@@ -374,6 +337,52 @@ func registerTools(ctx context.Context, server *mcp.Server, cfg Config, reg *kit
 	startZeroEmbeddingsCounterWarm(semDeps.Store)
 
 	return deps, semDeps.Pipeline, graphStore
+}
+
+// registerToolSet is the single registration surface for every MCP tool.
+// Dependency construction and lifecycle warmers stay in registerTools; keeping
+// registration separate lets tests exercise the same registerXxx calls with
+// non-nil stub stores instead of maintaining a parallel list of DB-gated tools.
+func registerToolSet(server *mcp.Server, cfg Config, deps analyze.Deps, semDeps *SemanticDeps, graphStore *codegraph.Store, designDeps DesignDeps) {
+	registerRepoAnalyze(server, cfg, deps)
+	registerFileParse(server, cfg, deps)
+	registerCodeCompare(server, cfg, deps, semDeps, graphStore)
+	registerDepGraph(server, cfg, deps)
+	registerSymbolSearch(server, cfg, deps, semDeps)
+	registerCallTrace(server, cfg, deps, semDeps, graphStore)
+	registerImpact(server, cfg, deps, semDeps)
+	registerDeadCode(server, cfg, deps, graphStore)
+	registerExplore(server, cfg, deps)
+	registerCodeHealth(server, cfg, deps, semDeps, graphStore)
+	registerCodeGraph(server, cfg, deps, graphStore)
+	registerRememberGraphInsights(server, cfg, deps, graphStore)
+	registerRepoSearch(server, cfg, deps)
+	registerGithubCodeSearch(server, cfg, deps)
+	registerCodeSearch(server, cfg, deps, semDeps)
+	registerWPPluginSearch(server, cfg, deps)
+	registerSemanticSearch(server, cfg, *semDeps)
+	registerSparseBackfill(server, cfg, *semDeps)
+	registerOrphanSweep(server, *semDeps)
+	registerReconcilePaths(server, *semDeps)
+	registerListFlows(server, graphStore, *semDeps)
+	registerFindDuplicates(server, *semDeps)
+	registerCodeResearch(server, cfg, deps, semDeps)
+	registerSiteAnalyze(server, cfg)
+	registerSiteCrawl(server, cfg)
+	registerReadOutput(server, cfg)
+	registerUnderstand(server, cfg, deps, semDeps, graphStore)
+	registerPrepareChange(server, cfg, deps, semDeps)
+	registerReviewDelta(server, cfg, deps, graphStore)
+	registerReviewPR(server, cfg, deps, graphStore)
+	registerRewrite(server, cfg, deps)
+	registerDataflow(server, cfg, deps)
+	registerDesignSearch(server, cfg, designDeps)
+	registerDebugInvestigate(server, cfg, deps)
+	registerFleetVersions(server, cfg, deps)
+	registerResolveFrame(server, cfg)
+	registerFileHealth(server, cfg, deps)
+	registerSuggestReviewers(server, cfg, deps)
+	registerFederatedCoChange(server, cfg, deps)
 }
 
 // gaugeTickerInterval is the publication cadence for both background gauge
