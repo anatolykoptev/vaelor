@@ -2,6 +2,18 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.79.1](https://github.com/anatolykoptev/go-code/compare/v1.79.0...v1.79.1) (2026-12-04)
+
+
+### Fixed
+
+* **vaelor:** build hotspot scope note from serialized page fields ([#1078](https://github.com/anatolykoptev/go-code/issues/1078)) ([fbbc8f8](https://github.com/anatolykoptev/go-code/commit/fbbc8f881c7cbaf7c5328cab1822d5542b1093ba))
+
+
+### Documentation
+
+* **callgraph,forge:** document suffix identity, fix stale comment, drop inert LastPush ([#1077](https://github.com/anatolykoptev/go-code/issues/1077)) ([cdc0883](https://github.com/anatolykoptev/go-code/commit/cdc0883631e44db53dafd0ff8c7bfdb5df1a9748))
+
 ## [1.79.0](https://github.com/anatolykoptev/go-code/compare/v1.78.0...v1.79.0) (2026-12-04)
 
 
