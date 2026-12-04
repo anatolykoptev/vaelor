@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.77.14](https://github.com/anatolykoptev/go-code/compare/v1.77.13...v1.77.14) (2026-12-04)
+
+
+### Documentation
+
+* **forge:** correct WithAPIBase scope (followup [#961](https://github.com/anatolykoptev/go-code/issues/961)) ([#1054](https://github.com/anatolykoptev/go-code/issues/1054)) ([9ee1dfa](https://github.com/anatolykoptev/go-code/commit/9ee1dfacf3517a4804d27245d33c7b1cf313441a))
+
 ## [1.77.13](https://github.com/anatolykoptev/vaelor/compare/v1.77.12...v1.77.13) (2026-12-04)
 
 
