@@ -2,6 +2,8 @@ package freshness
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -53,6 +55,26 @@ func TestFindCargoLock_StaysInsideRoot(t *testing.T) {
 func TestFindCargoLock_IgnoresSymlinkedLock(t *testing.T) {
 	root := t.TempDir()
 	fsutiltest.Symlink(t, root, "Cargo.lock", fsutiltest.EndlessDevice)
+	if got := findCargoLock(root, root); got != "" {
+		t.Fatalf("symlinked Cargo.lock accepted: %q", got)
+	}
+}
+
+func TestFindCargoLock_ReachesCloneRoot(t *testing.T) {
+	clone := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(clone, ".git"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	fsutiltest.WriteFile(t, clone, "Cargo.lock", "# workspace lock\n")
+	root := filepath.Join(clone, "crates", "a")
+
+	if got := findCargoLock(root, root); got != "Cargo.lock" {
+		t.Fatalf("lock at the clone root not found from a sub-directory root: %q", got)
+	}
+
+	// A symlinked Cargo.lock at the scanned root is refused even though the
+	// clone root holds a regular lockfile.
+	fsutiltest.Symlink(t, root, "Cargo.lock", filepath.Join(clone, "Cargo.lock"))
 	if got := findCargoLock(root, root); got != "" {
 		t.Fatalf("symlinked Cargo.lock accepted: %q", got)
 	}

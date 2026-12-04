@@ -101,11 +101,12 @@ func parseManifestFile(path, root string, parser func([]byte) ManifestInfo) *Man
 // enrichFromCargoLock finds Cargo.lock by walking up from Cargo.toml directory
 // (Cargo workspaces place Cargo.lock at the workspace root, not next to members).
 func enrichFromCargoLock(root, cargoTomlPath string, deps []Dependency) {
+	cloneRoot := cloneRootOf(root)
 	lockRel := findCargoLock(root, filepath.Dir(cargoTomlPath))
 	if lockRel == "" {
 		return
 	}
-	lockData, err := fsutil.ReadRepoFile(root, lockRel, manifestMaxBytes)
+	lockData, err := fsutil.ReadRepoFile(cloneRoot, lockRel, manifestMaxBytes)
 	if err != nil {
 		fsutil.ReportRefusal("freshness.cargo_lock", lockRel, err)
 		return
@@ -114,20 +115,43 @@ func enrichFromCargoLock(root, cargoTomlPath string, deps []Dependency) {
 	EnrichWithCargoLock(deps, resolved)
 }
 
+// cloneRootOf walks up from root for the nearest directory containing a .git
+// entry (a directory, or a file for worktrees/submodules) and returns it. When
+// no checkout ancestor exists, it returns root itself.
+func cloneRootOf(root string) string {
+	dir := filepath.Clean(root)
+	for {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return root
+		}
+		dir = parent
+	}
+}
+
 // findCargoLock walks up from dir looking for Cargo.lock (max 5 levels) and
-// returns its path relative to root. The walk never leaves root: a lockfile
-// above the repo belongs to something else. Only a regular file counts (a
-// symlinked Cargo.lock is ignored, matching ReadRepoFile).
+// returns its path relative to the clone root. The walk never leaves the clone
+// root: a lockfile above it belongs to something else. Only a regular file
+// counts (a symlinked Cargo.lock is ignored, matching ReadRepoFile).
 func findCargoLock(root, dir string) string {
+	cloneRoot := cloneRootOf(root)
 	for range 5 {
-		rel, err := filepath.Rel(root, filepath.Join(dir, "Cargo.lock"))
+		rel, err := filepath.Rel(cloneRoot, filepath.Join(dir, "Cargo.lock"))
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return ""
 		}
-		if fi, err := os.Lstat(filepath.Join(root, rel)); err == nil && fi.Mode().IsRegular() {
-			return rel
+		if fi, err := os.Lstat(filepath.Join(cloneRoot, rel)); err == nil {
+			if fi.Mode().IsRegular() {
+				return rel
+			}
+			// A Cargo.lock that exists but is not a regular file (e.g. a
+			// symlink) is refused outright rather than skipped.
+			return ""
 		}
-		if filepath.Clean(dir) == filepath.Clean(root) {
+		if filepath.Clean(dir) == filepath.Clean(cloneRoot) {
 			break
 		}
 		parent := filepath.Dir(dir)
