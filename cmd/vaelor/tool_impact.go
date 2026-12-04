@@ -174,35 +174,14 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 		}
 	}
 
-	// Collect deduplicated hotspot caller names (Name field) in reordered order.
-	var hotspotCallers []string
+	// Hotspot caller names, deduplicated by Name, in reordered order. The list
+	// spans both tiers; DirectHotspotCallers is the page-only subset the
+	// direct-page rung shows. Both come from hotspotCallerNames so one rule
+	// (file in the hotspot set, then name) decides each.
+	var hotspotCallers, directHotspotCallers []string
 	if hotspotSet != nil {
-		seen := make(map[string]bool)
-		for _, caller := range append(result.DirectCallers, result.TransitiveCallers...) {
-			rel := gitRelPath(root, caller.File)
-			if hotspotSet[rel] && !seen[caller.Name] {
-				seen[caller.Name] = true
-				hotspotCallers = append(hotspotCallers, caller.Name)
-			}
-		}
-	}
-
-	// DirectHotspotCallers names only the hotspot callers ON THE PAGE, matched by
-	// file and name: a transitive caller named init/New in a hotspot file must not
-	// make a non-hotspot direct caller with the same name look like a hotspot.
-	// Always non-nil when hotspotSet is set, so the direct-page rung renders the
-	// empty list rather than a bare-name fallback.
-	var directHotspotCallers []string
-	if hotspotSet != nil {
-		seen := make(map[string]bool)
-		directHotspotCallers = make([]string, 0, len(result.DirectCallers))
-		for _, caller := range result.DirectCallers {
-			rel := gitRelPath(root, caller.File)
-			if hotspotSet[rel] && !seen[caller.Name] {
-				seen[caller.Name] = true
-				directHotspotCallers = append(directHotspotCallers, caller.Name)
-			}
-		}
+		hotspotCallers = hotspotCallerNames(append(slices.Clone(result.DirectCallers), result.TransitiveCallers...), root, hotspotSet)
+		directHotspotCallers = hotspotCallerNames(result.DirectCallers, root, hotspotSet)
 	}
 
 	// Build output with optional narrative.
@@ -309,6 +288,22 @@ func gitRelPath(root, path string) string {
 		return rel
 	}
 	return path
+}
+
+// hotspotCallerNames returns the deduplicated caller names whose file is in
+// hotspotSet. A caller counts by its file, never by its bare name: a caller
+// named init or New outside the set is not a hotspot because another one inside
+// it shares the name.
+func hotspotCallerNames(callers []impact.AffectedSymbol, root string, hotspotSet map[string]bool) []string {
+	var names []string
+	seen := make(map[string]bool)
+	for _, caller := range callers {
+		if hotspotSet[gitRelPath(root, caller.File)] && !seen[caller.Name] {
+			seen[caller.Name] = true
+			names = append(names, caller.Name)
+		}
+	}
+	return names
 }
 
 // partitionByHotspot performs a stable partition of callers, placing those
@@ -509,18 +504,10 @@ func formatImpactDirectPage(output impactOutput) string {
 	if impactFormatCount != nil {
 		atomic.AddInt64(impactFormatCount, 1)
 	}
-	// The rung names only the hotspot callers on the page, matched by file and
-	// name — the direct-hotspot list built in handleImpact. Hand-built outputs
-	// (tests) that never set DirectHotspotCallers fall back to the bare-name
-	// intersection, the pre-#908 behaviour.
-	hotspots := output.DirectHotspotCallers
-	if hotspots == nil {
-		hotspots = hotspotsOnPage(output.HotspotCallers, output.DirectCallers)
-	}
 	page := impactDirectPageOutput{
 		impactCountsOutput: impactCounts(output),
 		DirectCallers:      output.DirectCallers,
-		HotspotCallers:     hotspots,
+		HotspotCallers:     output.DirectHotspotCallers,
 	}
 	if note := omittedCallerListsNote(len(output.TransitiveCallers), len(output.HiddenCallers)); note != "" {
 		page.Notes = append(slices.Clone(page.Notes), note)
@@ -530,25 +517,6 @@ func formatImpactDirectPage(output impactOutput) string {
 		return fmt.Sprintf(`{"error":"marshal: %s"}`, err.Error())
 	}
 	return string(data)
-}
-
-// hotspotsOnPage keeps the hotspot caller names that are on the direct-caller
-// page: the hotspot list spans both tiers, and a rung without the transitive
-// list must not name callers it does not carry. It matches on bare name, so
-// it is only a fallback for hand-built outputs — production sets
-// DirectHotspotCallers (file+name matched) and never reaches this path.
-func hotspotsOnPage(hotspots []string, page []impact.AffectedSymbol) []string {
-	onPage := make(map[string]bool, len(page))
-	for _, c := range page {
-		onPage[c.Name] = true
-	}
-	var out []string
-	for _, h := range hotspots {
-		if onPage[h] {
-			out = append(out, h)
-		}
-	}
-	return out
 }
 
 // omittedCallerListsNote says which caller lists the direct-page rung left

@@ -1,61 +1,42 @@
 package main
 
 import (
-	"encoding/json"
-	"strings"
+	"slices"
 	"testing"
 
 	"github.com/anatolykoptev/vaelor/internal/impact"
 )
 
-// The direct-page rung must name only the hotspot callers on the page,
-// matched by file and name, not by bare name: a transitive caller named init
-// in a hotspot file must not make a non-hotspot direct caller with the same
-// name look like a hotspot.
+// The hotspot caller names are matched by file, then name, never by bare name:
+// a transitive caller named init in a hotspot file must not make a non-hotspot
+// direct caller with the same name look like a hotspot (#908 item 1). The
+// direct-page rung gets its list from hotspotCallerNames(DirectCallers, ...),
+// the same function that builds the both-tier list.
 //
-// RED-on-mutation: in formatImpactDirectPage (cmd/vaelor/tool_impact.go) go
-// back to hotspotsOnPage(output.HotspotCallers, output.DirectCallers) — the
-// first case renders ["init"].
-func TestDirectPageHotspots_MatchesFileNotName(t *testing.T) {
-	var resp struct {
-		HotspotCallers []string `json:"hotspot_callers"`
-	}
-	render := func(t *testing.T, out impactOutput) []string {
-		t.Helper()
-		if err := json.Unmarshal([]byte(formatImpactDirectPage(out)), &resp); err != nil {
-			t.Fatal(err)
-		}
-		return resp.HotspotCallers
-	}
+// RED-on-mutation: in hotspotCallerNames (cmd/vaelor/tool_impact.go) test
+// seen[caller.Name] only (drop the hotspotSet file check) -> the first case
+// returns [init] instead of empty.
+func TestHotspotCallerNames_MatchesFileNotName(t *testing.T) {
+	const root = "/repo"
+	hot := map[string]bool{"pkg/hot/y.go": true}
 
-	// Case 1: a transitive caller named init in pkg/hot/y.go (hotspot file)
-	// must not make the non-hotspot direct caller init (pkg/plain/x.go) look
-	// like a hotspot.
-	out := impactOutput{
-		Result: &impact.Result{
-			Symbol:            "Foo",
-			Found:             true,
-			DirectCallers:     []impact.AffectedSymbol{{Name: "init", File: "pkg/plain/x.go"}},
-			TransitiveCallers: []impact.AffectedSymbol{{Name: "init", File: "pkg/hot/y.go"}},
-		},
-		HotspotCallers:       []string{"init"}, // the transitive init in pkg/hot/y.go
-		DirectHotspotCallers: []string{},       // the page carries no hotspot caller
-	}
-	if got := render(t, out); len(got) != 0 {
-		t.Fatalf("hotspot_callers = %v, want empty — the direct caller init is not in a hotspot file", got)
-	}
+	direct := []impact.AffectedSymbol{{Name: "init", File: "/repo/pkg/plain/x.go"}}
+	transitive := []impact.AffectedSymbol{{Name: "init", File: "/repo/pkg/hot/y.go"}}
 
-	// Case 2: a direct caller New in pkg/hot/y.go, on the page, is a hotspot.
-	out = impactOutput{
-		Result: &impact.Result{
-			Symbol:        "Foo",
-			Found:         true,
-			DirectCallers: []impact.AffectedSymbol{{Name: "New", File: "pkg/hot/y.go"}},
-		},
-		HotspotCallers:       []string{"New"},
-		DirectHotspotCallers: []string{"New"},
+	if got := hotspotCallerNames(direct, root, hot); len(got) != 0 {
+		t.Fatalf("direct page hotspots = %v, want none: the direct init is not in a hotspot file", got)
 	}
-	if got := render(t, out); strings.Join(got, ",") != "New" {
-		t.Fatalf("hotspot_callers = %v, want [New]", got)
+	// The both-tier list still names init: the transitive one is a hotspot.
+	if got := hotspotCallerNames(append(slices.Clone(direct), transitive...), root, hot); !slices.Equal(got, []string{"init"}) {
+		t.Fatalf("both-tier hotspots = %v, want [init]", got)
+	}
+	// A direct caller in the hotspot file is named once, even when two share it.
+	onPage := []impact.AffectedSymbol{
+		{Name: "New", File: "/repo/pkg/hot/y.go"},
+		{Name: "New", File: "/repo/pkg/hot/y.go"},
+		{Name: "other", File: "/repo/pkg/plain/x.go"},
+	}
+	if got := hotspotCallerNames(onPage, root, hot); !slices.Equal(got, []string{"New"}) {
+		t.Fatalf("hotspots = %v, want [New]", got)
 	}
 }
