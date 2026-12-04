@@ -2,6 +2,14 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.77.8](https://github.com/anatolykoptev/vaelor/compare/v1.77.7...v1.77.8) (2026-12-04)
+
+
+### Fixed
+
+* **callgraph:** snapshot callgraph L2 under mutex ([#1034](https://github.com/anatolykoptev/vaelor/issues/1034)) ([f69410f](https://github.com/anatolykoptev/vaelor/commit/f69410f0a49cffb043eabdeda3c12a944e1ab779))
+* **impact:** the direct-page hotspot list matches callers by file, not by bare name ([#908](https://github.com/anatolykoptev/vaelor/issues/908) item 1) ([#1030](https://github.com/anatolykoptev/vaelor/issues/1030)) ([4607713](https://github.com/anatolykoptev/vaelor/commit/460771314a0c34911e2d5f53ee3a60a5c8acf5b7))
+
 ## [1.77.7](https://github.com/anatolykoptev/vaelor/compare/v1.77.6...v1.77.7) (2026-12-04)
 
 
