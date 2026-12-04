@@ -97,11 +97,8 @@ func enrichSingleRepo(ctx context.Context, hit repoHit, deps analyze.Deps) enric
 	slug := hit.Owner + "/" + hit.Repo
 	out := enrichedRepo{Owner: hit.Owner, Repo: hit.Repo, URL: hit.URL}
 
-	// Detect the forge from the hit URL; fall back to GitHub.
+	// Detect the forge from the hit URL; an unrecognised host is not enriched.
 	f := deps.Forges.ForURL(hit.URL)
-	if f == nil {
-		f = deps.Forges.Get(forge.GitHub)
-	}
 	if f == nil {
 		return out
 	}
