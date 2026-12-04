@@ -104,11 +104,12 @@ func TestReapOutputDir_MissingDirIsSilent(t *testing.T) {
 	reapOutputDir(filepath.Join(t.TempDir(), "absent"), time.Now())
 }
 
-// TestReapOutputDir_UnrelatedEntriesDoNotStarveTheBatch: more unrelated
-// entries than the batch cap must not hide an expired spill file.
+// TestReapOutputDir_UnrelatedEntriesDoNotStarveTheBatch: unrelated entries,
+// however many and in whatever directory order, must not use up the batch cap
+// and hide an expired spill file (a batch of 2 against 100 unrelated names).
 func TestReapOutputDir_UnrelatedEntriesDoNotStarveTheBatch(t *testing.T) {
 	dir := t.TempDir()
-	for i := range reapBatch + 10 {
+	for i := range 100 {
 		name := filepath.Join(dir, "keep_"+strconv.Itoa(i)+".log")
 		if err := os.WriteFile(name, []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
@@ -122,9 +123,9 @@ func TestReapOutputDir_UnrelatedEntriesDoNotStarveTheBatch(t *testing.T) {
 	if err := os.Chtimes(stale, old, old); err != nil {
 		t.Fatal(err)
 	}
-	reapOutputDir(dir, time.Now())
+	reapOutputDirBatch(dir, time.Now(), 2)
 	if _, err := os.Lstat(stale); !os.IsNotExist(err) {
-		t.Fatalf("expired spill file survived behind %d unrelated entries: %v", reapBatch+10, err)
+		t.Fatalf("expired spill file survived behind 100 unrelated entries with a batch of 2: %v", err)
 	}
 }
 

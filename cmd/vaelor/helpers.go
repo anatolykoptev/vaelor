@@ -142,6 +142,11 @@ const reapBatch = 256
 // best-effort: a missing directory, unreadable entry, or concurrent delete must
 // never fail the save that triggered it.
 func reapOutputDir(outputDir string, now time.Time) {
+	reapOutputDirBatch(outputDir, now, reapBatch)
+}
+
+// reapOutputDirBatch is reapOutputDir with the batch cap as a parameter.
+func reapOutputDirBatch(outputDir string, now time.Time, batch int) {
 	dir, err := os.Open(outputDir) //nolint:gosec // operator-configured spill directory
 	if err != nil {
 		return
@@ -154,7 +159,7 @@ func reapOutputDir(outputDir string, now time.Time) {
 		if !spillNameRe.MatchString(name) {
 			continue
 		}
-		if examined++; examined > reapBatch {
+		if examined++; examined > batch {
 			return
 		}
 		path := filepath.Join(outputDir, name)
