@@ -34,6 +34,7 @@ func TestRenderReview(t *testing.T) {
 	r := &review.DeltaResult{
 		Risk:            review.RiskGuidance{RiskLevel: "medium", RiskScore: 0.5, Flags: []string{"touches api"}},
 		UntestedSymbols: []string{"Svc.Foo"},
+		Warnings:        []string{"type-aware enrichment is warming in the background; retry for the enhanced tier"},
 	}
 	findings := []policy.Finding{
 		{Path: "main.go", Line: 10, Rule: "forbidden_import", Message: "use stdlib"},
@@ -41,6 +42,9 @@ func TestRenderReview(t *testing.T) {
 	body, comments := renderReview(r, findings)
 	if !strings.Contains(body, "medium") {
 		t.Fatal("body missing risk")
+	}
+	if !strings.Contains(body, "type-aware enrichment is warming") {
+		t.Fatal("body missing analysis warning")
 	}
 	if len(comments) != 1 || comments[0].Path != "main.go" {
 		t.Fatalf("bad comments: %+v", comments)

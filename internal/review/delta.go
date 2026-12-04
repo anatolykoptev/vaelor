@@ -31,11 +31,21 @@ type DeltaInput struct {
 	// CreatePRWorktree flow.
 	AnalysisRoot string
 
+	// TempAnalysisRoot marks AnalysisRoot as a per-call worktree that is removed
+	// when the handler returns. The warm graph is never kept for it, so a
+	// warming note would promise a retry that cannot reach this tree.
+	TempAnalysisRoot bool
+
 	// PathRewrite, when non-nil, is applied to gitdir paths extracted from
 	// worktree .git pointer files. Use this when git commands run inside a
 	// container where filesystem paths differ from host paths embedded in
 	// .git files (e.g. PATH_MAPPINGS=/home/user:/host remaps /home/user→/host).
 	PathRewrite func(string) string
+
+	// BuildCallGraph is an optional seam for the repo call-graph builder.
+	// nil uses callgraph.BuildFromRepo. Tool handlers inject their own seam so
+	// tests can drive the real handler without a cold go/types load.
+	BuildCallGraph func(context.Context, callgraph.TraceRepoInput) (*callgraph.CallGraph, error)
 }
 
 // DeltaResult is the output of a delta review.
@@ -47,6 +57,7 @@ type DeltaResult struct {
 	Snippets        []Snippet        `json:"snippets,omitempty"`
 	Risk            RiskGuidance     `json:"risk"`
 	Tier            string           `json:"tier"`
+	Warnings        []string         `json:"warnings,omitempty"`
 }
 
 // ImpactedSymbol is a downstream symbol affected by a change.
@@ -90,7 +101,11 @@ func DeltaReview(ctx context.Context, input DeltaInput) (*DeltaResult, error) {
 
 	// Step 2: Build call graph for the analysis tree (Head's tree when a
 	// worktree was supplied, else the live checkout).
-	cg, err := callgraph.BuildFromRepo(ctx, callgraph.TraceRepoInput{
+	buildFromRepo := input.BuildCallGraph
+	if buildFromRepo == nil {
+		buildFromRepo = callgraph.BuildFromRepo
+	}
+	cg, err := buildFromRepo(ctx, callgraph.TraceRepoInput{
 		Root:     analysisRoot,
 		Language: input.Language,
 	})
@@ -157,6 +172,13 @@ func DeltaReview(ctx context.Context, input DeltaInput) (*DeltaResult, error) {
 		UntestedSymbols: untestedSymbols,
 	})
 
+	var warnings []string
+	if input.TempAnalysisRoot && cg.Warm != callgraph.WarmNone {
+		warnings = []string{"type-aware enrichment is unavailable for this head's temporary worktree (the warm graph is not kept for it), so the type-aware tier is not available for this call"}
+	} else if note := callgraph.WarmNote(cg.Warm, cg.WarmCause); note != "" {
+		warnings = []string{note}
+	}
+
 	return &DeltaResult{
 		ChangedFiles:    diffs,
 		ChangedSymbols:  changed,
@@ -165,6 +187,7 @@ func DeltaReview(ctx context.Context, input DeltaInput) (*DeltaResult, error) {
 		Snippets:        snippets,
 		Risk:            risk,
 		Tier:            cg.Tier,
+		Warnings:        warnings,
 	}, nil
 }
 

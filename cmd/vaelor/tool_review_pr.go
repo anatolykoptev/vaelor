@@ -9,12 +9,17 @@ import (
 	"strings"
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
+	"github.com/anatolykoptev/vaelor/internal/callgraph"
 	"github.com/anatolykoptev/vaelor/internal/codegraph"
 	"github.com/anatolykoptev/vaelor/internal/forge"
 	"github.com/anatolykoptev/vaelor/internal/learnings"
 	"github.com/anatolykoptev/vaelor/internal/review"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// reviewPRBuildFromRepo is the production seam for callgraph.BuildFromRepo;
+// handler-level tests can override it to avoid heavy parsing.
+var reviewPRBuildFromRepo = callgraph.BuildFromRepo
 
 // ReviewPRInput is the unified input for the review_pr tool.
 // When DryRun is true (the default) the review is returned without
@@ -117,12 +122,14 @@ func handleReviewPR(ctx context.Context, input ReviewPRInput, deps analyze.Deps,
 	}
 
 	result, err := review.DeltaReview(ctx, review.DeltaInput{
-		Root:     analysisRoot,
-		Base:     base,
-		Head:     head,
-		Depth:    depth,
-		Language: input.Language,
-		OxCodes:  deps.OxCodes,
+		Root:             analysisRoot,
+		Base:             base,
+		Head:             head,
+		Depth:            depth,
+		Language:         input.Language,
+		OxCodes:          deps.OxCodes,
+		BuildCallGraph:   reviewPRBuildFromRepo,
+		TempAnalysisRoot: analysisRoot != root,
 	})
 	if err != nil {
 		return errResult(fmt.Sprintf("review: %s", err)), nil

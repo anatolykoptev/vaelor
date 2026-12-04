@@ -172,6 +172,13 @@ func deriveFlagNote(cs review.ChangedSymbol, findings []policy.Finding, root str
 func renderReview(r *review.DeltaResult, findings []policy.Finding) (body string, comments []forge.InlineComment) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "## go-code review\n\n**Risk:** %s (score %.2f)\n\n", r.Risk.RiskLevel, r.Risk.RiskScore)
+	if len(r.Warnings) > 0 {
+		b.WriteString("### Analysis warnings\n")
+		for _, w := range r.Warnings {
+			fmt.Fprintf(&b, "- %s\n", w)
+		}
+		b.WriteString("\n")
+	}
 	if len(r.Risk.Flags) > 0 {
 		b.WriteString("### Flags\n")
 		for _, f := range r.Risk.Flags {
