@@ -10,6 +10,7 @@ import (
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
 	"github.com/anatolykoptev/vaelor/internal/codegraph"
+	"github.com/anatolykoptev/vaelor/internal/forge"
 	"github.com/anatolykoptev/vaelor/internal/learnings"
 	"github.com/anatolykoptev/vaelor/internal/review"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -196,7 +197,7 @@ type dryRunLearningsStore interface {
 // and appends "prior review" suggestions for any matching earlier findings.
 // Best-effort: lookup and upsert errors are swallowed.
 func recordDryRunLearnings(ctx context.Context, store dryRunLearningsStore, input ReviewPRInput, result *review.DeltaResult) {
-	slug := input.Repo
+	slug := forge.RepoKey(input.Repo)
 	for _, cs := range result.ChangedSymbols {
 		if cs.Symbol == nil {
 			continue
@@ -212,7 +213,7 @@ func recordDryRunLearnings(ctx context.Context, store dryRunLearningsStore, inpu
 			Repo: slug, Symbol: cs.Symbol.Name,
 			RiskLevel: result.Risk.RiskLevel,
 			Flag:      strings.Join(result.Risk.Flags, ";"),
-			PRURL:     fmt.Sprintf("https://github.com/%s/pull/%d", slug, input.PR),
+			PRURL:     forge.PRURL(input.Repo, input.PR),
 		})
 	}
 }

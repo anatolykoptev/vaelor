@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
+	"github.com/anatolykoptev/vaelor/internal/forge"
 	"github.com/anatolykoptev/vaelor/internal/graphx"
 	"github.com/anatolykoptev/vaelor/internal/langutil"
 	"github.com/anatolykoptev/vaelor/internal/learnings"
@@ -41,9 +42,10 @@ type UnderstandOpts struct {
 	// Root is the repository root path, required when OxCodes is set.
 	Root string
 
-	// Repo is the user-supplied repo key (slug, URL, or host path) used to
-	// look up prior learnings. Must match the value persisted by
-	// review_pr (dry_run=false) for lookups to succeed.
+	// Repo is the user-supplied repo identifier (slug, URL, or host path) used
+	// to look up prior learnings. It is normalised with the same identity
+	// rule the review_pr writers use (forge.RepoKey), so raw URLs and bare
+	// slugs resolve to the same key.
 	Repo string
 
 	// Learnings optionally sources prior review findings for the symbol.
@@ -224,15 +226,16 @@ func fetchGraphSignals(ctx context.Context, opts UnderstandOpts, sym *parser.Sym
 }
 
 // fetchPriorLearnings queries the learnings store for up to
-// defaultPriorLearningsK records matching (opts.Repo, symbol). Returns nil if
-// the store is not configured, the repo key is empty, or the lookup fails —
+// defaultPriorLearningsK records matching (forge.RepoKey(opts.Repo), symbol).
+// Returns nil if the store is not configured, the repo key is empty, or the
+// lookup fails —
 // lookup failures are non-fatal so understand keeps working when the store is
 // offline.
 func fetchPriorLearnings(ctx context.Context, opts UnderstandOpts, symbol string) []learnings.Record {
 	if opts.Learnings == nil || opts.Repo == "" {
 		return nil
 	}
-	recs, err := opts.Learnings.Nearest(ctx, opts.Repo, symbol, defaultPriorLearningsK)
+	recs, err := opts.Learnings.Nearest(ctx, forge.RepoKey(opts.Repo), symbol, defaultPriorLearningsK)
 	if err != nil {
 		return nil
 	}
