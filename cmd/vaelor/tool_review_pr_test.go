@@ -377,3 +377,50 @@ func TestRecordDryRunLearnings_NormalisesURLRepo(t *testing.T) {
 		t.Errorf("rejected value PRURL = %q, want raw-slug URL", spy3.upserts[0].PRURL)
 	}
 }
+
+// TestRecordDryRunLearnings_GitLabDoesNotShareGitHubKey: a GitLab
+// two-segment repo and the GitHub repo with the same path must not share a
+// learnings key, and the PR URLs must be derived from the forge — not from a
+// GitHub-shaped template.
+func TestRecordDryRunLearnings_GitLabDoesNotShareGitHubKey(t *testing.T) {
+	mkResult := func() *review.DeltaResult {
+		return &review.DeltaResult{
+			ChangedSymbols: []review.ChangedSymbol{
+				{Symbol: &parser.Symbol{Name: "Foo"}},
+			},
+			Risk: review.RiskGuidance{RiskLevel: "low"},
+		}
+	}
+
+	gitlabSpy := &spyDryRunStore{}
+	gitlabResult := mkResult()
+	recordDryRunLearnings(context.Background(), gitlabSpy, ReviewPRInput{Repo: "https://gitlab.com/owner/repo", PR: 9}, gitlabResult)
+	if len(gitlabSpy.upserts) != 1 {
+		t.Fatalf("want 1 GitLab upsert, got %d", len(gitlabSpy.upserts))
+	}
+
+	githubSpy := &spyDryRunStore{}
+	githubResult := mkResult()
+	recordDryRunLearnings(context.Background(), githubSpy, ReviewPRInput{Repo: "https://github.com/owner/repo", PR: 9}, githubResult)
+	if len(githubSpy.upserts) != 1 {
+		t.Fatalf("want 1 GitHub upsert, got %d", len(githubSpy.upserts))
+	}
+
+	githubKey := githubSpy.upserts[0].Repo
+	gitlabKey := gitlabSpy.upserts[0].Repo
+	if githubKey != "owner/repo" {
+		t.Errorf("GitHub key = %q, want owner/repo", githubKey)
+	}
+	if gitlabKey != "gitlab.com/owner/repo" {
+		t.Errorf("GitLab key = %q, want gitlab.com/owner/repo", gitlabKey)
+	}
+	if gitlabKey == githubKey {
+		t.Errorf("GitLab and GitHub share a learnings key %q", gitlabKey)
+	}
+	if githubSpy.upserts[0].PRURL != "https://github.com/owner/repo/pull/9" {
+		t.Errorf("GitHub PRURL = %q, want https://github.com/owner/repo/pull/9", githubSpy.upserts[0].PRURL)
+	}
+	if gitlabSpy.upserts[0].PRURL != "https://gitlab.com/owner/repo/-/merge_requests/9" {
+		t.Errorf("GitLab PRURL = %q, want https://gitlab.com/owner/repo/-/merge_requests/9", gitlabSpy.upserts[0].PRURL)
+	}
+}
