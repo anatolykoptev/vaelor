@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.77.16](https://github.com/anatolykoptev/vaelor/compare/v1.77.15...v1.77.16) (2026-12-04)
+
+
+### Fixed
+
+* **repo-search:** label GitLab activity timestamps ([#1061](https://github.com/anatolykoptev/vaelor/issues/1061)) ([493f603](https://github.com/anatolykoptev/vaelor/commit/493f603aae739330529b85c4b924f27f2bb6d4b5))
+
 ## [1.77.15](https://github.com/anatolykoptev/vaelor/compare/v1.77.14...v1.77.15) (2026-12-04)
 
 
