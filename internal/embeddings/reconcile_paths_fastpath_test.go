@@ -138,19 +138,19 @@ func TestFastPath_DryRunReconcile_CounterOutcomeIncrements(t *testing.T) {
 	}{
 		{
 			name:    "clean",
-			outcome: "clean",
+			outcome: fastPathOutcomeClean,
 			prepare: func(t *testing.T, store *Store, repo, root string) {},
 		},
 		{
 			name:    "stale",
-			outcome: "stale",
+			outcome: fastPathOutcomeStale,
 			prepare: func(t *testing.T, store *Store, repo, root string) {
 				insertSymbols(t, store, repo, "stale/counter.go", []string{"CounterStale"})
 			},
 		},
 		{
 			name:    "skipped",
-			outcome: "skipped",
+			outcome: fastPathOutcomeSkipped,
 			prepare: func(t *testing.T, store *Store, repo, root string) {
 				_, err := store.pool.Exec(context.Background(),
 					`UPDATE public.code_repo_state SET source_path = $2 WHERE repo_key = $1`,

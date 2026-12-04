@@ -518,13 +518,22 @@ var fastPathReconcileTotal = promauto.NewCounterVec(
 		Name: "gocode_index_fastpath_reconcile_total",
 		Help: "Same-SHA fast-path dry-run reconciliation attempts by outcome (clean|stale|skipped).",
 	},
-	[]string{"outcome"},
+	[]string{fastPathOutcomeLabel},
+)
+
+// Fast-path reconcile outcomes: the only label values recorded by
+// runFastPathDryRunReconcile and pre-registered at startup.
+const (
+	fastPathOutcomeLabel   = "outcome"
+	fastPathOutcomeClean   = "clean"
+	fastPathOutcomeStale   = "stale"
+	fastPathOutcomeSkipped = "skipped"
 )
 
 func init() {
 	// Pre-touch all bounded outcomes so /metrics exposes the series before the
 	// first same-SHA fast-path reconciliation.
-	for _, outcome := range []string{"clean", "stale", "skipped"} {
+	for _, outcome := range []string{fastPathOutcomeClean, fastPathOutcomeStale, fastPathOutcomeSkipped} {
 		fastPathReconcileTotal.WithLabelValues(outcome).Add(0)
 	}
 }
@@ -555,7 +564,7 @@ func init() {
 // Non-fatal: a lookup or reconciliation error is logged and swallowed so it
 // never blocks the fast path.
 func (p *Pipeline) runFastPathDryRunReconcile(ctx context.Context, repoKey, root string) {
-	outcome := "skipped"
+	outcome := fastPathOutcomeSkipped
 	defer func() {
 		fastPathReconcileTotal.WithLabelValues(outcome).Inc()
 	}()
@@ -585,9 +594,9 @@ func (p *Pipeline) runFastPathDryRunReconcile(ctx context.Context, repoKey, root
 	}
 	if res != nil && !res.Skipped {
 		if res.StalePaths > 0 {
-			outcome = "stale"
+			outcome = fastPathOutcomeStale
 		} else {
-			outcome = "clean"
+			outcome = fastPathOutcomeClean
 		}
 	}
 	// Self-heal: backfill source_path when we reconciled against the
