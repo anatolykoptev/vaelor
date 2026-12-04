@@ -52,20 +52,25 @@ func TestEnrichRepoResults_PassesPushTopicsArchived(t *testing.T) {
 		hitURL       string
 		owner, repo  string
 		pushedKey    string
+		starsKey     string
 		wantArchived bool
 	}{
-		{"github", forge.GitHub, "github_repo.json", "https://github.com/cli/cli", "cli", "cli", "pushed_at", false},
-		{"github archived", forge.GitHub, "github_repo_archived.json", "https://github.com/atom/atom", "atom", "atom", "pushed_at", true},
-		{"gitlab", forge.GitLab, "gitlab_project.json", "https://gitlab.com/gitlab-org/gitlab", "gitlab-org", "gitlab", "last_activity_at", false},
-		{"gitlab archived", forge.GitLab, "gitlab_project_archived.json", "https://gitlab.com/gitterHQ/webapp", "gitterHQ", "webapp", "last_activity_at", true},
+		{"github", forge.GitHub, "github_repo.json", "https://github.com/cli/cli", "cli", "cli", "pushed_at", "stargazers_count", false},
+		{"github archived", forge.GitHub, "github_repo_archived.json", "https://github.com/atom/atom", "atom", "atom", "pushed_at", "stargazers_count", true},
+		{"gitlab", forge.GitLab, "gitlab_project.json", "https://gitlab.com/gitlab-org/gitlab", "gitlab-org", "gitlab", "last_activity_at", "star_count", false},
+		{"gitlab archived", forge.GitLab, "gitlab_project_archived.json", "https://gitlab.com/gitterHQ/webapp", "gitterHQ", "webapp", "last_activity_at", "star_count", true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			body := readFixture(t, tc.fixture)
 			wantPush := fixtureField[string](t, body, tc.pushedKey)
 			wantTopics := fixtureField[[]string](t, body, "topics")
+			wantStars := fixtureField[int](t, body, tc.starsKey)
 			if wantPush == "" || len(wantTopics) == 0 {
 				t.Fatalf("fixture %s must carry a push date and topics", tc.fixture)
+			}
+			if wantStars <= 0 {
+				t.Fatalf("fixture %s must carry a positive star count", tc.fixture)
 			}
 
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -91,6 +96,9 @@ func TestEnrichRepoResults_PassesPushTopicsArchived(t *testing.T) {
 				analyze.Deps{Forges: reg})
 			got := buildRepoSearchContext(enriched)
 
+			if want := fmt.Sprintf("%d stars", wantStars); !strings.Contains(got, want) {
+				t.Errorf("missing %q in context:\n%s", want, got)
+			}
 			wantLabel := "Last push: "
 			if tc.kind == forge.GitLab {
 				wantLabel = "Last activity: "
