@@ -71,7 +71,20 @@ test-race:
 # var arms the test independently of the linker, so a malformed injection
 # fails instead of skipping into a synthetic green.
 test-build-info-ldflags:
-	GOWORK=off VAELOR_BUILD_INFO_TEST_SHA=$(BUILD_INFO_TEST_SHA) go test -mod=vendor -count=1 -run '^TestBuildInfoMetricCarriesInjectedSHA$$' -ldflags="-X github.com/anatolykoptev/vaelor/cmd/vaelor.buildSHA=$(BUILD_INFO_TEST_SHA)" ./cmd/vaelor
+	@out=$$(mktemp); \
+	GOWORK=off VAELOR_BUILD_INFO_TEST_SHA=$(BUILD_INFO_TEST_SHA) go test -json -mod=vendor -count=1 -run '^TestBuildInfoMetricCarriesInjectedSHA$$' -ldflags="-X github.com/anatolykoptev/vaelor/cmd/vaelor.buildSHA=$(BUILD_INFO_TEST_SHA)" ./cmd/vaelor >"$$out"; \
+	status=$$?; \
+	cat "$$out"; \
+	if [ $$status -ne 0 ]; then \
+		rm -f "$$out"; \
+		exit $$status; \
+	fi; \
+	if ! grep -q '"Action":"pass".*"Test":"TestBuildInfoMetricCarriesInjectedSHA"' "$$out"; then \
+		rm -f "$$out"; \
+		echo "test-build-info-ldflags: no PASS event for TestBuildInfoMetricCarriesInjectedSHA" >&2; \
+		exit 1; \
+	fi; \
+	rm -f "$$out"
 
 # govulncheck — dependency + toolchain vulnerability scan (plan ADR 7,
 # plans/go-code/2026-06-30-frontend-parse-parity-react-svelte-astro.md Phase
