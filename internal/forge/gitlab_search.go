@@ -197,7 +197,6 @@ func (g *GitLabForge) SearchRepos(ctx context.Context, query, _ string) (_ []Rep
 		PathWithNamespace string `json:"path_with_namespace"`
 		Description       string `json:"description"`
 		StarCount         int    `json:"star_count"`
-		LastActivityAt    string `json:"last_activity_at"`
 		Archived          bool   `json:"archived"`
 		WebURL            string `json:"web_url"`
 	}
@@ -211,7 +210,6 @@ func (g *GitLabForge) SearchRepos(ctx context.Context, query, _ string) (_ []Rep
 			FullName:    item.PathWithNamespace,
 			Description: item.Description,
 			Stars:       item.StarCount,
-			LastPush:    item.LastActivityAt,
 			Archived:    item.Archived,
 			HTMLURL:     item.WebURL,
 		})
