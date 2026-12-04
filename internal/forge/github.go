@@ -71,7 +71,10 @@ func WithCache(c *kitcache.Cache) GitHubForgeOption {
 }
 
 // WithAPIBase overrides the API base URL (default https://api.github.com).
-// Intended for GitHub Enterprise and for tests that serve from httptest.
+// It is test-only, for use with httptest servers. It is not a GitHub
+// Enterprise option: NewGitHubForge builds App authentication for the default
+// API base before applying options, and repository lookup normalization assumes
+// github.com URLs.
 func WithAPIBase(base string) GitHubForgeOption {
 	return func(g *GitHubForge) {
 		if base != "" {
