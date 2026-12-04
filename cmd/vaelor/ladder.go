@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log/slog"
 	"math"
 	"path/filepath"
 	"strings"
@@ -67,6 +68,10 @@ func renderLadder(ladder mcpmeta.Ladder, toolName, outputDir string, budget int)
 			if ptr := fileSavePointer(len(full), path); len(body)+len(ptr) <= budget {
 				body += ptr
 			}
+		} else {
+			slog.Warn("ladder: failed to spill result to file",
+				slog.String("tool", toolName),
+				slog.String("output_dir", outputDir))
 		}
 	}
 	return body
