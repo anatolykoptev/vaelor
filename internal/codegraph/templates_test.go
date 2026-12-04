@@ -150,7 +150,8 @@ func TestDeadCodeTemplateFiltersRuntimeCalledSymbols(t *testing.T) {
 	got := tmpl.Render(nil)
 	for _, want := range []string{
 		"NOT (s.name STARTS WITH 'Test' AND s.file ENDS WITH '_test.go')",
-		"NOT (s.name IN ['init', 'main'] AND s.file ENDS WITH '.go')",
+		"s.name <> 'main'",
+		"NOT (s.name = 'init' AND s.file ENDS WITH '.go')",
 		"RETURN s LIMIT 100",
 	} {
 		if !strings.Contains(got, want) {
