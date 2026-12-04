@@ -317,3 +317,14 @@ func TestStartGoCacheTrimLoop_StopsOnContextCancel(t *testing.T) {
 		t.Fatal("trim loop did not stop on context cancel")
 	}
 }
+
+// With HOME unset, os.UserHomeDir errors and the home guard must fail closed:
+// validation refuses rather than letting the README check alone backstop it.
+func TestValidateGoCacheRootRefusesWhenHomeUnset(t *testing.T) {
+	t.Setenv("HOME", "")
+	dir := t.TempDir()
+	writeGoCacheReadme(t, dir)
+	if err := validateGoCacheRoot(dir); err == nil {
+		t.Fatal("unset HOME must be refused")
+	}
+}
