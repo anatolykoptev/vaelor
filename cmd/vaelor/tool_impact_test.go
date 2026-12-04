@@ -172,3 +172,48 @@ func init() {
 		t.Fatalf("hotspot_callers_count = %d, want 1: the transitive hotspot init is still counted", resp.HotspotCallersCount)
 	}
 }
+
+// #908 item 2: on the direct-page rung, hotspot_callers_count counts both
+// tiers while hotspot_callers holds only the page subset — the fixture has
+// B and A on the page and T1 and T2 off it. count > len(list) is the scope
+// difference, and the response must say so itself in a note, not only in a
+// Go comment: the count still equals the both-tier list it is defined over.
+//
+// Mutation: in formatImpactDirectPage (cmd/vaelor/tool_impact.go) delete the
+// hotspotScopeNote append; the rendered rung then leaves count (4) >
+// len(list) ([B A]) unexplained and the note assertion goes RED.
+func TestImpact_HotspotCallersCountMatchesReturnedSet(t *testing.T) {
+	out := impactOutput{
+		Result: &impact.Result{
+			Symbol:        "Foo",
+			Found:         true,
+			DirectCallers: []impact.AffectedSymbol{{Name: "A"}, {Name: "B"}},
+			// T1 and T2 are transitive hotspot callers: members of the
+			// both-tier set that are NOT on the returned page.
+			TransitiveCallers: []impact.AffectedSymbol{{Name: "T1"}, {Name: "T2"}},
+		},
+		HotspotCallers:       []string{"T1", "B", "T2", "A"}, // both tiers
+		DirectHotspotCallers: []string{"B", "A"},             // page-only subset
+	}
+	var resp struct {
+		HotspotCallers      []string `json:"hotspot_callers"`
+		HotspotCallersCount int      `json:"hotspot_callers_count"`
+		Notes               []string `json:"notes"`
+	}
+	if err := json.Unmarshal([]byte(formatImpactDirectPage(out)), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(resp.HotspotCallers, ",") != "B,A" {
+		t.Fatalf("hotspot_callers = %v, want [B A]: the rung returns the page subset", resp.HotspotCallers)
+	}
+	if resp.HotspotCallersCount != len(out.HotspotCallers) {
+		t.Fatalf("hotspot_callers_count = %d, want %d: the count spans the both-tier list it is defined over", resp.HotspotCallersCount, len(out.HotspotCallers))
+	}
+	if len(resp.HotspotCallers) == len(out.HotspotCallers) {
+		t.Fatalf("fixture must put some hotspot callers off the page: page=%v both-tier=%v", resp.HotspotCallers, out.HotspotCallers)
+	}
+	if !strings.Contains(strings.Join(resp.Notes, "\n"), "counts hotspot callers across both tiers") {
+		t.Fatalf("notes = %q: the response itself must explain count (%d) > len(list) (%d) as a scope difference",
+			resp.Notes, resp.HotspotCallersCount, len(resp.HotspotCallers))
+	}
+}

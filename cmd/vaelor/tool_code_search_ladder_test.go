@@ -510,3 +510,56 @@ func TestCodeSearch_NearBudgetCeiling_PointerSurvives(t *testing.T) {
 		t.Fatal("boundary rung-3 case: file-save pointer must survive")
 	}
 }
+
+// TestCodeSearch_Rung1Fits_RendersExactlyOne proves laziness at the
+// code_search adoption site: when the result fits rung 1 (the common case),
+// EXACTLY ONE rung rendering is computed — not all three. The spy
+// (codeSearchRenderCount) is incremented inside marshalSearchXML, the single
+// rendering step shared by all three rung closures; if the eager-render form
+// comes back (pre-computing a rung before the ladder runs), the count grows
+// and this test goes RED. A closure-level spy could not prove this: PickFitting
+// only calls the closure it reaches, so the eager form would pass too.
+//
+// RED-on-revert: hoist any rung's marshalSearchXML/format* call out of its
+// closure (eager pre-rendering) and the count exceeds 1 → RED. Remove the
+// seam increment from marshalSearchXML and the count stays 0 → RED.
+//
+// Not run in parallel: codeSearchRenderCount is a package-level variable.
+func TestCodeSearch_Rung1Fits_RendersExactlyOne(t *testing.T) {
+	// Small repo so the result is tiny and rung 1 (full) fits the budget.
+	repoDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repoDir, "a.go"),
+		[]byte("package main\n\n// MARKER only match\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	deps := analyze.Deps{}
+	sem := &SemanticDeps{}
+
+	input := CodeSearchInput{
+		Repo:    repoDir,
+		Pattern: "MARKER",
+	}
+
+	var count int64
+	codeSearchRenderCount = &count
+	defer func() { codeSearchRenderCount = nil }()
+
+	res, err := handleCodeSearchInner(context.Background(), input, deps, sem, "")
+	if err != nil {
+		t.Fatalf("handleCodeSearchInner: %v", err)
+	}
+	if res == nil || res.IsError {
+		t.Fatalf("unexpected error result: %+v", res)
+	}
+
+	// Spy-wiring check: count == 0 means the spy was never incremented,
+	// proving nothing (a broken spy passes the laziness check vacuously).
+	if count == 0 {
+		t.Fatal("spy never incremented — codeSearchRenderCount not wired into marshalSearchXML")
+	}
+	// Laziness check: exactly one render for a rung-1-fits result.
+	if count != 1 {
+		t.Fatalf("rung-1-fits case must render EXACTLY ONE rung, got %d (eager-render regression)", count)
+	}
+}
