@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"path/filepath"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/anatolykoptev/go-kit/sparse"
 
+	"github.com/anatolykoptev/vaelor/internal/fsutil"
 	"github.com/anatolykoptev/vaelor/internal/parser"
 	"github.com/anatolykoptev/vaelor/internal/strutil"
 )
@@ -290,7 +290,7 @@ func backfillFileGroup(
 	}
 
 	absPath := filepath.Join(root, filePath)
-	src, readErr := os.ReadFile(absPath)
+	src, readErr := fsutil.ReadRepoFile(root, filepath.FromSlash(filePath), maxIndexFileBytes)
 	if readErr != nil {
 		for range fileRows {
 			sparseBackfillTotal.WithLabelValues(backfillOutcomeMissing).Inc()
