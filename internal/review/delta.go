@@ -174,7 +174,7 @@ func DeltaReview(ctx context.Context, input DeltaInput) (*DeltaResult, error) {
 
 	var warnings []string
 	if input.TempAnalysisRoot && cg.Warm != callgraph.WarmNone {
-		warnings = []string{"type-aware enrichment is unavailable for this head's temporary worktree (the warm graph is not kept for it); the tree-sitter tier shown is final for this call"}
+		warnings = []string{"type-aware enrichment is unavailable for this head's temporary worktree (the warm graph is not kept for it), so the type-aware tier is not available for this call"}
 	} else if note := callgraph.WarmNote(cg.Warm, cg.WarmCause); note != "" {
 		warnings = []string{note}
 	}
