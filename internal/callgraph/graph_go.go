@@ -86,12 +86,30 @@ func (g *goResolver) scope(file string) *goFileScope {
 }
 
 func readGoScope(file string) *goFileScope {
-	src, err := fsutil.ReadRepoFilePrefix(filepath.Dir(file), filepath.Base(file), goHeaderLimit)
+	dir := filepath.Dir(file)
+	base := filepath.Base(file)
+	src, err := fsutil.ReadRepoFilePrefix(dir, base, goHeaderLimit)
 	if err != nil {
 		return nil
 	}
+	if sc := parseGoScope(src); sc != nil {
+		return sc
+	}
+	// The prefix may end before the package clause (a leading comment longer
+	// than the header limit). Retry the header parse bounded by the source-size
+	// limit; files that still fail stay unreadable.
+	src, err = fsutil.ReadRepoFilePrefix(dir, base, maxFileBytes)
+	if err != nil {
+		return nil
+	}
+	return parseGoScope(src)
+}
+
+// parseGoScope returns the file's header scope, or nil when the package clause
+// is not reached (a truncated prefix or a genuinely unreadable header).
+func parseGoScope(src []byte) *goFileScope {
 	f, err := goparser.ParseFile(token.NewFileSet(), "", src, goparser.ImportsOnly)
-	if f == nil || f.Name == nil {
+	if f == nil || f.Name == nil || f.Name.Name == "" {
 		_ = err
 		return nil
 	}
@@ -229,20 +247,15 @@ func (g *goResolver) resolveQualified(cs *parser.CallSite, scope *goFileScope) *
 	}
 
 	// Methods are reached through any value qualifier; without types the only
-	// defensible binding is the repo-wide unique one in another package.
+	// defensible binding is the repo-wide unique one in another package. A
+	// package function is never bound without import evidence: the header
+	// must name the package under the caller's qualifier.
 	if len(cands) != 1 || filepath.Dir(cands[0].File) == callDir {
 		return nil
 	}
 	sym := cands[0]
-	switch {
-	case sym.Kind == parser.KindMethod:
+	if sym.Kind == parser.KindMethod {
 		return sym
-	case sym.Kind == parser.KindFunction && scope == nil:
-		// Header unreadable: plain calls keep the permissive name match (alias
-		// imports are legal), heuristic references need the directory name.
-		if !cs.IsArgRef || filepath.Base(filepath.Dir(sym.File)) == cs.Receiver {
-			return sym
-		}
 	}
 	return nil
 }

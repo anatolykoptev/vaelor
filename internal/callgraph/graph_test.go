@@ -45,15 +45,13 @@ func TestBuildCallGraph_CrossPackage(t *testing.T) {
 
 	g := BuildCallGraph(symbols, calls)
 
+	// A qualified call binds to a package function only with import evidence;
+	// header-less synthetic files carry none, so the edge must not be guessed.
 	if len(g.Edges) != 1 {
-		t.Fatalf("expected 1 edge, got %d", len(g.Edges))
+		t.Fatalf("expected the unresolved edge, got %d", len(g.Edges))
 	}
-	e := g.Edges[0]
-	if e.Caller == nil || e.Caller.Name != "main" {
-		t.Errorf("caller should be main, got %v", e.Caller)
-	}
-	if e.Callee == nil || e.Callee.Name != "Serve" {
-		t.Errorf("callee should be Serve, got %v", e.Callee)
+	if g.Edges[0].Callee != nil {
+		t.Errorf("callee should be nil without import evidence, got %s", g.Edges[0].Callee.Name)
 	}
 }
 
@@ -314,8 +312,9 @@ func TestBuildCallGraph_AmbiguousGlobalNameNoEdge(t *testing.T) {
 	}
 }
 
-// Unique global names still resolve — precision drops guessing, not linking.
-func TestBuildCallGraph_UniqueGlobalNameKeepsEdge(t *testing.T) {
+// Unique global names still do not resolve from a header-less file — a
+// qualified call needs import evidence, not a bare name.
+func TestBuildCallGraph_UniqueGlobalNameNeedsImportEvidence(t *testing.T) {
 	symbols := []*parser.Symbol{
 		{Name: "main", Kind: parser.KindFunction, File: "/src/cmd/main.go", StartLine: 1, EndLine: 20},
 		{Name: "Serve", Kind: parser.KindFunction, File: "/src/internal/server/server.go", StartLine: 1, EndLine: 30},
@@ -326,8 +325,10 @@ func TestBuildCallGraph_UniqueGlobalNameKeepsEdge(t *testing.T) {
 	}
 
 	g := BuildCallGraph(symbols, calls)
-	if g.Edges[0].Callee == nil || g.Edges[0].Callee.Name != "Serve" {
-		t.Fatalf("unique global name must resolve, got %v", g.Edges[0].Callee)
+	for _, e := range g.Edges {
+		if e.Callee != nil && e.Callee.Name == "Serve" {
+			t.Fatalf("unique global name must not resolve without import evidence, got %v", e.Callee)
+		}
 	}
 }
 
