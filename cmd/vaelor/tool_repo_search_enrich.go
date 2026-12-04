@@ -116,6 +116,7 @@ func enrichSingleRepo(ctx context.Context, hit repoHit, deps analyze.Deps) enric
 			slog.Debug("repo_search: failed to fetch repo meta", "slug", slug, "err", err)
 			return
 		}
+		out.metaFetched = true
 		out.Description = meta.Description
 		out.Stars = meta.Stars
 		out.Language = meta.Language
@@ -165,7 +166,11 @@ func buildRepoSearchContext(enriched []enrichedRepo) string {
 		if lang == "" {
 			lang = "unknown"
 		}
-		fmt.Fprintf(&sb, "## %s (%s, %d stars)\n", slug, lang, r.Stars)
+		if !r.metaFetched {
+			fmt.Fprintf(&sb, "## %s (%s, n/a stars)\n", slug, lang)
+		} else {
+			fmt.Fprintf(&sb, "## %s (%s, %d stars)\n", slug, lang, r.Stars)
+		}
 		if r.Description != "" {
 			fmt.Fprintf(&sb, "Description: %s\n", r.Description)
 		}
