@@ -530,3 +530,22 @@ func TestHTTPAuth_EnforceHasNoPerRequestWarnAndNeverLogsTokens(t *testing.T) {
 		}
 	}
 }
+
+func TestLogReport_KeysLimiterByIPNotPort(t *testing.T) {
+	a := &httpAuth{mode: "report", limiter: newLogLimiter()}
+	mk := func(addr string) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+		r.RemoteAddr = addr
+		r.Header.Set("User-Agent", "limiter-key-test/1.0")
+		return r
+	}
+	a.logReport(mk("203.0.113.7:50001"), "/mcp", "no_token")
+	a.logReport(mk("203.0.113.7:50002"), "/mcp", "no_token")
+	if got := len(a.limiter.last); got != 1 {
+		t.Fatalf("want 1 limiter key for same IP across ephemeral ports, got %d", got)
+	}
+	a.logReport(mk("198.51.100.9:50003"), "/mcp", "no_token")
+	if got := len(a.limiter.last); got != 2 {
+		t.Fatalf("want 2 limiter keys after a different caller IP, got %d", got)
+	}
+}

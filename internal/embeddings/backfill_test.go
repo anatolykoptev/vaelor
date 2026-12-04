@@ -586,3 +586,64 @@ var errInjectBackfill = errors.New("injected write failure")
 // ensure fnvHash and errInjectBackfill are used to avoid compile errors.
 var _ = fnvHash
 var _ = errInjectBackfill
+
+// TestBackfill_SymlinkedRowPathNotRead verifies that a row whose file path is a
+// symlink inside the repo is never read: fsutil.ReadRepoFile refuses the
+// symlinked final component, the row is counted skipped_missing, and no
+// candidate is returned.
+//
+// Falsification: revert backfillFileGroup to os.ReadFile(absPath) — the
+// symlinked file is read and parsed, the row's matching hash passes the drift
+// check, and a candidate is returned; both assertions go RED.
+func TestBackfill_SymlinkedRowPathNotRead(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	src := []byte("package p\n\nfunc Foo() {}\n")
+	outsideFile := filepath.Join(outside, "foo.go")
+	if err := os.WriteFile(outsideFile, src, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(root, "link.go")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Compute the real hash the row would store, so a read of the symlink
+	// target would pass the drift check and yield a candidate.
+	pr, err := parser.ParseFile(outsideFile, src, parser.ParseOpts{
+		Language:    "go",
+		IncludeBody: true,
+	})
+	if err != nil {
+		t.Fatalf("parse outside file: %v", err)
+	}
+	var realHash uint64
+	for _, sym := range pr.Symbols {
+		if sym.Name == "Foo" {
+			realHash = strutil.TextHash(buildEmbedText(sym, "link.go"))
+			break
+		}
+	}
+	if realHash == 0 {
+		t.Fatal("symbol Foo not found in outside file")
+	}
+
+	rows := []BackfillRow{
+		{
+			RepoKey:    "repo",
+			FilePath:   "link.go",
+			SymbolName: "Foo",
+			Language:   "go",
+			BodyHash:   realHash,
+		},
+	}
+	result := &BackfillResult{}
+
+	candidates := backfillFileGroup("repo", "link.go", rows, func(string) (string, bool) { return root, true }, result)
+
+	if len(candidates) != 0 {
+		t.Errorf("symlinked row path must not be read or parsed: got %d candidates, want 0", len(candidates))
+	}
+	if result.SkippedMiss != len(rows) {
+		t.Errorf("SkippedMiss: expected %d, got %d", len(rows), result.SkippedMiss)
+	}
+}
