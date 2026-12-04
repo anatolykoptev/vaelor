@@ -200,8 +200,9 @@ func (g *goResolver) resolve(cs *parser.CallSite) *parser.Symbol {
 }
 
 // resolveDotImported resolves a bare identifier through `import . "pkg"`: the
-// exported functions of the imported packages are in file scope. Resolves only
-// when exactly one dot-imported package declares the name.
+// exported functions of the imported packages are in file scope. Within each
+// dot-imported package the candidate with the longest import-path suffix wins;
+// the name resolves only when exactly one package yields a non-ambiguous best.
 func (g *goResolver) resolveDotImported(cs *parser.CallSite, scope *goFileScope) *parser.Symbol {
 	if scope == nil || !isExported(cs.Name) {
 		return nil
@@ -324,7 +325,13 @@ func (g *goResolver) importNameScore(scope *goFileScope, sym *parser.Symbol, q s
 
 // dirImportSuffixLen returns how many trailing path elements dir and
 // importPath share. The module prefix is not known here, so callers compare
-// this length across candidate directories and prefer the longest match.
+// this length across candidate directories and prefer the longest match — the
+// longest shared suffix is treated as identity. That means a coincidental
+// suffix can bind the wrong package: with import "github.com/foo/bar/util"
+// and in-repo directories bar/util and other/util, bar/util wins even if the
+// import actually refers to an external module. Accepted spec-inherent
+// limitation of typeless resolution (see issue #1063); tightening it would
+// require tying the score to the module path.
 func dirImportSuffixLen(dir, importPath string) int {
 	d := strings.Split(filepath.ToSlash(dir), "/")
 	p := strings.Split(importPath, "/")
