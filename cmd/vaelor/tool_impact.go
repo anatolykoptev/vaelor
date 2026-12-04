@@ -502,7 +502,7 @@ func formatImpactCounts(output impactOutput) string {
 	if impactFormatCount != nil {
 		atomic.AddInt64(impactFormatCount, 1)
 	}
-	counts := impactCounts(output)
+	counts := impactCounts(output, output.HotspotCallers)
 	data, err := json.Marshal(&counts)
 	if err != nil {
 		return fmt.Sprintf(`{"error":"marshal: %s"}`, err.Error())
@@ -511,8 +511,13 @@ func formatImpactCounts(output impactOutput) string {
 }
 
 // impactCounts builds the counts view of an impact result, shared by the
-// counts and direct-page rungs.
-func impactCounts(output impactOutput) impactCountsOutput {
+// counts and direct-page rungs. hotspotCallers is the both-tier hotspot list
+// the count is defined over (#908 item 2): hotspot_callers_count always
+// equals len(hotspotCallers) — one expression, no second len() copy to
+// drift. Rungs that show a narrower list than the count's set (the
+// direct-page rung shows only the page subset) say so in a note, so the
+// response itself explains count > len(list).
+func impactCounts(output impactOutput, hotspotCallers []string) impactCountsOutput {
 	return impactCountsOutput{
 		Symbol:                 output.Symbol,
 		Found:                  output.Found,
@@ -525,7 +530,7 @@ func impactCounts(output impactOutput) impactCountsOutput {
 		BlastRadius:            output.BlastRadius,
 		RiskScore:              output.RiskScore,
 		Tier:                   output.Tier,
-		HotspotCallersCount:    len(output.HotspotCallers),
+		HotspotCallersCount:    len(hotspotCallers),
 		TestsCoveringCount:     len(output.TestsCovering),
 		Notes:                  output.Notes,
 	}
@@ -534,7 +539,9 @@ func impactCounts(output impactOutput) impactCountsOutput {
 // impactDirectPageOutput is the ladder rung between the full caller lists
 // and counts: every count, plus the direct-caller page and the hotspot
 // names on that page, with the transitive and hidden caller lists left out.
-// hotspot_callers_count still counts hotspot callers across both tiers.
+// hotspot_callers_count still counts hotspot callers across both tiers while
+// hotspot_callers holds only the page subset, so count > len(list) is normal
+// here — the response says so in a note (#908 item 2), not only a Go comment.
 type impactDirectPageOutput struct {
 	impactCountsOutput
 	DirectCallers  []impact.AffectedSymbol `json:"direct_callers"`
@@ -547,11 +554,14 @@ func formatImpactDirectPage(output impactOutput) string {
 		atomic.AddInt64(impactFormatCount, 1)
 	}
 	page := impactDirectPageOutput{
-		impactCountsOutput: impactCounts(output),
+		impactCountsOutput: impactCounts(output, output.HotspotCallers),
 		DirectCallers:      output.DirectCallers,
 		HotspotCallers:     output.DirectHotspotCallers,
 	}
 	if note := omittedCallerListsNote(len(output.TransitiveCallers), len(output.HiddenCallers)); note != "" {
+		page.Notes = append(slices.Clone(page.Notes), note)
+	}
+	if note := hotspotScopeNote(len(output.HotspotCallers), len(output.DirectHotspotCallers)); note != "" {
 		page.Notes = append(slices.Clone(page.Notes), note)
 	}
 	data, err := json.Marshal(&page)
@@ -559,6 +569,19 @@ func formatImpactDirectPage(output impactOutput) string {
 		return fmt.Sprintf(`{"error":"marshal: %s"}`, err.Error())
 	}
 	return string(data)
+}
+
+// hotspotScopeNote explains the direct-page rung's hotspot scope (#908 item
+// 2): hotspot_callers_count counts hotspot callers across both tiers while
+// hotspot_callers holds only the names on the page, so count > len(list) is
+// the scope difference, not missing callers. "" when the page carries every
+// hotspot name and there is nothing to explain.
+func hotspotScopeNote(bothTier, onPage int) string {
+	if bothTier == onPage {
+		return ""
+	}
+	return fmt.Sprintf("hotspot_callers_count (%d) counts hotspot callers across both tiers; "+
+		"hotspot_callers (%d) lists only the hotspot callers on this page", bothTier, onPage)
 }
 
 // omittedCallerListsNote says which caller lists the direct-page rung left
