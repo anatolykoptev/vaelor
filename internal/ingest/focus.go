@@ -74,6 +74,7 @@ func ParseLightweight(ctx context.Context, files []*File) ([]*parser.Symbol, map
 			Language:       f.Language,
 			IncludeBody:    false,
 			IncludeImports: true,
+			Ctx:            ctx,
 		}
 		// Single parse for symbols+calls instead of ParseFile + ExtractCalls (issue #400).
 		pr, calls, err := parser.ParseFileWithCalls(f.Path, source, opts)
