@@ -62,15 +62,30 @@ func reviewPRPost(
 	// Persist a review outcome per changed symbol so future reviews on the same
 	// repo/symbol can surface prior findings. Best-effort: Upsert failures
 	// are logged but never fail the tool.
-	if deps.Learnings != nil {
-		persistChangedSymbols(
-			ctx, deps.Learnings,
-			input.Repo, url,
-			outcomeFromEvent(event),
-			root, result.ChangedSymbols, findings,
-		)
-	}
+	persistPostLearnings(
+		ctx, deps.Learnings,
+		forge.RepoKey(input.Repo), url,
+		outcomeFromEvent(event),
+		root, result.ChangedSymbols, findings,
+	)
 	return textResult("posted: " + url), nil
+}
+
+// persistPostLearnings is the persistence seam for the successful post path.
+// It is a package-level variable so tests can observe the repository key handed
+// to the store without a live database. A nil store is a no-op, matching the
+// disabled-learnings behaviour.
+var persistPostLearnings = func(
+	ctx context.Context,
+	store *learnings.Store,
+	repo, prURL, outcome, root string,
+	symbols []review.ChangedSymbol,
+	findings []policy.Finding,
+) {
+	if store == nil {
+		return
+	}
+	persistChangedSymbols(ctx, store, repo, prURL, outcome, root, symbols, findings)
 }
 
 // outcomeFromEvent maps a GitHub review event to a canonical review-outcome
