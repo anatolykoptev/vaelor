@@ -514,15 +514,31 @@ func TestCodeSearch_NearBudgetCeiling_PointerSurvives(t *testing.T) {
 // TestCodeSearch_Rung1Fits_RendersExactlyOne proves laziness at the
 // code_search adoption site: when the result fits rung 1 (the common case),
 // EXACTLY ONE rung rendering is computed — not all three. The spy
-// (codeSearchRenderCount) is incremented inside marshalSearchXML, the single
-// rendering step shared by all three rung closures; if the eager-render form
-// comes back (pre-computing a rung before the ladder runs), the count grows
-// and this test goes RED. A closure-level spy could not prove this: PickFitting
-// only calls the closure it reaches, so the eager form would pass too.
+// (codeSearchRenderCount) is incremented at the start of each rung's formatter
+// (formatCodeSearchXML*) — the expensive construction step the laziness
+// invariant exists to skip; if the eager-render form comes back (pre-computing
+// a rung before the ladder runs), the count grows and this test goes RED.
+// A closure-level spy could not prove this: PickFitting only calls the closure
+// it reaches, so the eager form would pass too. A marshal-level spy could not
+// prove it either: hoisting only the format* call out of the closure (the
+// mutation below) leaves the marshal call lazy and the count at 1.
 //
-// RED-on-revert: hoist any rung's marshalSearchXML/format* call out of its
-// closure (eager pre-rendering) and the count exceeds 1 → RED. Remove the
-// seam increment from marshalSearchXML and the count stays 0 → RED.
+// RED-on-revert: hoist any rung's marshalSearchXML(format*(...)) call out of
+// its closure (eager pre-rendering) and the count exceeds 1 → RED. Remove the
+// seam increments from the formatters and the count stays 0 → RED.
+//
+// Mutation that must turn it RED (#1072): hoist the rung-3 formatter above the
+// ladder while keeping marshalSearchXML inside the closure —
+//
+//	summary := formatCodeSearchXMLSummary(input, matches, mappings)
+//	ladder := mcpmeta.Ladder{
+//		...
+//		{Name: "counts", Render: func() string { return marshalSearchXML(summary) }},
+//	}
+//
+// — the eager formatting increments the spy even though rung 3 never renders,
+// so the count reaches 2 and the test fails. (Verified: applied, count=2 RED,
+// restored.)
 //
 // Not run in parallel: codeSearchRenderCount is a package-level variable.
 func TestCodeSearch_Rung1Fits_RendersExactlyOne(t *testing.T) {
@@ -556,7 +572,7 @@ func TestCodeSearch_Rung1Fits_RendersExactlyOne(t *testing.T) {
 	// Spy-wiring check: count == 0 means the spy was never incremented,
 	// proving nothing (a broken spy passes the laziness check vacuously).
 	if count == 0 {
-		t.Fatal("spy never incremented — codeSearchRenderCount not wired into marshalSearchXML")
+		t.Fatal("spy never incremented — codeSearchRenderCount not wired into the rung formatters")
 	}
 	// Laziness check: exactly one render for a rung-1-fits result.
 	if count != 1 {
