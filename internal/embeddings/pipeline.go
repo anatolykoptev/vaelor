@@ -9,6 +9,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
+
 	kitcache "github.com/anatolykoptev/go-kit/cache"
 	"github.com/anatolykoptev/go-kit/embed"
 	"github.com/anatolykoptev/go-kit/sparse"
@@ -501,6 +504,31 @@ func (p *Pipeline) checkSameSHAFastPath(ctx context.Context, repoKey, root, curr
 	}
 }
 
+// gocode_index_fastpath_reconcile_total counts same-SHA fast-path dry-run
+// reconciliation attempts by outcome:
+//   - clean:   measured pass with no stale paths
+//   - stale:   measured pass with at least one stale path
+//   - skipped: no measured pass (missing root/source_path, lookup/reconcile error,
+//     or reconciliation disabled)
+//
+// Unlike gocode_index_stale_path_ratio, this counter distinguishes "reconciled
+// clean" from "never reconciled" after a restart.
+var fastPathReconcileTotal = promauto.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "gocode_index_fastpath_reconcile_total",
+		Help: "Same-SHA fast-path dry-run reconciliation attempts by outcome (clean|stale|skipped).",
+	},
+	[]string{"outcome"},
+)
+
+func init() {
+	// Pre-touch all bounded outcomes so /metrics exposes the series before the
+	// first same-SHA fast-path reconciliation.
+	for _, outcome := range []string{"clean", "stale", "skipped"} {
+		fastPathReconcileTotal.WithLabelValues(outcome).Add(0)
+	}
+}
+
 // runFastPathDryRunReconcile runs a DRY-RUN path-existence reconciliation
 // for repoKey using the three-way root resolution (#714 + #720):
 //  1. recorded source_path non-empty ⇒ reconcile against it (dryRun=true)
@@ -527,6 +555,11 @@ func (p *Pipeline) checkSameSHAFastPath(ctx context.Context, repoKey, root, curr
 // Non-fatal: a lookup or reconciliation error is logged and swallowed so it
 // never blocks the fast path.
 func (p *Pipeline) runFastPathDryRunReconcile(ctx context.Context, repoKey, root string) {
+	outcome := "skipped"
+	defer func() {
+		fastPathReconcileTotal.WithLabelValues(outcome).Inc()
+	}()
+
 	if p.reconcilePaths == nil {
 		return
 	}
@@ -544,10 +577,18 @@ func (p *Pipeline) runFastPathDryRunReconcile(ctx context.Context, repoKey, root
 		reconcileRoot = root
 		usedRootFallback = true
 	}
-	if _, rErr := p.reconcilePaths(ctx, repoKey, reconcileRoot, true); rErr != nil {
+	res, rErr := p.reconcilePaths(ctx, repoKey, reconcileRoot, true)
+	if rErr != nil {
 		slog.Warn("indexRepo: fast-path dry-run reconciliation failed (non-fatal)",
 			slog.String("repo", repoKey), slog.Any("error", rErr))
 		return
+	}
+	if res != nil && !res.Skipped {
+		if res.StalePaths > 0 {
+			outcome = "stale"
+		} else {
+			outcome = "clean"
+		}
 	}
 	// Self-heal: backfill source_path when we reconciled against the
 	// caller's root (state was pathless). This is the ONLY way a pathless
