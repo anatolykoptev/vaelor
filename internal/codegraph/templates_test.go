@@ -138,6 +138,56 @@ func TestTemplateRender(t *testing.T) {
 	}
 }
 
+func TestDeadCodeTemplateFiltersRuntimeCalledSymbols(t *testing.T) {
+	tmpl := GetTemplate("dead_code")
+	if tmpl == nil {
+		t.Fatal("dead_code template not found")
+	}
+	if tmpl.Cols != 1 {
+		t.Fatalf("dead_code Cols = %d, want 1 vertex column for downstream parsers", tmpl.Cols)
+	}
+
+	got := tmpl.Render(nil)
+	for _, want := range []string{
+		"NOT (s.name STARTS WITH 'Test')",
+		"s.name <> 'init'",
+		"s.name <> 'main'",
+		"RETURN s LIMIT 100",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("dead_code Cypher missing %q: %s", want, got)
+		}
+	}
+}
+
+func TestCommunityMembersTemplateUsesCommunityIDParam(t *testing.T) {
+	tmpl := GetTemplate("community_members")
+	if tmpl == nil {
+		t.Fatal("community_members template not found")
+	}
+	for _, p := range tmpl.Params {
+		if p == paramName {
+			t.Fatalf("community_members still uses param %q for a community ID", paramName)
+		}
+	}
+
+	got := tmpl.Render(map[string]string{"community_id": "c7"})
+	if !strings.Contains(got, "{community: 'c7'}") {
+		t.Errorf("community_id was not rendered as the community filter: %s", got)
+	}
+	if _, err := ExplicitClassification("community_members", map[string]string{"community_id": "c7"}); err != nil {
+		t.Errorf("ExplicitClassification rejects community_id: %v", err)
+	}
+	if _, err := ExplicitClassification("community_members", map[string]string{"name": "c7"}); err == nil {
+		t.Error("ExplicitClassification accepts the old ambiguous name param")
+	}
+
+	list := TemplateList()
+	if !strings.Contains(list, "community_members") || !strings.Contains(list, "community_id") {
+		t.Errorf("classifier template list does not advertise community_id for community_members: %s", list)
+	}
+}
+
 func TestTemplateRenderEscaping(t *testing.T) {
 	tmpl := GetTemplate("who_calls")
 	if tmpl == nil {

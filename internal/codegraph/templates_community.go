@@ -1,5 +1,7 @@
 package codegraph
 
+const paramCommunityID = "community_id"
+
 func init() {
 	templates["communities"] = &Template{
 		ID:          "communities",
@@ -11,9 +13,9 @@ func init() {
 	templates["community_members"] = &Template{
 		ID:          "community_members",
 		Description: "List all symbols in a specific community by its ID",
-		Params:      []string{paramName, paramLimit},
+		Params:      []string{paramCommunityID, paramLimit},
 		Defaults:    map[string]string{paramLimit: "100"},
-		Cypher:      "MATCH (s:Symbol {community: '{name}'}) RETURN s.name, s.kind, s.file ORDER BY s.name LIMIT {limit}",
+		Cypher:      "MATCH (s:Symbol {community: '{community_id}'}) RETURN s.name, s.kind, s.file ORDER BY s.name LIMIT {limit}",
 		Cols:        3,
 	}
 	templates["surprises"] = &Template{
