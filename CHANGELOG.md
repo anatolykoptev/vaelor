@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.77.11](https://github.com/anatolykoptev/vaelor/compare/v1.77.10...v1.77.11) (2026-12-04)
+
+
+### Fixed
+
+* **codegraph:** scope dead_code Test/init/main exclusion to Go test and entry files ([#1042](https://github.com/anatolykoptev/vaelor/issues/1042)) ([f6c6f3d](https://github.com/anatolykoptev/vaelor/commit/f6c6f3da3c7d086827917e860a384b91a101f011))
+
 ## [1.77.10](https://github.com/anatolykoptev/go-code/compare/v1.77.9...v1.77.10) (2026-12-04)
 
 
