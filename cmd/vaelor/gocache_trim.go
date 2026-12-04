@@ -72,6 +72,10 @@ var (
 		Name: "vaelor_gocache_trim_errors_total",
 		Help: "Read/stat/delete errors hit by the background GOCACHE trimmer.",
 	})
+	goCacheTrimSkippedRootsTotal = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "vaelor_gocache_trim_skipped_roots_total",
+		Help: "GOCACHE roots the background trimmer refused (not a Go build cache: README check or unsafe root). Counted on every run, unlike the once-per-process WARN.",
+	})
 )
 
 // goCacheDisabledOnce gates the single INFO line emitted when no cache dir
@@ -244,6 +248,7 @@ func filterGoCacheDirs(candidates []string) []string {
 func trimGoCacheDir(ctx context.Context, dir string, maxAge time.Duration, now time.Time) goCacheTrimStats {
 	var st goCacheTrimStats
 	if err := validateGoCacheRoot(dir); err != nil {
+		goCacheTrimSkippedRootsTotal.Inc()
 		warnGoCacheSkippedOnce(dir, err)
 		return st
 	}
