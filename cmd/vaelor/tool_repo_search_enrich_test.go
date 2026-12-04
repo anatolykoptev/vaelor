@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
@@ -193,5 +194,38 @@ func TestWebSearchMultiQuery_NormalizesWebHits(t *testing.T) {
 	}
 	if strings.Contains(got, "example.com") || strings.Contains(got, "issues/12") || strings.Contains(got, "blob/main") {
 		t.Errorf("context contains unnormalized paths:\n%s", got)
+	}
+}
+
+func TestEnrichRepoResults_UnknownHostNotLookedUpOnGitHub(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(readFixture(t, "github_repo.json"))
+	}))
+	defer srv.Close()
+
+	reg := forge.NewRegistry()
+	reg.Register(forge.GitHub, forge.NewGitHubForge("", forge.AppConfig{}, forge.WithAPIBase(srv.URL)))
+
+	enriched := enrichRepoResults(context.Background(),
+		[]repoHit{{Owner: "o", Repo: "r", URL: "https://codeberg.org/o/r"}},
+		analyze.Deps{Forges: reg})
+
+	if got := requests.Load(); got != 0 {
+		t.Errorf("server saw %d requests, want 0", got)
+	}
+	if len(enriched) != 1 {
+		t.Fatalf("expected 1 enriched entry, got %d", len(enriched))
+	}
+	if enriched[0].Description != "" {
+		t.Errorf("Description = %q, want empty", enriched[0].Description)
+	}
+	if enriched[0].Stars != 0 {
+		t.Errorf("Stars = %d, want 0", enriched[0].Stars)
+	}
+	if enriched[0].metaFetched {
+		t.Errorf("metaFetched = true, want false")
 	}
 }

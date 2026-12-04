@@ -2,6 +2,20 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.77.5](https://github.com/anatolykoptev/vaelor/compare/v1.77.4...v1.77.5) (2026-12-04)
+
+
+### Fixed
+
+* **embeddings:** sparse backfill reads row paths through fsutil.ReadRepoFile ([#943](https://github.com/anatolykoptev/vaelor/issues/943) item 5) ([#1018](https://github.com/anatolykoptev/vaelor/issues/1018)) ([bf8ada6](https://github.com/anatolykoptev/vaelor/commit/bf8ada6c92fa2765035a3377799ccf12fb88e973))
+
+## [1.77.4](https://github.com/anatolykoptev/vaelor/compare/v1.77.3...v1.77.4) (2026-12-04)
+
+
+### Fixed
+
+* **review_pr:** learnings key and PR URL use the normalised owner/repo ([#823](https://github.com/anatolykoptev/vaelor/issues/823)) ([#1001](https://github.com/anatolykoptev/vaelor/issues/1001)) ([d4df748](https://github.com/anatolykoptev/vaelor/commit/d4df7483590621cf65b8bcf8c869ea6325bb877e))
+
 ## [1.77.3](https://github.com/anatolykoptev/vaelor/compare/v1.77.2...v1.77.3) (2026-12-04)
 
 
