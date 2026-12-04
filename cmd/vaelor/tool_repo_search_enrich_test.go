@@ -100,3 +100,18 @@ func TestEnrichRepoResults_PassesPushTopicsArchived(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildRepoSearchContextUnfetchedMetaIsNA(t *testing.T) {
+	got := buildRepoSearchContext([]enrichedRepo{{Owner: "a", Repo: "b"}})
+	if !strings.Contains(got, "n/a stars") {
+		t.Errorf("expected n/a stars for unfetched meta, got:\n%s", got)
+	}
+	if strings.Contains(got, "0 stars") {
+		t.Errorf("expected no numeric stars for unfetched meta, got:\n%s", got)
+	}
+
+	got = buildRepoSearchContext([]enrichedRepo{{Owner: "a", Repo: "b", Stars: 7, metaFetched: true}})
+	if !strings.Contains(got, "7 stars") {
+		t.Errorf("expected 7 stars for fetched meta, got:\n%s", got)
+	}
+}
