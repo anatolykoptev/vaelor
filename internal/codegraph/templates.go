@@ -164,10 +164,10 @@ var templates = map[string]*Template{
 	},
 	"untested": {
 		ID:          "untested",
-		Description: "Find non-test functions with no incoming call from a _test.go symbol",
+		Description: "Find Go functions with no direct call from a Go test file",
 		Params:      []string{paramLimit},
 		Defaults:    map[string]string{paramLimit: "100"},
-		Cypher:      "MATCH (s:Symbol) WHERE s.kind = 'function' AND NOT (s.name STARTS WITH 'Test' AND s.file ENDS WITH '_test.go') AND s.name <> 'main' AND NOT (s.name = 'init' AND s.file ENDS WITH '.go') AND NOT s.file ENDS WITH '_test.go' OPTIONAL MATCH (caller:Symbol)-[:CALLS]->(s) WHERE caller.file ENDS WITH '_test.go' WITH s, caller WHERE caller IS NULL RETURN s.name, s.file ORDER BY s.file LIMIT {limit}",
+		Cypher:      "MATCH (s:Symbol) WHERE s.file ENDS WITH '.go' AND s.kind = 'function' AND NOT (s.name STARTS WITH 'Test' AND s.file ENDS WITH '_test.go') AND s.name <> 'main' AND NOT (s.name = 'init' AND s.file ENDS WITH '.go') AND NOT s.file ENDS WITH '_test.go' OPTIONAL MATCH (caller:Symbol)-[:CALLS]->(s) WHERE caller.file ENDS WITH '_test.go' WITH s, caller WHERE caller IS NULL RETURN s.name, s.file ORDER BY s.file LIMIT {limit}",
 		Cols:        2,
 	},
 	"depends_on": {

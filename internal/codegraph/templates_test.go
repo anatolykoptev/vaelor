@@ -320,3 +320,56 @@ func TestTemplates_TestsOfAndUntestedRegistered(t *testing.T) {
 		}
 	}
 }
+
+// TestTemplates_TestsOfAndUntestedPinSemantics pins the exact Cypher
+// fragments that define the target set and the test-caller predicate of the
+// `tests_of` and `untested` templates (PR #1067 round 2).
+//
+// Mutation: each of the following must turn this test RED when mutated in
+// templates.go:
+//   - dropping `s.file ENDS WITH '.go'` from untested (target restricted to Go)
+//   - flipping `WHERE caller IS NULL` to `WHERE caller IS NOT NULL` in untested
+//   - dropping `WHERE caller.file ENDS WITH '_test.go'` from either template
+func TestTemplates_TestsOfAndUntestedPinSemantics(t *testing.T) {
+	cases := []struct {
+		id     string
+		params map[string]string
+		wants  []string
+	}{
+		{
+			id:     "tests_of",
+			params: map[string]string{"name": "Handler", "file": "internal/http"},
+			wants: []string{
+				// Target set: the named symbol in the given file.
+				"target.name = 'Handler'",
+				"target.file CONTAINS 'internal/http'",
+				// Test-caller predicate: callers live in _test.go files.
+				"caller.file ENDS WITH '_test.go'",
+			},
+		},
+		{
+			id:     "untested",
+			params: nil,
+			wants: []string{
+				// Target set: Go functions only (s.file ENDS WITH '.go').
+				"WHERE s.file ENDS WITH '.go' AND s.kind = 'function'",
+				// Test-caller predicate: incoming calls only from _test.go.
+				"WHERE caller.file ENDS WITH '_test.go'",
+				// Untested semantics: symbols with NO such caller survive.
+				"WITH s, caller WHERE caller IS NULL",
+			},
+		},
+	}
+	for _, tc := range cases {
+		tmpl := GetTemplate(tc.id)
+		if tmpl == nil {
+			t.Fatalf("template %q not found", tc.id)
+		}
+		got := tmpl.Render(tc.params)
+		for _, want := range tc.wants {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s Cypher missing pinned fragment %q:\n%s", tc.id, want, got)
+			}
+		}
+	}
+}
