@@ -168,30 +168,28 @@ func init() {
 	if len(resp.HotspotCallers) != 0 {
 		t.Fatalf("hotspot_callers = %v, want none: the direct init is not in a hotspot file", resp.HotspotCallers)
 	}
-	// #908 item 2: the count equals the list the response returns — the page.
-	// The transitive hotspot init is off the page, so it is not counted here.
-	if resp.HotspotCallersCount != 0 {
-		t.Fatalf("hotspot_callers_count = %d, want 0: the count matches the empty page list", resp.HotspotCallersCount)
+	if resp.HotspotCallersCount != 1 {
+		t.Fatalf("hotspot_callers_count = %d, want 1: the transitive hotspot init is still counted", resp.HotspotCallersCount)
 	}
 }
 
-// #908 item 2: hotspot_callers_count must count the same set the response
-// returns. The direct-page rung shows only the page subset in
-// hotspot_callers, so the count is that page's length here — the both-tier
-// full list is not what this rung returns.
+// #908 item 2: on the direct-page rung, hotspot_callers_count counts both
+// tiers while hotspot_callers holds only the page subset — the fixture has
+// B and A on the page and T1 and T2 off it. count > len(list) is the scope
+// difference, and the response must say so itself in a note, not only in a
+// Go comment: the count still equals the both-tier list it is defined over.
 //
-// Mutation: in impactCounts (cmd/vaelor/tool_impact.go) put the count
-// expression back to len(output.HotspotCallers) while the returned list is
-// the page -> the count becomes 4 (both tiers) against the [B A] page list
-// and the count assertion below goes RED.
+// Mutation: in formatImpactDirectPage (cmd/vaelor/tool_impact.go) delete the
+// hotspotScopeNote append; the rendered rung then leaves count (4) >
+// len(list) ([B A]) unexplained and the note assertion goes RED.
 func TestImpact_HotspotCallersCountMatchesReturnedSet(t *testing.T) {
 	out := impactOutput{
 		Result: &impact.Result{
 			Symbol:        "Foo",
 			Found:         true,
 			DirectCallers: []impact.AffectedSymbol{{Name: "A"}, {Name: "B"}},
-			// T1 and T2 are transitive hotspot callers: both-tier members
-			// that are NOT on the returned page.
+			// T1 and T2 are transitive hotspot callers: members of the
+			// both-tier set that are NOT on the returned page.
 			TransitiveCallers: []impact.AffectedSymbol{{Name: "T1"}, {Name: "T2"}},
 		},
 		HotspotCallers:       []string{"T1", "B", "T2", "A"}, // both tiers
@@ -200,17 +198,22 @@ func TestImpact_HotspotCallersCountMatchesReturnedSet(t *testing.T) {
 	var resp struct {
 		HotspotCallers      []string `json:"hotspot_callers"`
 		HotspotCallersCount int      `json:"hotspot_callers_count"`
+		Notes               []string `json:"notes"`
 	}
 	if err := json.Unmarshal([]byte(formatImpactDirectPage(out)), &resp); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Join(resp.HotspotCallers, ",") != "B,A" {
-		t.Fatalf("hotspot_callers = %v, want [B A]: the rung returns the page list", resp.HotspotCallers)
+		t.Fatalf("hotspot_callers = %v, want [B A]: the rung returns the page subset", resp.HotspotCallers)
 	}
-	if resp.HotspotCallersCount != 2 {
-		t.Fatalf("hotspot_callers_count = %d, want 2: both T1 and T2 are off the returned page", resp.HotspotCallersCount)
+	if resp.HotspotCallersCount != len(out.HotspotCallers) {
+		t.Fatalf("hotspot_callers_count = %d, want %d: the count spans the both-tier list it is defined over", resp.HotspotCallersCount, len(out.HotspotCallers))
 	}
-	if resp.HotspotCallersCount != len(resp.HotspotCallers) {
-		t.Fatalf("hotspot_callers_count = %d, want len(hotspot_callers) = %d: the count must equal the length of the list the response returns", resp.HotspotCallersCount, len(resp.HotspotCallers))
+	if len(resp.HotspotCallers) == len(out.HotspotCallers) {
+		t.Fatalf("fixture must put some hotspot callers off the page: page=%v both-tier=%v", resp.HotspotCallers, out.HotspotCallers)
+	}
+	if !strings.Contains(strings.Join(resp.Notes, "\n"), "counts hotspot callers across both tiers") {
+		t.Fatalf("notes = %q: the response itself must explain count (%d) > len(list) (%d) as a scope difference",
+			resp.Notes, resp.HotspotCallersCount, len(resp.HotspotCallers))
 	}
 }

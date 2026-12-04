@@ -170,10 +170,8 @@ func TestImpact_DirectPageHotspotsStayOnPage(t *testing.T) {
 	if strings.Join(resp.HotspotCallers, ",") != "B,A" {
 		t.Fatalf("hotspot_callers = %v, want [B A]: the rung must not name callers it does not carry", resp.HotspotCallers)
 	}
-	// #908 item 2: the count equals the list the response returns — the page.
-	// T1 and T2 are both-tier members off the page, so they are not counted.
-	if resp.HotspotCallersCount != 2 {
-		t.Fatalf("hotspot_callers_count = %d, want 2: the count matches the page list", resp.HotspotCallersCount)
+	if resp.HotspotCallersCount != 4 {
+		t.Fatalf("hotspot_callers_count = %d, want 4 (both tiers)", resp.HotspotCallersCount)
 	}
 }
 
