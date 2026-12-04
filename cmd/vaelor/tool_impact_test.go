@@ -1,10 +1,19 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/anatolykoptev/vaelor/internal/callgraph"
 	"github.com/anatolykoptev/vaelor/internal/impact"
+	"github.com/anatolykoptev/vaelor/internal/parser"
 )
 
 // The hotspot caller names are matched by file, then name, never by bare name:
@@ -38,5 +47,128 @@ func TestHotspotCallerNames_MatchesFileNotName(t *testing.T) {
 	}
 	if got := hotspotCallerNames(onPage, root, hot); !slices.Equal(got, []string{"New"}) {
 		t.Fatalf("hotspots = %v, want [New]", got)
+	}
+}
+
+// The handler must build the direct-page hotspot list from the direct callers,
+// not reuse the both-tier list: a transitive hotspot init and a non-hotspot
+// direct init share the bare name that made the pre-#1030 renderer leak it.
+// The git history is real so handleImpact's CollectChurn/BuildSnapshot path —
+// not a hand-passed hotspot map — decides which file is hot.
+//
+// RED-on-mutation: in handleImpact replace
+// directHotspotCallers = hotspotCallerNames(result.DirectCallers, root, hotspotSet)
+// with directHotspotCallers = hotspotCallers. The direct page then names init
+// and the first hotspot_callers assertion goes RED.
+func TestImpact_DirectPageHotspotAssignmentUsesDirectCallers(t *testing.T) {
+	root := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", root}, args...)...)
+		// Isolate from the host git config (gpgsign, hooksPath), as internal/biomarkers gitTestEnv does (#811).
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	write := func(rel, content string) {
+		t.Helper()
+		path := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+	hotSource := func(i int) string {
+		return fmt.Sprintf(`package hot
+
+// churn %d
+func init() {
+	if true {
+	}
+	if true {
+	}
+	if true {
+	}
+	if true {
+	}
+	if true {
+	}
+	if true {
+	}
+}
+`, i)
+	}
+
+	git("init", "-b", "main")
+	git("config", "user.email", "t@t.t")
+	git("config", "user.name", "t")
+	write("target/target.go", `package target
+
+func Foo() {
+	if true {
+	}
+}
+`)
+	write("plain/plain.go", `package plain
+
+func init() {
+}
+`)
+	write("hot/hot.go", hotSource(0))
+	git("add", ".")
+	git("commit", "-m", "initial")
+	for i := 1; i <= 4; i++ {
+		write("hot/hot.go", hotSource(i))
+		git("add", "hot/hot.go")
+		git("commit", "-m", fmt.Sprintf("churn %d", i))
+	}
+
+	target := &parser.Symbol{Name: "Foo", Kind: parser.KindFunction, File: filepath.Join(root, "target/target.go"), StartLine: 3, EndLine: 7}
+	directInit := &parser.Symbol{Name: "init", Kind: parser.KindFunction, File: filepath.Join(root, "plain/plain.go"), StartLine: 3, EndLine: 4}
+	hotInit := &parser.Symbol{Name: "init", Kind: parser.KindFunction, File: filepath.Join(root, "hot/hot.go"), StartLine: 5, EndLine: 20}
+	cg := &callgraph.CallGraph{
+		Symbols: []*parser.Symbol{target, directInit, hotInit},
+		Edges: []callgraph.CallEdge{
+			{Caller: directInit, Callee: target, CalleeName: target.Name, Line: 4},
+			{Caller: hotInit, Callee: directInit, CalleeName: directInit.Name, Line: 6},
+		},
+		Tier: "basic",
+	}
+	addTransitiveCallers(cg, root, 40)
+	defer setupImpactBuildSeam(t, cg)()
+
+	res, err := handleImpact(context.Background(), ImpactInput{
+		Repo: root, Symbol: "Foo", Language: "go",
+	}, impactLadderDeps(), nil, "")
+	if err != nil {
+		t.Fatalf("handleImpact: %v", err)
+	}
+	body := impactResultText(t, res)
+	if idx := strings.Index(body, "<!--"); idx >= 0 {
+		body = body[:idx]
+	}
+	var resp struct {
+		DirectCallers       []impact.AffectedSymbol `json:"direct_callers"`
+		TransitiveCallers   *json.RawMessage        `json:"transitive_callers"`
+		HotspotCallers      []string                `json:"hotspot_callers"`
+		HotspotCallersCount int                     `json:"hotspot_callers_count"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(body)), &resp); err != nil {
+		t.Fatalf("parse direct-page response: %v\n%s", err, truncForLog(body, 500))
+	}
+	if resp.TransitiveCallers != nil {
+		t.Fatalf("this test must exercise the direct-page rung; transitive_callers is still listed")
+	}
+	if len(resp.DirectCallers) != 1 || resp.DirectCallers[0].Name != "init" || !strings.HasSuffix(resp.DirectCallers[0].File, "plain/plain.go") {
+		t.Fatalf("direct page = %+v, want only the non-hotspot direct init in plain/plain.go", resp.DirectCallers)
+	}
+	if len(resp.HotspotCallers) != 0 {
+		t.Fatalf("hotspot_callers = %v, want none: the direct init is not in a hotspot file", resp.HotspotCallers)
+	}
+	if resp.HotspotCallersCount != 1 {
+		t.Fatalf("hotspot_callers_count = %d, want 1: the transitive hotspot init is still counted", resp.HotspotCallersCount)
 	}
 }
