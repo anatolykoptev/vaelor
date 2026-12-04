@@ -118,7 +118,7 @@ func enrichSingleRepo(ctx context.Context, hit repoHit, deps analyze.Deps) enric
 		out.Stars = meta.Stars
 		out.Language = meta.Language
 		out.LastPush = meta.PushedAt
-		out.LastPushIsActivity = f.Kind() == forge.GitLab
+		out.LastPushIsActivity = meta.PushedAtIsActivity
 		out.Topics = meta.Topics
 		out.Archived = meta.Archived
 	}()
