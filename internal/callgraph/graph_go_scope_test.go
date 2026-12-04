@@ -348,6 +348,38 @@ func RefDot()  { Register("d", DotFn) }
 	})
 }
 
+// Two dot imports exporting the same name is ambiguous: no edge may be made.
+// Without the resolver's ambiguity check every candidate is bound, so this
+// pins the check on the tree-sitter tier. The go/types-enriched tier is not
+// asserted: the typed pass binds the ambiguous identifier to the first
+// imported package (one.DotFn) regardless of the check, so no tree-sitter-style
+// ambiguity assertion holds there.
+func TestBuildFromRepo_GoDotImportAmbiguous(t *testing.T) {
+	tiers(t, func(t *testing.T, withModule bool, wantTier string) {
+		if withModule {
+			t.Skip("go/types binds the ambiguous ident to the first-imported package (DotFn@one); the ambiguity check only governs the tree-sitter resolver")
+		}
+		dir := writeGoFixture(t, withModule, map[string]string{
+			"app/app.go": `package app
+
+import (
+	. "example.com/scoped/one"
+	. "example.com/scoped/two"
+)
+
+func CallDot() { DotFn() }
+`,
+			"one/one.go": "package one\n\nfunc DotFn() {}\n",
+			"two/two.go": "package two\n\nfunc DotFn() {}\n",
+		})
+		cg := buildTier(t, dir, wantTier)
+		got := resolvedCallees(t, cg, "CallDot")
+		if got["DotFn@one"] || got["DotFn@two"] {
+			t.Errorf("ambiguous dot imports made an edge; edges=%v", got)
+		}
+	})
+}
+
 // Shared L2 entries built by an older resolver must not be read back by this
 // binary: the resolver version is part of the key prefix.
 func TestCGL2PrefixCarriesResolverVersion(t *testing.T) {

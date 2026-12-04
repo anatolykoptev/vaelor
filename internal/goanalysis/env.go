@@ -75,6 +75,10 @@ const (
 // server actually fills, even when the ambient GOCACHE points elsewhere.
 func GoCacheDir() string { return goCacheDir }
 
+// scrubHomeDirMode is the mode for the scrub HOME directory: the scrub HOME is
+// private to the uid, so other users cannot read or write it.
+const scrubHomeDirMode os.FileMode = 0o700
+
 var (
 	scrubHomeOnce sync.Once
 	scrubHomeDir  string
@@ -89,7 +93,7 @@ var (
 func scrubHome() string {
 	scrubHomeOnce.Do(func() {
 		d := filepath.Join(os.TempDir(), fmt.Sprintf("vaelor-gohome-%d", os.Getuid()))
-		if err := os.MkdirAll(d, 0o700); err != nil {
+		if err := os.MkdirAll(d, scrubHomeDirMode); err != nil {
 			slog.Warn("goanalysis: cannot create scrub HOME; using a non-existent one", "dir", d, "err", err)
 			d = "/nonexistent-vaelor-home"
 		}

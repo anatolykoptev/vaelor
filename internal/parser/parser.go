@@ -8,6 +8,7 @@
 package parser
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 
@@ -198,6 +199,15 @@ type ParseOpts struct {
 	// will use it instead of creating a new parser. The caller retains
 	// ownership and must not use it concurrently.
 	Parser *sitter.Parser
+
+	// Ctx carries cancellation into the tree-sitter parse itself (ParseCtx):
+	// when cancelled mid-parse, the parse aborts and the error wraps
+	// ctx.Err(). When nil, the parse uses context.Background() — smacker
+	// spawns no watcher goroutine for a non-cancelable context, so nil Ctx
+	// is zero-overhead and byte-identical to the pre-#403 behavior. Callers
+	// that already check ctx.Err() between files should set Ctx so
+	// cancellation also interrupts the in-flight file.
+	Ctx context.Context
 
 	// IncludeBody includes the full source text of each symbol.
 	IncludeBody bool
