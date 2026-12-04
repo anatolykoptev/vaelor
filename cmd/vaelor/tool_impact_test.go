@@ -212,8 +212,11 @@ func TestImpact_HotspotCallersCountMatchesReturnedSet(t *testing.T) {
 	if len(resp.HotspotCallers) == len(out.HotspotCallers) {
 		t.Fatalf("fixture must put some hotspot callers off the page: page=%v both-tier=%v", resp.HotspotCallers, out.HotspotCallers)
 	}
-	if !strings.Contains(strings.Join(resp.Notes, "\n"), "counts hotspot callers across both tiers") {
-		t.Fatalf("notes = %q: the response itself must explain count (%d) > len(list) (%d) as a scope difference",
-			resp.Notes, resp.HotspotCallersCount, len(resp.HotspotCallers))
+	wantNote := fmt.Sprintf("hotspot_callers_count (%d) counts hotspot callers across both tiers; "+
+		"hotspot_callers (%d) lists only the hotspot callers on this page",
+		len(out.HotspotCallers), len(out.DirectHotspotCallers))
+	if !strings.Contains(strings.Join(resp.Notes, "\n"), wantNote) {
+		t.Fatalf("notes = %q: the response itself must explain count (%d) > len(list) (%d) as a scope difference, want note %q",
+			resp.Notes, resp.HotspotCallersCount, len(resp.HotspotCallers), wantNote)
 	}
 }

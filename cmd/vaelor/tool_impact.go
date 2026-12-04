@@ -561,7 +561,7 @@ func formatImpactDirectPage(output impactOutput) string {
 	if note := omittedCallerListsNote(len(output.TransitiveCallers), len(output.HiddenCallers)); note != "" {
 		page.Notes = append(slices.Clone(page.Notes), note)
 	}
-	if note := hotspotScopeNote(len(output.HotspotCallers), len(output.DirectHotspotCallers)); note != "" {
+	if note := hotspotScopeNote(page.HotspotCallersCount, len(page.HotspotCallers)); note != "" {
 		page.Notes = append(slices.Clone(page.Notes), note)
 	}
 	data, err := json.Marshal(&page)
