@@ -267,3 +267,56 @@ func TestTemplateList(t *testing.T) {
 		}
 	}
 }
+
+// TestTemplates_TestsOfAndUntestedRegistered verifies both #797 item 2
+// templates are registered and render with their params.
+//
+// Mutation: removing either the `templates["tests_of"]` or the
+// `templates["untested"]` registration from the templates map in
+// templates.go must turn this test RED.
+func TestTemplates_TestsOfAndUntestedRegistered(t *testing.T) {
+	cases := []struct {
+		id     string
+		params map[string]string
+	}{
+		{"tests_of", map[string]string{"name": "Handler", "file": "internal/http"}},
+		{"untested", map[string]string{}},
+	}
+	for _, tc := range cases {
+		tmpl := GetTemplate(tc.id)
+		if tmpl == nil {
+			t.Errorf("template %q not registered", tc.id)
+			continue
+		}
+		got := tmpl.Render(tc.params)
+		for _, p := range tmpl.Params {
+			if strings.Contains(got, "{"+p+"}") {
+				t.Errorf("%s: unrendered placeholder {%s} remains: %s", tc.id, p, got)
+			}
+		}
+		if !strings.Contains(got, "LIMIT ") {
+			t.Errorf("%s: rendered query has no LIMIT: %s", tc.id, got)
+		}
+		if !strings.Contains(got, "_test.go") {
+			t.Errorf("%s: Cypher must reference _test.go: %s", tc.id, got)
+		}
+		if !strings.Contains(TemplateSignatures(), tc.id+"(") {
+			t.Errorf("TemplateSignatures missing %q", tc.id)
+		}
+	}
+
+	untested := GetTemplate("untested")
+	if untested != nil {
+		got := untested.Render(nil)
+		for _, want := range []string{
+			"NOT (s.name STARTS WITH 'Test' AND s.file ENDS WITH '_test.go')",
+			"s.name <> 'main'",
+			"NOT (s.name = 'init' AND s.file ENDS WITH '.go')",
+			"AND NOT s.file ENDS WITH '_test.go'",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("untested Cypher missing exclusion %q: %s", want, got)
+			}
+		}
+	}
+}
