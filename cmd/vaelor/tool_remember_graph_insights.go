@@ -7,7 +7,9 @@ import (
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
 	"github.com/anatolykoptev/vaelor/internal/codegraph"
+	"github.com/anatolykoptev/vaelor/internal/forge"
 	"github.com/anatolykoptev/vaelor/internal/ingest"
+	"github.com/anatolykoptev/vaelor/internal/learnings"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -50,6 +52,20 @@ func registerRememberGraphInsights(server *mcp.Server, cfg Config, deps analyze.
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input RememberGraphInsightsInput) (*mcp.CallToolResult, error) {
 		return handleRememberGraphInsights(ctx, input, cfg, deps, store)
 	})
+}
+
+// rememberLearningsStore is the narrow read/write surface the graph-insight
+// writer needs — *learnings.Store satisfies it; tests inject a spy.
+type rememberLearningsStore interface {
+	Upsert(ctx context.Context, r learnings.Record) error
+	Nearest(ctx context.Context, repo, symbol string, k int) ([]learnings.Record, error)
+}
+
+// persistRememberInsights routes one template's rows through the shared
+// learnings identity rule (forge.RepoKey) so records land under the same key
+// the understand reader queries, with the dedupe lookup using the same key.
+func persistRememberInsights(ctx context.Context, store rememberLearningsStore, repo, template string, rows [][]string) int {
+	return codegraph.PersistInsights(ctx, store, forge.RepoKey(repo), template, rows)
 }
 
 // rememberResult is the JSON response shape returned by the tool.
@@ -130,7 +146,7 @@ func handleRememberGraphInsights(
 			rows = rows[:limit]
 		}
 
-		n := codegraph.PersistInsights(ctx, deps.Learnings, input.Repo, templateID, rows)
+		n := persistRememberInsights(ctx, deps.Learnings, input.Repo, templateID, rows)
 		counts[templateID] = n
 		total += n
 	}

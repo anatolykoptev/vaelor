@@ -325,3 +325,102 @@ func TestRecordDryRunLearnings(t *testing.T) {
 		t.Errorf("suggestion missing prior flag: %q", result.Risk.Suggestions[0])
 	}
 }
+
+// Mutation: tool_review_pr.go recordDryRunLearnings, slug := input.Repo (no learningsRepoKey) -> the URL case fails.
+func TestRecordDryRunLearnings_NormalisesURLRepo(t *testing.T) {
+	mkResult := func() *review.DeltaResult {
+		return &review.DeltaResult{
+			ChangedSymbols: []review.ChangedSymbol{
+				{Symbol: &parser.Symbol{Name: "Foo"}},
+			},
+			Risk: review.RiskGuidance{RiskLevel: "low"},
+		}
+	}
+
+	// URL input -> normalised owner/repo for learnings key and PR URL.
+	spy := &spyDryRunStore{}
+	result := mkResult()
+	recordDryRunLearnings(context.Background(), spy, ReviewPRInput{Repo: "https://github.com/owner/repo", PR: 7}, result)
+	if len(spy.upserts) != 1 {
+		t.Fatalf("want 1 upsert, got %d", len(spy.upserts))
+	}
+	if spy.upserts[0].Repo != "owner/repo" {
+		t.Errorf("upsert Repo = %q, want owner/repo", spy.upserts[0].Repo)
+	}
+	if spy.upserts[0].PRURL != "https://github.com/owner/repo/pull/7" {
+		t.Errorf("upsert PRURL = %q, want https://github.com/owner/repo/pull/7", spy.upserts[0].PRURL)
+	}
+
+	// Bare owner/repo -> identical result.
+	spy2 := &spyDryRunStore{}
+	recordDryRunLearnings(context.Background(), spy2, ReviewPRInput{Repo: "owner/repo", PR: 7}, mkResult())
+	if len(spy2.upserts) != 1 {
+		t.Fatalf("want 1 upsert, got %d", len(spy2.upserts))
+	}
+	if spy2.upserts[0].Repo != "owner/repo" {
+		t.Errorf("bare: upsert Repo = %q, want owner/repo", spy2.upserts[0].Repo)
+	}
+	if spy2.upserts[0].PRURL != "https://github.com/owner/repo/pull/7" {
+		t.Errorf("bare: upsert PRURL = %q, want https://github.com/owner/repo/pull/7", spy2.upserts[0].PRURL)
+	}
+
+	// A value the parser rejects keeps its raw value.
+	spy3 := &spyDryRunStore{}
+	recordDryRunLearnings(context.Background(), spy3, ReviewPRInput{Repo: "not-a-valid-slug", PR: 7}, mkResult())
+	if len(spy3.upserts) != 1 {
+		t.Fatalf("want 1 upsert, got %d", len(spy3.upserts))
+	}
+	if spy3.upserts[0].Repo != "not-a-valid-slug" {
+		t.Errorf("rejected value kept raw: upsert Repo = %q, want not-a-valid-slug", spy3.upserts[0].Repo)
+	}
+	if spy3.upserts[0].PRURL != "https://github.com/not-a-valid-slug/pull/7" {
+		t.Errorf("rejected value PRURL = %q, want raw-slug URL", spy3.upserts[0].PRURL)
+	}
+}
+
+// TestRecordDryRunLearnings_GitLabDoesNotShareGitHubKey: a GitLab
+// two-segment repo and the GitHub repo with the same path must not share a
+// learnings key, and the PR URLs must be derived from the forge — not from a
+// GitHub-shaped template.
+func TestRecordDryRunLearnings_GitLabDoesNotShareGitHubKey(t *testing.T) {
+	mkResult := func() *review.DeltaResult {
+		return &review.DeltaResult{
+			ChangedSymbols: []review.ChangedSymbol{
+				{Symbol: &parser.Symbol{Name: "Foo"}},
+			},
+			Risk: review.RiskGuidance{RiskLevel: "low"},
+		}
+	}
+
+	gitlabSpy := &spyDryRunStore{}
+	gitlabResult := mkResult()
+	recordDryRunLearnings(context.Background(), gitlabSpy, ReviewPRInput{Repo: "https://gitlab.com/owner/repo", PR: 9}, gitlabResult)
+	if len(gitlabSpy.upserts) != 1 {
+		t.Fatalf("want 1 GitLab upsert, got %d", len(gitlabSpy.upserts))
+	}
+
+	githubSpy := &spyDryRunStore{}
+	githubResult := mkResult()
+	recordDryRunLearnings(context.Background(), githubSpy, ReviewPRInput{Repo: "https://github.com/owner/repo", PR: 9}, githubResult)
+	if len(githubSpy.upserts) != 1 {
+		t.Fatalf("want 1 GitHub upsert, got %d", len(githubSpy.upserts))
+	}
+
+	githubKey := githubSpy.upserts[0].Repo
+	gitlabKey := gitlabSpy.upserts[0].Repo
+	if githubKey != "owner/repo" {
+		t.Errorf("GitHub key = %q, want owner/repo", githubKey)
+	}
+	if gitlabKey != "gitlab.com/owner/repo" {
+		t.Errorf("GitLab key = %q, want gitlab.com/owner/repo", gitlabKey)
+	}
+	if gitlabKey == githubKey {
+		t.Errorf("GitLab and GitHub share a learnings key %q", gitlabKey)
+	}
+	if githubSpy.upserts[0].PRURL != "https://github.com/owner/repo/pull/9" {
+		t.Errorf("GitHub PRURL = %q, want https://github.com/owner/repo/pull/9", githubSpy.upserts[0].PRURL)
+	}
+	if gitlabSpy.upserts[0].PRURL != "https://gitlab.com/owner/repo/-/merge_requests/9" {
+		t.Errorf("GitLab PRURL = %q, want https://gitlab.com/owner/repo/-/merge_requests/9", gitlabSpy.upserts[0].PRURL)
+	}
+}
