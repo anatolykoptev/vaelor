@@ -15,7 +15,13 @@ VERSION ?= $(shell git describe --tags --always 2>/dev/null || echo dev)
 GIT_SHA ?= $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
 LDFLAGS  = -s -w -X main.version=$(VERSION) -X main.buildSHA=$(GIT_SHA)
 
-.PHONY: build lint fmt-check test test-short test-race govulncheck preflight run deploy clean vendor
+# BUILD_INFO_TEST_SHA is a sentinel injected into the cmd/vaelor test binary by
+# test-build-info-ldflags. It only needs to be valid-looking 40-hex, not a real
+# commit: the test asserts that this exact value survives the ldflags → init()
+# → gocode_build_info chain.
+BUILD_INFO_TEST_SHA ?= 0123456789abcdef0123456789abcdef01234567
+
+.PHONY: build lint fmt-check test test-short test-race test-build-info-ldflags govulncheck preflight run deploy clean vendor
 
 build:
 	GOWORK=off CGO_ENABLED=1 go build -mod=vendor -ldflags="$(LDFLAGS)" -o $(BINARY) ./cmd/vaelor
@@ -57,6 +63,15 @@ test-short:
 # with WARNING: DATA RACE.
 test-race:
 	GOWORK=off go test -mod=vendor -race -short -timeout 10m ./internal/callgraph/ ./internal/embeddings/
+
+# test-build-info-ldflags — the only test arm that can observe the ldflags →
+# gocode_build_info wiring. A test binary links cmd/vaelor under its full
+# import path, so `-X main.buildSHA=` silently no-ops here (unlike the real
+# binary, where main is correct); the full package path is required. The env
+# var arms the test independently of the linker, so a malformed injection
+# fails instead of skipping into a synthetic green.
+test-build-info-ldflags:
+	GOWORK=off VAELOR_BUILD_INFO_TEST_SHA=$(BUILD_INFO_TEST_SHA) go test -mod=vendor -count=1 -run '^TestBuildInfoMetricCarriesInjectedSHA$$' -ldflags="-X github.com/anatolykoptev/vaelor/cmd/vaelor.buildSHA=$(BUILD_INFO_TEST_SHA)" ./cmd/vaelor
 
 # govulncheck — dependency + toolchain vulnerability scan (plan ADR 7,
 # plans/go-code/2026-06-30-frontend-parse-parity-react-svelte-astro.md Phase
@@ -105,6 +120,8 @@ preflight: fmt-check
 	GOWORK=off go vet -mod=vendor ./...
 	@echo "==> go build ./..."
 	GOWORK=off CGO_ENABLED=1 go build -mod=vendor -ldflags="$(LDFLAGS)" ./...
+	@echo "==> go test ldflags build-info wiring"
+	$(MAKE) test-build-info-ldflags
 	@echo "==> go test -short ./... (heavy integration tests run nightly)"
 	$(MAKE) test-short
 	$(MAKE) govulncheck
