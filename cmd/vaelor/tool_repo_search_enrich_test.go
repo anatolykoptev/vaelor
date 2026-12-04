@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
 	"github.com/anatolykoptev/vaelor/internal/forge"
+	"github.com/anatolykoptev/vaelor/internal/websearch"
 )
 
 // Fixtures under testdata/repo_search are real API responses captured from
@@ -115,3 +117,4 @@ func TestBuildRepoSearchContextUnfetchedMetaIsNA(t *testing.T) {
 		t.Errorf("expected 7 stars for fetched meta, got:\n%s", got)
 	}
 }
+
