@@ -19,6 +19,11 @@ type Route struct {
 	Side      string // "server" or "client"
 }
 
+// RouteKey returns a canonical method + normalized-path key used when matching routes.
+func RouteKey(r Route) string {
+	return r.Method + " " + NormalizePath(r.Path)
+}
+
 // RouteMatcher extracts routes from source code for a specific language.
 type RouteMatcher interface {
 	Language() string
