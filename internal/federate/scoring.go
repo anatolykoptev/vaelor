@@ -1,16 +1,60 @@
 package federate
 
-import "math"
+import (
+	"math"
+	"strconv"
+	"strings"
+
+	"github.com/anatolykoptev/go-kit/env"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
+)
 
 // wilsonZ is the z-score for a 95% Wilson confidence interval (hard-coded).
 const wilsonZ = 1.96
 
-// ubiquityPct is the window-fraction (percent) above which a file is treated as
-// a "stop-word" carrying no coupling signal — a CHANGELOG/lockfile touched in
-// nearly every window. Set high (85%) on purpose: genuine couplings are often
-// between ACTIVE files touched in 60-70% of windows, so a lower threshold
-// (e.g. 50%) would wrongly drop real signal. Only near-universal files filter.
-const ubiquityPct = 85
+const (
+	// ubiquityPctEnv tunes the window-fraction (percent) above which a file is
+	// treated as a "stop-word" carrying no coupling signal.
+	ubiquityPctEnv = "FEDERATED_COCHANGE_UBIQUITY_PCT"
+	// defaultUbiquityPct is high on purpose: genuine couplings are often
+	// between ACTIVE files touched in 60-70% of windows, so a lower threshold
+	// (e.g. 50%) would wrongly drop real signal. Only near-universal files filter.
+	defaultUbiquityPct = 85
+)
+
+// gocode_federated_cochange_ubiquity_pct publishes the effective stop-word
+// threshold so operators can confirm the deployed env tuning from /metrics.
+var federatedCoChangeUbiquityPct = promauto.NewGauge(
+	prometheus.GaugeOpts{
+		Name: "gocode_federated_cochange_ubiquity_pct",
+		Help: "Effective ubiquity threshold (percent of windows) used by federated co-change stop-word filtering.",
+	},
+)
+
+func init() {
+	publishUbiquityPct(configuredUbiquityPct())
+}
+
+// configuredUbiquityPct resolves FEDERATED_COCHANGE_UBIQUITY_PCT. Values must
+// be whole percents in 1-100; unset, unparsable, or out-of-range values fall
+// back to the conservative default rather than disabling the noise filter.
+func configuredUbiquityPct() int {
+	rawEnv, ok := env.Lookup(ubiquityPctEnv)
+	raw := strings.TrimSpace(rawEnv)
+	if !ok || raw == "" {
+		return defaultUbiquityPct
+	}
+	pct, err := strconv.Atoi(raw)
+	if err != nil || pct < 1 || pct > 100 {
+		return defaultUbiquityPct
+	}
+	return pct
+}
+
+func publishUbiquityPct(pct int) {
+	federatedCoChangeUbiquityPct.Set(float64(pct))
+}
 
 // wilsonLowerBound returns the lower bound of the Wilson score interval for a
 // binomial proportion pos/n at confidence z. It balances the observed
@@ -34,12 +78,12 @@ func wilsonLowerBound(pos, n int, z float64) float64 {
 }
 
 // isUbiquitous reports whether a file touched in winCount of n windows is too
-// common to carry coupling signal (changes in > ubiquityPct% of windows). Used
+// common to carry coupling signal (changes in > thresholdPct% of windows). Used
 // as a binary pre-filter to drop CHANGELOG/lockfile noise without penalizing
 // the merely-active files that genuine couplings involve.
-func isUbiquitous(winCount, n int) bool {
+func isUbiquitous(winCount, n, thresholdPct int) bool {
 	if n <= 0 {
 		return false
 	}
-	return winCount*100 > n*ubiquityPct
+	return winCount*100 > n*thresholdPct
 }

@@ -89,11 +89,12 @@ type fileKey struct {
 // well-supported loose coupling (co=8, winA=winB=10, score≈0.49). The score
 // grows monotonically with more evidence and is never distorted by file rarity.
 //
-// Ubiquitous files (touched in >85% of windows — CHANGELOGs, lockfiles,
-// generated files) are dropped as stop-words by a binary pre-filter before
-// scoring. The 85% threshold is intentionally high: genuine couplings often
-// involve active files (touched in 60-70% of windows), so a lower threshold
-// would wrongly suppress real signal.
+// Ubiquitous files (touched in more than FEDERATED_COCHANGE_UBIQUITY_PCT
+// percent of windows — CHANGELOGs, lockfiles, generated files) are dropped as
+// stop-words by a binary pre-filter before scoring. The default 85% threshold
+// is intentionally high: genuine couplings often involve active files (touched
+// in 60-70% of windows), so a lower threshold would wrongly suppress real
+// signal.
 //
 // G²/significance are informational (un-capped): the Dunning log-likelihood
 // and its chi-square label are available for diagnostic use but do not drive
@@ -191,6 +192,8 @@ func countPairs(ctx context.Context, buckets map[int64]map[fileKey]struct{}) (in
 // scorePairs applies minPairs / minLift / ubiquity filters and computes
 // Wilson lower-bound score + G² statistics for each qualifying pair.
 func scorePairs(counts map[pairKey]int, winCount map[fileKey]int, n, minPairs int, minLift float64) []CrossPair {
+	ubiquityPct := configuredUbiquityPct()
+	publishUbiquityPct(ubiquityPct)
 	out := make([]CrossPair, 0)
 	for k, co := range counts {
 		if co < minPairs {
@@ -215,7 +218,7 @@ func scorePairs(counts map[pairKey]int, winCount map[fileKey]int, n, minPairs in
 		}
 		// Drop pairs involving a ubiquitous (stop-word) file — CHANGELOG /
 		// lockfile noise that co-occurs by sheer frequency, not real coupling.
-		if isUbiquitous(winA, n) || isUbiquitous(winB, n) {
+		if isUbiquitous(winA, n, ubiquityPct) || isUbiquitous(winB, n, ubiquityPct) {
 			continue
 		}
 		g2 := logLikelihoodG2(co, winA, winB, n)
