@@ -199,7 +199,7 @@ func (s *Store) BackfillRepoSourcePath(ctx context.Context, repoKey, sourcePath 
 
 // ListRepoKeys returns every repo_key present in code_repo_state — the set of
 // repos go-code has indexed at least once. Used at boot to pre-touch
-// gocode_repo_state_advanced_with_zero_embeddings_total{repo} for known repos
+// vaelor_repo_state_advanced_with_zero_embeddings_total{repo} for known repos
 // (see WarmRepoStateAdvancedZeroEmbeddings) so the counter series exists
 // before any new bad event, not just after it.
 func (s *Store) ListRepoKeys(ctx context.Context) ([]string, error) {

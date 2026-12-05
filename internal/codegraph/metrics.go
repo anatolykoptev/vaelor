@@ -1,6 +1,7 @@
 package codegraph
 
 import (
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -12,11 +13,12 @@ import (
 //
 // Use via /metrics to detect search_path leak regressions instantly:
 //
-//	gocode_schema_drift_total{table="code_repo_state"} 0
+//	vaelor_schema_drift_total{table="code_repo_state"} 0
 var schemaDriftTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_schema_drift_total",
-		Help: "Count of detections of a public-schema data table found in ag_catalog (search_path leak).",
+		Namespace: metricsns.Namespace,
+		Name:      "schema_drift_total",
+		Help:      "Count of detections of a public-schema data table found in ag_catalog (search_path leak).",
 	},
 	[]string{"table"},
 )
@@ -28,11 +30,12 @@ var schemaDriftTotal = promauto.NewCounterVec(
 //
 // Use via /metrics to measure how often users query repos that are not indexed:
 //
-//	code_graph_missing_total{tool="understand"} 12
+//	vaelor_graph_missing_total{tool="understand"} 12
 var graphMissingTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "code_graph_missing_total",
-		Help: "Count of read-path queries hitting a non-existent AGE graph, labelled by tool.",
+		Namespace: metricsns.Namespace,
+		Name:      "graph_missing_total",
+		Help:      "Count of read-path queries hitting a non-existent AGE graph, labelled by tool.",
 	},
 	[]string{"tool"},
 )
@@ -50,12 +53,13 @@ func recordGraphMissing(tool string) {
 // scoring coverage for that index. Pre-touched at 0 so both series always
 // export.
 //
-//	code_dead_code_rerank_batch_total{outcome="ok"} 5
-//	code_dead_code_rerank_batch_total{outcome="skipped"} 0
+//	vaelor_dead_code_rerank_batch_total{outcome="ok"} 5
+//	vaelor_dead_code_rerank_batch_total{outcome="skipped"} 0
 var deadCodeRerankBatchTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "code_dead_code_rerank_batch_total",
-		Help: "Count of build-time dead_code rerank batches by outcome (ok|skipped); skipped>0 means partial scoring coverage.",
+		Namespace: metricsns.Namespace,
+		Name:      "dead_code_rerank_batch_total",
+		Help:      "Count of build-time dead_code rerank batches by outcome (ok|skipped); skipped>0 means partial scoring coverage.",
 	},
 	[]string{"outcome"},
 )
@@ -79,8 +83,9 @@ func recordRerankBatch(outcome string) {
 // avoid per-repo cardinality.
 var deadCodeScoresPrunedTotal = promauto.NewCounter(
 	prometheus.CounterOpts{
-		Name: "gocode_dead_code_scores_pruned_total",
-		Help: "Total code_dead_code_scores rows pruned because their function is no longer a current orphan (or was removed).",
+		Namespace: metricsns.Namespace,
+		Name:      "dead_code_scores_pruned_total",
+		Help:      "Total code_dead_code_scores rows pruned because their function is no longer a current orphan (or was removed).",
 	},
 )
 
@@ -94,8 +99,9 @@ var deadCodeScoresPrunedTotal = promauto.NewCounter(
 // contract — but is worth alerting on).
 var deadCodeScorePruneAbortedTotal = promauto.NewCounter(
 	prometheus.CounterOpts{
-		Name: "gocode_dead_code_prune_aborted_total",
-		Help: "Count of dead_code prune runs aborted fail-closed because an orphan vertex could not be parsed (keep-set untrusted).",
+		Namespace: metricsns.Namespace,
+		Name:      "dead_code_prune_aborted_total",
+		Help:      "Count of dead_code prune runs aborted fail-closed because an orphan vertex could not be parsed (keep-set untrusted).",
 	},
 )
 
@@ -111,12 +117,13 @@ var deadCodeScorePruneAbortedTotal = promauto.NewCounter(
 // Pre-touched at 0 so both series always export, making regressions visible
 // immediately without needing a live duplicate to trigger the first scrape:
 //
-//	gocode_semantic_dup_collapsed_total{path="semantic_only"} 0
-//	gocode_semantic_dup_collapsed_total{path="ce_rerank"} 0
+//	vaelor_semantic_dup_collapsed_total{path="semantic_only"} 0
+//	vaelor_semantic_dup_collapsed_total{path="ce_rerank"} 0
 var semanticDupCollapsedTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_semantic_dup_collapsed_total",
-		Help: "Duplicate file:symbol pairs collapsed before semantic search output, labelled by path (semantic_only|ce_rerank).",
+		Namespace: metricsns.Namespace,
+		Name:      "semantic_dup_collapsed_total",
+		Help:      "Duplicate file:symbol pairs collapsed before semantic search output, labelled by path (semantic_only|ce_rerank).",
 	},
 	[]string{"path"},
 )
@@ -154,20 +161,23 @@ func RecordSemanticDupCollapsed(path string) {
 var (
 	graphCacheHitTotal = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "gocode_graph_cache_hit_total",
-			Help: "IndexRepo cache hits (fresh graph served from cache, content hash matches).",
+			Namespace: metricsns.Namespace,
+			Name:      "graph_cache_hit_total",
+			Help:      "IndexRepo cache hits (fresh graph served from cache, content hash matches).",
 		},
 	)
 	graphCacheMissTotal = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "gocode_graph_cache_miss_total",
-			Help: "IndexRepo cache misses (no cached graph row — full build).",
+			Namespace: metricsns.Namespace,
+			Name:      "graph_cache_miss_total",
+			Help:      "IndexRepo cache misses (no cached graph row — full build).",
 		},
 	)
 	graphCacheStaleTotal = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "gocode_graph_cache_stale_total",
-			Help: "IndexRepo stale-cache rebuilds (TTL expired or content hash mismatch within TTL, #592).",
+			Namespace: metricsns.Namespace,
+			Name:      "graph_cache_stale_total",
+			Help:      "IndexRepo stale-cache rebuilds (TTL expired or content hash mismatch within TTL, #592).",
 		},
 	)
 )
@@ -196,20 +206,23 @@ func recordGraphCacheOutcome(outcome string) {
 var (
 	existsCacheHitTotal = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "gocode_exists_cache_hit_total",
-			Help: "graphExistsCache hits (graph known to exist within TTL).",
+			Namespace: metricsns.Namespace,
+			Name:      "exists_cache_hit_total",
+			Help:      "graphExistsCache hits (graph known to exist within TTL).",
 		},
 	)
 	existsCacheMissTotal = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "gocode_exists_cache_miss_total",
-			Help: "graphExistsCache misses (absent or TTL-expired → re-probe ag_catalog.ag_graph).",
+			Namespace: metricsns.Namespace,
+			Name:      "exists_cache_miss_total",
+			Help:      "graphExistsCache misses (absent or TTL-expired → re-probe ag_catalog.ag_graph).",
 		},
 	)
 	existsCacheForgetTotal = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "gocode_exists_cache_forget_total",
-			Help: "graphExistsCache Forget calls (explicit invalidation after DropGraph / failed cypher, #593).",
+			Namespace: metricsns.Namespace,
+			Name:      "exists_cache_forget_total",
+			Help:      "graphExistsCache Forget calls (explicit invalidation after DropGraph / failed cypher, #593).",
 		},
 	)
 )

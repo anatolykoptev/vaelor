@@ -1,6 +1,7 @@
 package callgraph
 
 import (
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/anatolykoptev/vaelor/internal/strutil"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -12,12 +13,13 @@ import (
 // heuristic). A rising "error" rate means IMPLEMENTS enrichment is silently
 // degrading — the find_duplicates filter is on its heuristic path for those repos.
 //
-//	gocode_implements_load_total{result="ok"} 12
-//	gocode_implements_load_total{result="error"} 1
+//	vaelor_implements_load_total{result="ok"} 12
+//	vaelor_implements_load_total{result="error"} 1
 var implementsLoadTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_implements_load_total",
-		Help: "Count of go/types interface-satisfaction load attempts, labelled by result (ok|error).",
+		Namespace: metricsns.Namespace,
+		Name:      "implements_load_total",
+		Help:      "Count of go/types interface-satisfaction load attempts, labelled by result (ok|error).",
 	},
 	[]string{"result"},
 )
@@ -32,11 +34,12 @@ var implementsLoadTotal = promauto.NewCounterVec(
 // path with codegraph.GraphNameFor(path), or grep the load log line which
 // carries the raw root. Querying repo="go-code" matches nothing.
 //
-//	gocode_implements_edges_total{repo="code_a1b2c3d4"} 84
+//	vaelor_implements_edges_total{repo="code_a1b2c3d4"} 84
 var implementsEdgesTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_implements_edges_total",
-		Help: "Number of IMPLEMENTS (type→interface) edges built via go/types, labelled by the FNV-32a repo key (code_<8hex>, == strutil.RepoKey/graphName), NOT a human repo slug.",
+		Namespace: metricsns.Namespace,
+		Name:      "implements_edges_total",
+		Help:      "Number of IMPLEMENTS (type→interface) edges built via go/types, labelled by the FNV-32a repo key (code_<8hex>, == strutil.RepoKey/graphName), NOT a human repo slug.",
 	},
 	[]string{"repo"},
 )

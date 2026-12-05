@@ -39,8 +39,8 @@ func registerSparseBackfill(server *mcp.Server, cfg Config, deps SemanticDeps) {
 			"has drifted from the indexed value (those rows self-heal on the next incremental index). " +
 			"Idempotent and resumable — re-running picks up exactly the rows still NULL. " +
 			"Requires SPARSE_EMBED_URL to be configured. " +
-			"Progress is observable via gocode_sparse_backfill_total{outcome} and " +
-			"gocode_sparse_backfill_remaining on /metrics (port 9897). " +
+			"Progress is observable via vaelor_sparse_backfill_total{outcome} and " +
+			"vaelor_sparse_backfill_remaining on /metrics (port 9897). " +
 			"Outcomes: backfilled | skipped_drift | skipped_missing | embed_failed.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input SparseBackfillInput) (*mcp.CallToolResult, error) {
 		return handleSparseBackfill(ctx, input, cfg, deps)

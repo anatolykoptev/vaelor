@@ -139,7 +139,7 @@ func countGaugeSamples(t *testing.T, name string) int {
 // regression guard for the "never fake freshness" requirement in the
 // 2026-07-01 boot-warm fix: when the store is unreachable (DB outage at
 // boot, or between ticker runs), publishCodeGraphAgeGauge must not
-// fabricate ANY gocode_code_graph_age_seconds series — neither a seeded-0
+// fabricate ANY vaelor_code_graph_age_seconds series — neither a seeded-0
 // "looks fresh" value nor a sentinel "unknown repo" label. It must simply
 // leave the gauge untouched and log a warning.
 //
@@ -160,7 +160,7 @@ func TestPublishCodeGraphAgeGauge_UnreachableStore_DoesNotFakeData(t *testing.T)
 	defer pool.Close()
 	store := codegraph.NewStore(pool)
 
-	const family = "gocode_code_graph_age_seconds"
+	const family = "vaelor_code_graph_age_seconds"
 	before := countGaugeSamples(t, family)
 
 	publishCodeGraphAgeGauge(context.Background(), store, nil)

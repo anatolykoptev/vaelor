@@ -194,10 +194,10 @@ func TestGraphRefresh_FailureLoud(t *testing.T) {
 	refreshFailedAfter := testutil.ToFloat64(graphRefreshTotal.WithLabelValues(graphRefreshOutcomeFailed))
 
 	assert.Greater(t, failAfter, failBefore,
-		"a refresh failure must increment gocode_code_graph_build_failures_total{index_error} — "+
+		"a refresh failure must increment vaelor_code_graph_build_failures_total{index_error} — "+
 			"remove recordCodeGraphBuildFailure from fire → REDS (counter does not move)")
 	assert.Greater(t, refreshFailedAfter, refreshFailedBefore,
-		"a refresh failure must increment gocode_graph_refresh_total{failed}")
+		"a refresh failure must increment vaelor_graph_refresh_total{failed}")
 }
 
 // TestGraphRefresh_SetsStalenessGauge: a successful refresh sets the per-repo
@@ -217,12 +217,12 @@ func TestGraphRefresh_SetsStalenessGauge(t *testing.T) {
 
 	got := testutil.ToFloat64(codeGraphAgeSeconds.WithLabelValues(repoKey))
 	assert.Greater(t, got, 0.0,
-		"a successful refresh must set gocode_code_graph_age_seconds{repo} — "+
+		"a successful refresh must set vaelor_code_graph_age_seconds{repo} — "+
 			"remove recordCodeGraphAge from fire → REDS (gauge stays 0/absent)")
 
 	// Assert success counter moved (observable, not log).
 	assert.Greater(t, testutil.ToFloat64(graphRefreshTotal.WithLabelValues(graphRefreshOutcomeSuccess)), 0.0,
-		"a successful refresh must increment gocode_graph_refresh_total{success}")
+		"a successful refresh must increment vaelor_graph_refresh_total{success}")
 }
 
 // TestGraphRefresh_KillSwitch_SkipsAndCounts: when the kill switch is off,
@@ -246,7 +246,7 @@ func TestGraphRefresh_KillSwitch_SkipsAndCounts(t *testing.T) {
 		"kill switch off must NOT invoke indexFn — remove the enabled gate → REDS with calls>0")
 	skippedAfter := testutil.ToFloat64(graphRefreshTotal.WithLabelValues(graphRefreshOutcomeSkipped))
 	assert.Greater(t, skippedAfter, skippedBefore,
-		"kill switch off must bump gocode_graph_refresh_total{skipped}")
+		"kill switch off must bump vaelor_graph_refresh_total{skipped}")
 }
 
 // TestGraphRefresh_NilStore_Skips: when the store is nil (DATABASE_URL unset),

@@ -8,11 +8,12 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
-// gocode_callees_emitted_total counts call-graph edges by language and kind.
+// vaelor_callees_emitted_total counts call-graph edges by language and kind.
 //
 //   - kind="call" — primary call (parent is call_expression / equivalent)
 //   - kind="argref_kept" — heuristic arg/struct-literal reference that resolved
@@ -27,14 +28,15 @@ import (
 // at deploy time, dropping after rollout, confirms the fix landed.
 var calleesEmittedTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_callees_emitted_total",
+		Namespace: metricsns.Namespace,
+		Name:      "callees_emitted_total",
 		Help: "Call graph edges emitted, labelled by language and kind " +
 			"(call, argref_kept, argref_kept_legacy, argref_dropped_unresolved).",
 	},
 	[]string{"language", "kind"},
 )
 
-// gocode_callgraph_gotypes_fallback_total counts each time go/types typed
+// vaelor_callgraph_gotypes_fallback_total counts each time go/types typed
 // resolution did not produce typed call edges, by reason.
 //
 // Labels:
@@ -47,7 +49,7 @@ var calleesEmittedTotal = promauto.NewCounterVec(
 //     ExtractGoImplements (issue #467) — but it was invisible before this
 //     label (round 1's tryGoTypesResolution returned nil with no counter and
 //     no log), so operators could not tell how often the typed-CALLS tier was
-//     empty. The label name "no_edges" mirrors gocode_scip_fallback_total's
+//     empty. The label name "no_edges" mirrors vaelor_scip_fallback_total's
 //     same-named reason for "index read but contained 0 typed edges".
 //
 // A non-zero "deadline"/"load_error" rate means typed Go call edges are being
@@ -57,8 +59,9 @@ var calleesEmittedTotal = promauto.NewCounterVec(
 // only signal was a WARN log (and for no_edges, not even that).
 var callgraphGotypesFallbackTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_callgraph_gotypes_fallback_total",
-		Help: "Times go/types typed resolution produced no typed call edges, by reason (deadline, load_error, no_edges).",
+		Namespace: metricsns.Namespace,
+		Name:      "callgraph_gotypes_fallback_total",
+		Help:      "Times go/types typed resolution produced no typed call edges, by reason (deadline, load_error, no_edges).",
 	},
 	[]string{"reason"},
 )
@@ -66,7 +69,7 @@ var callgraphGotypesFallbackTotal = promauto.NewCounterVec(
 // recordGotypesFallback bumps the go/types fallback counter with the appropriate reason.
 func recordGotypesFallback(err error) {
 	if isTypedLoadDegraded(err) {
-		return // counted as gocode_callgraph_gotypes_load_degraded_total{reason="budget_wait"|"prime_wait"}
+		return // counted as vaelor_callgraph_gotypes_load_degraded_total{reason="budget_wait"|"prime_wait"}
 	}
 	reason := "load_error"
 	if isDeadlineErr(err) {
@@ -83,7 +86,7 @@ func recordGotypesNoEdges() {
 	callgraphGotypesFallbackTotal.WithLabelValues("no_edges").Inc()
 }
 
-// gocode_scip_fallback_total counts each time a SCIP indexer fails and the call
+// vaelor_scip_fallback_total counts each time a SCIP indexer fails and the call
 // graph stays at tree-sitter-only tier.
 //
 // Labels:
@@ -97,8 +100,9 @@ func recordGotypesNoEdges() {
 // kills with memory pressure or deadline budgets.
 var scipFallbackTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_scip_fallback_total",
-		Help: "Times a SCIP indexer failed and the call graph stayed at tree-sitter tier, by indexer and reason (killed, indexer_error, read_error, no_edges).",
+		Namespace: metricsns.Namespace,
+		Name:      "scip_fallback_total",
+		Help:      "Times a SCIP indexer failed and the call graph stayed at tree-sitter tier, by indexer and reason (killed, indexer_error, read_error, no_edges).",
 	},
 	[]string{"indexer", "reason"},
 )
@@ -108,20 +112,21 @@ func recordSCIPFallback(indexer, reason string) {
 	scipFallbackTotal.WithLabelValues(indexer, reason).Inc()
 }
 
-// gocode_callgraph_gotypes_load_peak_heap_bytes is the peak process heap
+// vaelor_callgraph_gotypes_load_peak_heap_bytes is the peak process heap
 // (live objects, sampled every 50 ms) while one shared typed go/packages load
 // ran. It includes whatever else the process held at the time, so read it as
 // "heap the server needed to serve a typed load", the number to compare with
 // the container limit and typedBudget.
 var gotypesLoadPeakHeapBytes = promauto.NewHistogram(prometheus.HistogramOpts{
-	Name:    "gocode_callgraph_gotypes_load_peak_heap_bytes",
-	Help:    "Peak process heap in bytes during one shared typed go/packages load.",
-	Buckets: prometheus.ExponentialBuckets(64<<20, 2, 8), // 64 MiB .. 8 GiB
+	Namespace: metricsns.Namespace,
+	Name:      "callgraph_gotypes_load_peak_heap_bytes",
+	Help:      "Peak process heap in bytes during one shared typed go/packages load.",
+	Buckets:   prometheus.ExponentialBuckets(64<<20, 2, 8), // 64 MiB .. 8 GiB
 })
 
 func observeTypedLoadPeak(peak uint64) { gotypesLoadPeakHeapBytes.Observe(float64(peak)) }
 
-// gocode_callgraph_gotypes_load_degraded_total counts typed loads a request
+// vaelor_callgraph_gotypes_load_degraded_total counts typed loads a request
 // gave up on instead of adding to memory pressure.
 //
 // Labels:
@@ -132,25 +137,28 @@ func observeTypedLoadPeak(peak uint64) { gotypesLoadPeakHeapBytes.Observe(float6
 //     (cold cache) was still queued for the build gate or running.
 var gotypesLoadDegradedTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_callgraph_gotypes_load_degraded_total",
-		Help: "Typed go/packages loads not run for a request because of the memory budget, by reason (budget_wait, prime_wait).",
+		Namespace: metricsns.Namespace,
+		Name:      "callgraph_gotypes_load_degraded_total",
+		Help:      "Typed go/packages loads not run for a request because of the memory budget, by reason (budget_wait, prime_wait).",
 	},
 	[]string{"reason"},
 )
 
-// gocode_callgraph_gotypes_budget_in_use_bytes is the typed-load budget currently
+// vaelor_callgraph_gotypes_budget_in_use_bytes is the typed-load budget currently
 // held (loads running or still read, plus cold export builds), and
-// gocode_callgraph_gotypes_loads_queued the loads waiting for budget. A leak —
+// vaelor_callgraph_gotypes_loads_queued the loads waiting for budget. A leak —
 // a holder that never releases — shows up as in_use stuck at the capacity with
 // queued growing, long before requests start degrading.
 var (
 	budgetInUse = promauto.NewGauge(prometheus.GaugeOpts{
-		Name: "gocode_callgraph_gotypes_budget_in_use_bytes",
-		Help: "Typed-load memory budget currently held, in bytes.",
+		Namespace: metricsns.Namespace,
+		Name:      "callgraph_gotypes_budget_in_use_bytes",
+		Help:      "Typed-load memory budget currently held, in bytes.",
 	})
 	loadsQueued = promauto.NewGauge(prometheus.GaugeOpts{
-		Name: "gocode_callgraph_gotypes_loads_queued",
-		Help: "Typed loads waiting for memory budget.",
+		Namespace: metricsns.Namespace,
+		Name:      "callgraph_gotypes_loads_queued",
+		Help:      "Typed loads waiting for memory budget.",
 	})
 )
 
@@ -176,7 +184,7 @@ func isKilledErr(err error) bool {
 	return false
 }
 
-// gocode_callgraph_eager_warm_total counts startup GOCACHE pre-warm outcomes.
+// vaelor_callgraph_eager_warm_total counts startup GOCACHE pre-warm outcomes.
 // Eager warming is performed once per Go repo discovered under AUTO_INDEX_DIRS
 // at process start. The first user request lands on a warm cache and returns
 // tier=enhanced from request #1 (instead of tier=basic on cold-cache miss).
@@ -194,8 +202,9 @@ func isKilledErr(err error) bool {
 // redesign — the former skipped_no_vendor outcome no longer exists.
 var eagerWarmTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_callgraph_eager_warm_total",
-		Help: "Eager startup GOCACHE pre-warm outcomes per repo, labelled by outcome (started, completed, partial, failed).",
+		Namespace: metricsns.Namespace,
+		Name:      "callgraph_eager_warm_total",
+		Help:      "Eager startup GOCACHE pre-warm outcomes per repo, labelled by outcome (started, completed, partial, failed).",
 	},
 	[]string{"outcome"},
 )
@@ -205,7 +214,7 @@ func recordEagerWarm(outcome string) {
 	eagerWarmTotal.WithLabelValues(outcome).Inc()
 }
 
-// gocode_callgraph_background_warm_total counts on-demand background go/types
+// vaelor_callgraph_background_warm_total counts on-demand background go/types
 // warm outcomes (warmGoTypesCache in repo.go). This is the warm path that
 // upgrades a cold tree-sitter-only CallGraph to the enhanced tier after the
 // request has already returned the degraded result.
@@ -227,8 +236,9 @@ func recordEagerWarm(outcome string) {
 // tree-sitter-only and the enhanced tier is never reached.
 var backgroundWarmTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_callgraph_background_warm_total",
-		Help: "On-demand background go/types warm outcomes, labelled by outcome (completed, evicted, failed, skipped).",
+		Namespace: metricsns.Namespace,
+		Name:      "callgraph_background_warm_total",
+		Help:      "On-demand background go/types warm outcomes, labelled by outcome (completed, evicted, failed, skipped).",
 	},
 	[]string{"outcome"},
 )
@@ -238,7 +248,7 @@ func recordBackgroundWarm(outcome string) {
 	backgroundWarmTotal.WithLabelValues(outcome).Inc()
 }
 
-// gocode_parser_unresolved_alias_total counts import paths in Astro frontmatter
+// vaelor_parser_unresolved_alias_total counts import paths in Astro frontmatter
 // that contain a path alias (~/…, @/…, or any non-relative prefix) and could
 // not be resolved to a repo-relative file path after all resolution attempts.
 //
@@ -248,8 +258,9 @@ func recordBackgroundWarm(outcome string) {
 // which repos have alias-heavy imports that need tsconfig entries.
 var parserUnresolvedAliasTotal = promauto.NewCounter(
 	prometheus.CounterOpts{
-		Name: "gocode_parser_unresolved_alias_total",
-		Help: "Alias import paths (~/…, @/…, non-relative) in Astro frontmatter that could not be resolved to a repo-relative file, after consulting tsconfig paths and astro.config aliases.",
+		Namespace: metricsns.Namespace,
+		Name:      "parser_unresolved_alias_total",
+		Help:      "Alias import paths (~/…, @/…, non-relative) in Astro frontmatter that could not be resolved to a repo-relative file, after consulting tsconfig paths and astro.config aliases.",
 	},
 )
 

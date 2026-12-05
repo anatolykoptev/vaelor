@@ -7,7 +7,7 @@ COMPOSE = cd $(HOME)/deploy/example-server && docker compose
 # are reachable. The Dockerfile passes VERSION as a build arg from CI.
 VERSION ?= $(shell git describe --tags --always 2>/dev/null || echo dev)
 
-# GIT_SHA is the commit SHA baked into gocode_build_info's git_sha label.
+# GIT_SHA is the commit SHA baked into vaelor_build_info's git_sha label.
 # Kept in sync with the Docker path (OXPULSE_GIT_SHA build arg → main.buildSHA)
 # so `make build` and the container agree. Falls back to "unknown" when .git
 # is absent; resolveBuildSHAFrom rejects that placeholder and drops to
@@ -18,7 +18,7 @@ LDFLAGS  = -s -w -X main.version=$(VERSION) -X main.buildSHA=$(GIT_SHA)
 # BUILD_INFO_TEST_SHA is a sentinel injected into the cmd/vaelor test binary by
 # test-build-info-ldflags. It only needs to be valid-looking 40-hex, not a real
 # commit: the test asserts that this exact value survives the ldflags → init()
-# → gocode_build_info chain.
+# → vaelor_build_info chain.
 BUILD_INFO_TEST_SHA ?= 0123456789abcdef0123456789abcdef01234567
 
 # BUILD_INFO_TEST_NAME is the single definition of the guarded test name,
@@ -72,7 +72,7 @@ test-race:
 	GOWORK=off go test -mod=vendor -race -short -timeout 10m ./internal/callgraph/ ./internal/embeddings/
 
 # test-build-info-ldflags — the only test arm that can observe the ldflags →
-# gocode_build_info wiring. A test binary links cmd/vaelor under its full
+# vaelor_build_info wiring. A test binary links cmd/vaelor under its full
 # import path, so `-X main.buildSHA=` silently no-ops here (unlike the real
 # binary, where main is correct); the full package path is required. The env
 # var arms the test independently of the linker, so a malformed injection

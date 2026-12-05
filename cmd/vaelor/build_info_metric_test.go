@@ -7,7 +7,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// TestResolveBuildSHAFrom pins the resolution order for gocode_build_info's
+// TestResolveBuildSHAFrom pins the resolution order for vaelor_build_info's
 // git_sha label:
 //
 //	ldflags-injected SHA (Docker path) → vcs.revision (local go build/test)
@@ -97,7 +97,7 @@ func TestResolveBuildSHAFrom(t *testing.T) {
 
 // TestBuildInfoMetricCarriesInjectedSHA guards the init() wiring that carries
 // the ldflags-injected buildSHA into both buildInfoGitSHA and the registered
-// gocode_build_info{git_sha} label. It is armed only by `make
+// vaelor_build_info{git_sha} label. It is armed only by `make
 // test-build-info-ldflags`: a plain `go test` has no injected SHA, so the two
 // wiring paths are indistinguishable by construction. The env var carries the
 // expected sentinel independently of the linker, so a malformed ldflags path
@@ -119,7 +119,7 @@ func TestBuildInfoMetricCarriesInjectedSHA(t *testing.T) {
 		t.Fatalf("DefaultGatherer.Gather: %v", err)
 	}
 	for _, mf := range mfs {
-		if mf.GetName() != "gocode_build_info" {
+		if mf.GetName() != "vaelor_build_info" {
 			continue
 		}
 		for _, m := range mf.GetMetric() {
@@ -134,5 +134,5 @@ func TestBuildInfoMetricCarriesInjectedSHA(t *testing.T) {
 			}
 		}
 	}
-	t.Fatalf("registered gocode_build_info{git_sha} gauge does not carry injected SHA %q", injected)
+	t.Fatalf("registered vaelor_build_info{git_sha} gauge does not carry injected SHA %q", injected)
 }

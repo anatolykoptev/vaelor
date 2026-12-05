@@ -59,12 +59,12 @@ func forgeGaugeHasMode(t *testing.T, metricName, mode string) bool {
 //
 // When Token() refresh fails and the cached token is still valid, the App token
 // source serves a stale token (clock-skew tolerance). This must bump
-// gocode_github_app_stale_token_served_total so the 401-cascade risk (#598) is
+// vaelor_github_app_stale_token_served_total so the 401-cascade risk (#598) is
 // visible. Falsification: remove the Inc in the stale-serve branch and the
 // delta goes to 0 (RED).
 func TestAppTokenSource_StaleTokenServed_Metric(t *testing.T) {
 	// Not parallel: global counter delta must be sequential.
-	const staleMetric = "gocode_github_app_stale_token_served_total"
+	const staleMetric = "vaelor_github_app_stale_token_served_total"
 	callCount := 0
 	// Expiry just past refreshLeeway boundary — stale but not expired.
 	expiry := time.Now().Add(refreshLeeway - time.Second)
@@ -111,13 +111,13 @@ func TestAppTokenSource_StaleTokenServed_Metric(t *testing.T) {
 // --- #7: GitHub auth mode active gauge (#603, #610 gap 7) -------------------
 //
 // NewGitHubForge (production constructor, default api.github.com base) must
-// publish gocode_github_auth_mode{mode} = 1 for the active auth mode and 0 for
+// publish vaelor_github_auth_mode{mode} = 1 for the active auth mode and 0 for
 // the others, so App-vs-PAT-vs-none is visible on /metrics without issuing a
 // request. Falsification: remove the publishGitHubAuthMode call and the gauge
 // stays absent/stale (RED).
 func TestNewGitHubForge_PublishesAuthMode(t *testing.T) {
 	// Not parallel: process-global gauge, last-writer-wins must be sequential.
-	const metric = "gocode_github_auth_mode"
+	const metric = "vaelor_github_auth_mode"
 
 	cases := []struct {
 		name     string
@@ -135,7 +135,7 @@ func TestNewGitHubForge_PublishesAuthMode(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_ = NewGitHubForge(tc.token, tc.app)
 			if got := forgeGaugeValue(t, metric, map[string]string{"mode": tc.wantMode}); got != 1 {
-				t.Errorf("gocode_github_auth_mode{mode=%q} = %v, want 1", tc.wantMode, got)
+				t.Errorf("vaelor_github_auth_mode{mode=%q} = %v, want 1", tc.wantMode, got)
 			}
 			// The other two modes must be 0.
 			for _, other := range []string{"app", "pat", "none"} {
@@ -143,7 +143,7 @@ func TestNewGitHubForge_PublishesAuthMode(t *testing.T) {
 					continue
 				}
 				if got := forgeGaugeValue(t, metric, map[string]string{"mode": other}); got != 0 {
-					t.Errorf("gocode_github_auth_mode{mode=%q} = %v, want 0 (inactive)", other, got)
+					t.Errorf("vaelor_github_auth_mode{mode=%q} = %v, want 0 (inactive)", other, got)
 				}
 			}
 		})
@@ -157,7 +157,7 @@ func TestNewGitHubForge_PublishesAuthMode(t *testing.T) {
 // overwrite the production gauge (this test stays GREEN but the guard's purpose
 // is documented; the real guard is the base check).
 func TestNewGitHubForge_TestBaseDoesNotPublishAuthMode(t *testing.T) {
-	const metric = "gocode_github_auth_mode"
+	const metric = "vaelor_github_auth_mode"
 	// Establish a known production state first.
 	_ = NewGitHubForge("ghp_anchor", AppConfig{})
 	anchor := forgeGaugeValue(t, metric, map[string]string{"mode": "pat"})

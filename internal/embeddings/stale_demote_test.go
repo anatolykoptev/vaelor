@@ -133,7 +133,7 @@ func TestStaleDemote_CounterBumpedPerDemotion(t *testing.T) {
 	now := time.Now().UTC()
 	generation := now
 
-	before := readCounter(t, "gocode_semantic_stale_demoted_total")
+	before := readCounter(t, "vaelor_semantic_stale_demoted_total")
 
 	results := []SearchResult{
 		resultAt("stale1", now.Add(-2*time.Hour)),
@@ -143,7 +143,7 @@ func TestStaleDemote_CounterBumpedPerDemotion(t *testing.T) {
 
 	_ = ApplyStaleDemote(results, generation, true)
 
-	after := readCounter(t, "gocode_semantic_stale_demoted_total")
+	after := readCounter(t, "vaelor_semantic_stale_demoted_total")
 	if after-before != 2 {
 		t.Errorf("expected counter to increment by 2 (one per demoted row), got delta=%.0f", after-before)
 	}

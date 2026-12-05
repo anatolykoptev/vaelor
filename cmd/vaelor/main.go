@@ -33,6 +33,7 @@ import (
 	"github.com/anatolykoptev/vaelor/internal/argnorm"
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
 	"github.com/anatolykoptev/vaelor/internal/designmd"
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.opentelemetry.io/otel/attribute"
@@ -71,11 +72,11 @@ const (
 
 	defaultPort = "8897"
 
-	// metricsNamespace is the Prometheus namespace for all gocode metrics.
+	// metricsNamespace is the Prometheus namespace for all vaelor metrics.
 	// Exported as a package-level constant so tests can verify the production
 	// namespace is used (closes the synthetic-green gap where a test with a
 	// disconnected "gocodetest" namespace would pass even if main changed it).
-	metricsNamespace = "gocode"
+	metricsNamespace = metricsns.Namespace
 
 	// workspaceDirPerm is the permission mode for the workspace directory.
 	workspaceDirPerm = 0o750
@@ -93,7 +94,7 @@ func main() {
 	// explicit instead of advertising the knob as global (#606).
 	warnInertRankWeights(cfg)
 
-	// Wire the analyze package's fusion config + publish gocode_analyze_fusion_mode
+	// Wire the analyze package's fusion config + publish vaelor_analyze_fusion_mode
 	// gauge before any analyze call path runs. Default minmax = byte-identical
 	// legacy; rrf is opt-in via ANALYZE_RANK_FUSION_MODE=rrf.
 	analyze.SetFusionConfig(analyze.FusionConfig{

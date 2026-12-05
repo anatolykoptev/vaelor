@@ -9,44 +9,49 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	"github.com/anatolykoptev/vaelor/internal/lextoken"
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/anatolykoptev/vaelor/internal/ranking"
 )
 
 // BM25F arm metrics. Pre-touched at 0 so /metrics always exposes all label
 // values regardless of whether any query has been issued (metrics-first rule).
 //
-//   - gocode_bm25_query_duration_seconds — arm latency histogram (seconds).
-//   - gocode_bm25_candidates_scored      — candidate-set size per query.
-//   - gocode_bm25_query_failures_total{stage} — failures by stage:
+//   - vaelor_bm25_query_duration_seconds — arm latency histogram (seconds).
+//   - vaelor_bm25_candidates_scored      — candidate-set size per query.
+//   - vaelor_bm25_query_failures_total{stage} — failures by stage:
 //     "fetch"  — trigram/ILIKE candidate SQL failed
 //     "score"  — internal scoring error (should never fire; defensive)
-//   - gocode_bm25_empty_query_total — empty-term guard (no DB I/O issued).
+//   - vaelor_bm25_empty_query_total — empty-term guard (no DB I/O issued).
 var (
 	bm25QueryDuration = promauto.NewHistogram(
 		prometheus.HistogramOpts{
-			Name:    "gocode_bm25_query_duration_seconds",
-			Help:    "BM25F lexical arm end-to-end latency (seconds), including candidate fetch and scoring.",
-			Buckets: []float64{0.001, 0.005, 0.010, 0.025, 0.050, 0.100, 0.250},
+			Namespace: metricsns.Namespace,
+			Name:      "bm25_query_duration_seconds",
+			Help:      "BM25F lexical arm end-to-end latency (seconds), including candidate fetch and scoring.",
+			Buckets:   []float64{0.001, 0.005, 0.010, 0.025, 0.050, 0.100, 0.250},
 		},
 	)
 	bm25CandidatesScored = promauto.NewHistogram(
 		prometheus.HistogramOpts{
-			Name:    "gocode_bm25_candidates_scored",
-			Help:    "Number of candidate symbols scored per BM25F query (trigram prefilter set size).",
-			Buckets: []float64{0, 5, 10, 25, 50, 100, 200, 500},
+			Namespace: metricsns.Namespace,
+			Name:      "bm25_candidates_scored",
+			Help:      "Number of candidate symbols scored per BM25F query (trigram prefilter set size).",
+			Buckets:   []float64{0, 5, 10, 25, 50, 100, 200, 500},
 		},
 	)
 	bm25QueryFailTotal = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "gocode_bm25_query_failures_total",
-			Help: "Total BM25F lexical-arm failures by stage (fetch, score).",
+			Namespace: metricsns.Namespace,
+			Name:      "bm25_query_failures_total",
+			Help:      "Total BM25F lexical-arm failures by stage (fetch, score).",
 		},
 		[]string{"stage"},
 	)
 	bm25EmptyQueryTotal = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "gocode_bm25_empty_query_total",
-			Help: "Total BM25F queries short-circuited due to empty term set (no DB I/O).",
+			Namespace: metricsns.Namespace,
+			Name:      "bm25_empty_query_total",
+			Help:      "Total BM25F queries short-circuited due to empty term set (no DB I/O).",
 		},
 	)
 )
@@ -79,7 +84,7 @@ func init() {
 // fused via RRF). See plan §strategy-a for the trade-off rationale.
 //
 // Gating: empty terms or candidate-fetch failure → (nil, nil) non-fatal; caller
-// falls back to grep (Phase 4 wiring). DB errors bump gocode_bm25_query_failures_total.
+// falls back to grep (Phase 4 wiring). DB errors bump vaelor_bm25_query_failures_total.
 func (s *Store) BM25Search(ctx context.Context, repoKey, queryText, language string, topK int) ([]KeywordHit, error) {
 	timer := prometheus.NewTimer(bm25QueryDuration)
 	defer timer.ObserveDuration()

@@ -17,6 +17,7 @@ import (
 	"github.com/anatolykoptev/go-kit/sparse"
 
 	"github.com/anatolykoptev/vaelor/internal/ingest"
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/anatolykoptev/vaelor/internal/parser"
 	"github.com/anatolykoptev/vaelor/internal/strutil"
 )
@@ -141,7 +142,7 @@ func WithFileCache(c *kitcache.Cache) PipelineOpt {
 //
 // Sparse embedding is strictly additive: the dense vector is always persisted
 // regardless of sparse outcome. Failures in the sparse leg (embed call or DB
-// write) log at WARN, bump gocode_sparse_embed_failures_total, and leave that
+// write) log at WARN, bump vaelor_sparse_embed_failures_total, and leave that
 // row's sparse_embedding NULL — never blocking dense persistence or SHA advance.
 //
 // VocabSize guard: if e.VocabSize() != 30522 (the sparsevec column dimension),
@@ -334,7 +335,7 @@ func (p *Pipeline) ClaimIndexSlot(repoKey string) (release func(), won bool) {
 // not leak indefinitely.
 //
 // tool is the MCP tool name that triggered this index (e.g. "semantic_search",
-// "code_research"). It labels the gocode_index_cancelled_total counter so
+// "code_research"). It labels the vaelor_index_cancelled_total counter so
 // cancellations are attributable. Callers that do not know the tool should pass
 // "autoindex".
 //
@@ -442,8 +443,8 @@ func shortSHA(sha string) string { return sha[:min(shortSHALen, len(sha))] }
 // former.
 //
 // Side-effects on skip: bumps indexed_at via writeRepoState (liveness), sets
-// gocode_repo_embeddings_present gauge.
-// Side-effects on desync (0 rows, code repo): bumps gocode_repo_state_advanced_with_zero_embeddings_total.
+// vaelor_repo_embeddings_present gauge.
+// Side-effects on desync (0 rows, code repo): bumps vaelor_repo_state_advanced_with_zero_embeddings_total.
 func (p *Pipeline) checkSameSHAFastPath(ctx context.Context, repoKey, root, currentSHA, prevSHA string, prevErr error) (*IndexResult, bool) {
 	if prevErr != nil || prevSHA != currentSHA {
 		return nil, false // not same-SHA — fall through
@@ -461,7 +462,7 @@ func (p *Pipeline) checkSameSHAFastPath(ctx context.Context, repoKey, root, curr
 		// fast path. The gauge is process-local and warmed to 0 at boot, so
 		// without this a dormant contaminated repo (SHA unchanged, stale
 		// paths present) reads ratio=0 — verified-clean — after every
-		// restart. The dry-run refreshes gocode_index_stale_path_ratio
+		// restart. The dry-run refreshes vaelor_index_stale_path_ratio
 		// from the source_path recorded in code_repo_state and deletes
 		// NOTHING. The existing post-parse DELETING reconciliation stays
 		// where it is, no longer gated by the shrink guard (the path
@@ -504,19 +505,20 @@ func (p *Pipeline) checkSameSHAFastPath(ctx context.Context, repoKey, root, curr
 	}
 }
 
-// gocode_index_fastpath_reconcile_total counts same-SHA fast-path dry-run
+// vaelor_index_fastpath_reconcile_total counts same-SHA fast-path dry-run
 // reconciliation attempts by outcome:
 //   - clean:   measured pass with no stale paths
 //   - stale:   measured pass with at least one stale path
 //   - skipped: no measured pass (missing root/source_path, lookup/reconcile error,
 //     or reconciliation disabled)
 //
-// Unlike gocode_index_stale_path_ratio, this counter distinguishes "reconciled
+// Unlike vaelor_index_stale_path_ratio, this counter distinguishes "reconciled
 // clean" from "never reconciled" after a restart.
 var fastPathReconcileTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_index_fastpath_reconcile_total",
-		Help: "Same-SHA fast-path dry-run reconciliation attempts by outcome (clean|stale|skipped).",
+		Namespace: metricsns.Namespace,
+		Name:      "index_fastpath_reconcile_total",
+		Help:      "Same-SHA fast-path dry-run reconciliation attempts by outcome (clean|stale|skipped).",
 	},
 	[]string{fastPathOutcomeLabel},
 )
@@ -1130,7 +1132,7 @@ func (p *Pipeline) embedChunks(ctx context.Context, repoKey, tool string, toEmbe
 // from the dense INSERT. A sparse UPDATE failure:
 //   - does NOT roll back the dense row (the INSERT committed independently)
 //   - logs at WARN
-//   - bumps gocode_sparse_embed_failures_total{stage="write"}
+//   - bumps vaelor_sparse_embed_failures_total{stage="write"}
 //   - leaves that row's sparse_embedding NULL (Phase-5 IS NULL cursor retries later)
 //   - NEVER propagates fatal to embedAndUpsert or IncrementalSync
 //

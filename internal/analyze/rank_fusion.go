@@ -8,6 +8,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/anatolykoptev/vaelor/internal/ranking"
 )
 
@@ -80,13 +81,14 @@ func currentFusionConfig() FusionConfig {
 	return fusionCfg
 }
 
-// gocode_analyze_fusion_mode is a startup gauge (1 for active mode, 0 for
+// vaelor_analyze_fusion_mode is a startup gauge (1 for active mode, 0 for
 // inactive). Operators grep /metrics to confirm the deployed mode matches
 // config without rerunning loadConfig.
 var fusionModeGauge = promauto.NewGaugeVec(
 	prometheus.GaugeOpts{
-		Name: "gocode_analyze_fusion_mode",
-		Help: "Active fusion mode in prioritizeFilesWithScores (1=active, 0=inactive).",
+		Namespace: metricsns.Namespace,
+		Name:      "analyze_fusion_mode",
+		Help:      "Active fusion mode in prioritizeFilesWithScores (1=active, 0=inactive).",
 	},
 	[]string{"mode"},
 )

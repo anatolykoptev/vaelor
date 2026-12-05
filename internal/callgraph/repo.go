@@ -294,7 +294,7 @@ func enrichWithGoTypes(ctx context.Context, root string, cg *CallGraph, symbols 
 //     is warming — the load already succeeded — so callers must NOT stamp
 //     WarmPending, and SHOULD still call ExtractGoImplements (it reuses the
 //     same *LoadResult; skipping it silently drops issue #467's IMPLEMENTS
-//     feature). Bumps gocode_callgraph_gotypes_fallback_total{reason="no_edges"}
+//     feature). Bumps vaelor_callgraph_gotypes_fallback_total{reason="no_edges"}
 //     so this case is no longer invisible.
 //
 //   - (cg, nil): load succeeded with typed call edges; callers merge and mark

@@ -63,7 +63,7 @@ func registerReconcilePaths(server *mcp.Server, deps SemanticDeps) {
 			"DRY-RUN BY DEFAULT: when dry_run is omitted (or true) the tool COUNTS the stale paths and the rows that would be deleted WITHOUT mutating anything — " +
 			"pass dry_run=false to perform the real delete. " +
 			"Idempotent: re-running when clean returns 0 deleted. " +
-			"Progress is observable via gocode_index_stale_path_ratio{repo} on /metrics (port 9897).",
+			"Progress is observable via vaelor_index_stale_path_ratio{repo} on /metrics (port 9897).",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ReconcilePathsInput) (*mcp.CallToolResult, error) {
 		return handleReconcilePaths(ctx, in, deps.Store)
 	})
@@ -77,7 +77,7 @@ func registerReconcilePaths(server *mcp.Server, deps SemanticDeps) {
 // Iterates every repo with a non-empty source_path (reconcilable), then every
 // pathless key (source_path IS NULL OR ”) so each one takes the
 // source_path_empty skip branch and sets
-// gocode_index_stale_path_unmeasured{reason="source_path_empty"}=1 (#714).
+// vaelor_index_stale_path_unmeasured{reason="source_path_empty"}=1 (#714).
 // Pathless keys cannot be reconciled — root-based existence checks need a
 // root — but they must stop reporting a false-clean ratio=0. Aggregates the
 // results into a single text report.

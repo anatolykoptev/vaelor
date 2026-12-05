@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -23,7 +24,7 @@ import (
 // changes nothing:
 //
 //	off     (default) middleware not installed
-//	report  every request is let through but counted in gocode_http_auth_total
+//	report  every request is let through but counted in vaelor_http_auth_total
 //	enforce requests without a valid token get 401
 //
 // DENY BY DEFAULT: every request on the listener is gated except an exact
@@ -48,7 +49,7 @@ import (
 // Rotation: add the new token line, roll clients, drop the old line. The file
 // is re-read when its identity (inode), mtime or size changes, checked every
 // httpAuthReloadEvery. A failed or EMPTY reload keeps the previous set and bumps
-// gocode_http_auth_reload_failures_total, so emptying the file does NOT revoke
+// vaelor_http_auth_reload_failures_total, so emptying the file does NOT revoke
 // anything. Emergency revoke: replace the file with the new token set and
 // recreate the container (a restart loads the file fresh and refuses to boot
 // on a bad one). When the file is bind-mounted into a container, mount its
@@ -91,10 +92,15 @@ const (
 )
 
 // httpAuthExempt lists the only paths that bypass the gate, compared with
-// ==, against r.URL.EscapedPath(). These are exactly the non-/mcp, non-/api
-// routes the server registers: go-mcpserver health probes and /metrics, plus
-// vaelor's own /resolve (host allowlist + rate limit) and /webhook/github
-// (HMAC). Anything not listed here, including unknown paths, is gated.
+// ==, against r.URL.EscapedPath(). These are the non-/mcp, non-/api routes:
+// go-mcpserver health probes, plus vaelor's own /resolve (host allowlist +
+// rate limit) and /webhook/github (HMAC). /metrics is exempt as well even
+// though the MCP listener does not serve it — vaelor never sets
+// mcpserver.Config.Metrics, so /metrics answers 404 here; the real handler is
+// kitmetrics.MetricsHandler on the separate Prometheus listener (PROM_PORT,
+// see buildPromMux in main.go). Keeping it exempt costs nothing and stays
+// correct if go-mcpserver ever registers it. Anything not listed here,
+// including unknown paths, is gated.
 var httpAuthExempt = map[string]struct{}{
 	pathHealth:        {},
 	pathHealthLive:    {},
@@ -107,22 +113,26 @@ var httpAuthExempt = map[string]struct{}{
 var (
 	httpAuthTotal = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "gocode_http_auth_total",
-			Help: "HTTP bearer-auth decisions by route (mcp, api, other) and result (ok, missing, invalid). Counted in report and enforce modes; exempt health/resolve/webhook paths are not counted.",
+			Namespace: metricsns.Namespace,
+			Name:      "http_auth_total",
+			Help:      "HTTP bearer-auth decisions by route (mcp, api, other) and result (ok, missing, invalid). Counted in report and enforce modes; exempt health/resolve/webhook paths are not counted.",
 		},
 		[]string{labelRoute, labelResult},
 	)
 	httpAuthTokensLoaded = promauto.NewGauge(prometheus.GaugeOpts{
-		Name: "gocode_http_auth_tokens_loaded",
-		Help: "Number of bearer tokens currently accepted (0 when HTTP auth is off).",
+		Namespace: metricsns.Namespace,
+		Name:      "http_auth_tokens_loaded",
+		Help:      "Number of bearer tokens currently accepted (0 when HTTP auth is off).",
 	})
 	httpAuthReloadLastSuccess = promauto.NewGauge(prometheus.GaugeOpts{
-		Name: "gocode_http_auth_reload_last_success_timestamp_seconds",
-		Help: "Unix time of the last successful tokens-file load (initial load included).",
+		Namespace: metricsns.Namespace,
+		Name:      "http_auth_reload_last_success_timestamp_seconds",
+		Help:      "Unix time of the last successful tokens-file load (initial load included).",
 	})
 	httpAuthReloadFailures = promauto.NewCounter(prometheus.CounterOpts{
-		Name: "gocode_http_auth_reload_failures_total",
-		Help: "Tokens-file reloads that failed (stat/read error, empty file, short or oversized token); the previous token set stayed active.",
+		Namespace: metricsns.Namespace,
+		Name:      "http_auth_reload_failures_total",
+		Help:      "Tokens-file reloads that failed (stat/read error, empty file, short or oversized token); the previous token set stayed active.",
 	})
 )
 

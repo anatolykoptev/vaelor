@@ -141,7 +141,7 @@ func TestAutoIndex_SkippedBusyIsCounted(t *testing.T) {
 	autoIndex(context.Background(), busyIndexer{fakeIndexer: newFakeIndexer(), busy: "busy"},
 		[]string{root}, keyByName, AutoIndexOpts{Concurrency: 1})
 	if got := testutil.ToFloat64(autoindexSkippedBusyTotal.WithLabelValues("busy")) - before; got != 1 {
-		t.Errorf("gocode_autoindex_skipped_busy_total moved by %v; want 1", got)
+		t.Errorf("vaelor_autoindex_skipped_busy_total moved by %v; want 1", got)
 	}
 }
 

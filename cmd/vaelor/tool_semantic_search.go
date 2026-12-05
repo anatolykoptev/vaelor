@@ -838,7 +838,7 @@ func formatSemanticResultsCounts(input SemanticSearchInput, results []embeddings
 }
 
 // semanticSearchIndexingResponse returns an "indexing" status result and bumps
-// gocode_tool_cold_return_total{tool="semantic_search",status="indexing"} so
+// vaelor_tool_cold_return_total{tool="semantic_search",status="indexing"} so
 // cold-start rates are comparable across tools.
 func semanticSearchIndexingResponse(input SemanticSearchInput, message string) *mcp.CallToolResult {
 	recordToolColdReturn("semantic_search", "indexing")

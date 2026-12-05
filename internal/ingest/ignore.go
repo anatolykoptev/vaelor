@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/anatolykoptev/vaelor/internal/fsutil"
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -19,8 +20,9 @@ import (
 // Cardinality: bounded by the skip-dir set (≤50 series in practice).
 var ingestSkippedDirsTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_ingest_skipped_dirs_total",
-		Help: "Directory subtrees skipped during repo walk, by directory name.",
+		Namespace: metricsns.Namespace,
+		Name:      "ingest_skipped_dirs_total",
+		Help:      "Directory subtrees skipped during repo walk, by directory name.",
 	},
 	[]string{"dir"},
 )

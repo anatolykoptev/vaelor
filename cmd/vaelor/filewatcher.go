@@ -45,7 +45,7 @@ type repoEntry struct {
 // embeddings after a watched edit instead of silently going stale.
 //
 // Graceful degradation (ADR-16): on any watcher failure the function logs a
-// warning, sets gocode_watcher_healthy=0, and returns without crashing the
+// warning, sets vaelor_watcher_healthy=0, and returns without crashing the
 // caller. The MCP server continues to serve with boot-time AutoIndex only.
 //
 // The watcher discovers repos once at startup; new repos are not watched until

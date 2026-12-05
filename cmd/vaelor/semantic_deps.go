@@ -78,7 +78,7 @@ func newSemanticDeps(
 	// (byte-identical to pre-P4 behavior). Token auto-resolved from
 	// EMBED_TOKEN env by go-kit/sparse v2 NewHTTPSparseEmbedder.
 	//
-	// wireSparse also publishes gocode_sparse_embedder_active so a misconfigured
+	// wireSparse also publishes vaelor_sparse_embedder_active so a misconfigured
 	// SPARSE_EMBED_URL (or vocab mismatch) that silently disables the sparse
 	// arm is visible on /metrics (#602), and warns (via warnSparseDisabled) when
 	// the arm is off but a positive sparse weight is set.

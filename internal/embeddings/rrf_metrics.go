@@ -1,11 +1,12 @@
 package embeddings
 
 import (
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
-// gocode_rrf_weights publishes the per-retriever weights deployed for the
+// vaelor_rrf_weights publishes the per-retriever weights deployed for the
 // hybrid MergeRRF fusion. Operators read /metrics to confirm what's actually
 // running matches RRF_WEIGHT_SEMANTIC / RRF_WEIGHT_KEYWORD / RRF_WEIGHT_SPARSE /
 // RRF_WEIGHT_GRAPH / RRF_WEIGHT_HOTSPOT / RRF_WEIGHT_RECENCY env config.
@@ -13,13 +14,14 @@ import (
 // One gauge sample per label value, set once at startup via PublishRRFWeights.
 var rrfWeightsGauge = promauto.NewGaugeVec(
 	prometheus.GaugeOpts{
-		Name: "gocode_rrf_weights",
-		Help: "Per-retriever weights used by MergeRRF (1.0 = unweighted RRF baseline).",
+		Namespace: metricsns.Namespace,
+		Name:      "rrf_weights",
+		Help:      "Per-retriever weights used by MergeRRF (1.0 = unweighted RRF baseline).",
 	},
 	[]string{"retriever"},
 )
 
-// gocode_graph_candidates_total counts graph arm candidates by generator stage:
+// vaelor_graph_candidates_total counts graph arm candidates by generator stage:
 //
 //	pagerank  — high-PageRank symbols matching a query term (sub-arm a).
 //	calls2hop — 2-hop CALLS neighbors of top dense seeds (sub-arm b).
@@ -30,19 +32,21 @@ var rrfWeightsGauge = promauto.NewGaugeVec(
 // first query (mirrors the keywordArmTotal pattern in tool_semantic_search_hybrid.go).
 var graphCandidatesTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_graph_candidates_total",
-		Help: "Total graph-arm candidate symbols produced per generator stage.",
+		Namespace: metricsns.Namespace,
+		Name:      "graph_candidates_total",
+		Help:      "Total graph-arm candidate symbols produced per generator stage.",
 	},
 	[]string{"stage"},
 )
 
-// gocode_graph_arm_duration_seconds measures the wall-clock latency of the
+// vaelor_graph_arm_duration_seconds measures the wall-clock latency of the
 // graph-candidate generation call (covers all three sub-arms end-to-end).
 var graphArmDuration = promauto.NewHistogram(
 	prometheus.HistogramOpts{
-		Name:    "gocode_graph_arm_duration_seconds",
-		Help:    "Latency of the graph-candidate arm (GraphCandidates call) per semantic_search query.",
-		Buckets: prometheus.DefBuckets,
+		Namespace: metricsns.Namespace,
+		Name:      "graph_arm_duration_seconds",
+		Help:      "Latency of the graph-candidate arm (GraphCandidates call) per semantic_search query.",
+		Buckets:   prometheus.DefBuckets,
 	},
 )
 

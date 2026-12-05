@@ -626,7 +626,7 @@ func (s *Store) PreviewOrphanRepoKeys(ctx context.Context) (repoKeys []string, r
 
 // CountOrphanRepoKeys returns the number of distinct repo_keys present in
 // code_embeddings but absent from code_repo_state. Used for the
-// gocode_orphan_repo_keys gauge.
+// vaelor_orphan_repo_keys gauge.
 func (s *Store) CountOrphanRepoKeys(ctx context.Context) (int64, error) {
 	if err := s.EnsureSchema(ctx); err != nil {
 		return 0, err

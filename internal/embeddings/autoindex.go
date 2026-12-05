@@ -36,7 +36,7 @@ type AutoIndexOpts struct {
 	//     that matters);
 	//   - skips repos the loop must not touch (no resolvable git HEAD, never
 	//     indexed, nothing embeddable), counting them in
-	//     gocode_autoindex_loop_skipped_total instead of re-running a full
+	//     vaelor_autoindex_loop_skipped_total instead of re-running a full
 	//     fallback and warning about it every tick;
 	//   - caps the files re-embedded per repo (MaxFilesPerRepo).
 	Periodic bool

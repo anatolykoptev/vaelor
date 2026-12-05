@@ -42,11 +42,11 @@ func forgeMatchLabels(m *dto.Metric, want map[string]string) bool {
 	return true
 }
 
-const metricForgeResolve = "gocode_forge_resolve_total"
+const metricForgeResolve = "vaelor_forge_resolve_total"
 
 func TestForgeResolveCounter_GitHubSuccess(t *testing.T) {
 	// Intentionally not parallel: ExtractSlug increments the global
-	// gocode_forge_resolve_total counter, so before/after delta tests must
+	// vaelor_forge_resolve_total counter, so before/after delta tests must
 	// run sequentially to avoid races with other tests in this package.
 	before := forgeCounterValue(t, metricForgeResolve, map[string]string{"forge": "github", "outcome": "success"})
 	slug, ok := ExtractSlug("https://github.com/owner/repo")

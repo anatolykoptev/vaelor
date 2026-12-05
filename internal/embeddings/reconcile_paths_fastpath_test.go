@@ -10,7 +10,7 @@ package embeddings
 //
 // The fix runs a DRY-RUN reconciliation on the fast path using the
 // source_path recorded in code_repo_state. Dry-run deletes nothing but
-// refreshes gocode_index_stale_path_ratio so a dormant contaminated repo
+// refreshes vaelor_index_stale_path_ratio so a dormant contaminated repo
 // becomes alertable.
 //
 // RED guarantee (anti-vacuous):
@@ -176,15 +176,15 @@ func TestFastPath_DryRunReconcile_CounterOutcomeIncrements(t *testing.T) {
 			tt.prepare(t, store, repo, root)
 
 			p.reconcilePaths = store.ReconcileRepoPaths
-			before := readCounterVec(t, "gocode_index_fastpath_reconcile_total", "outcome", tt.outcome)
+			before := readCounterVec(t, "vaelor_index_fastpath_reconcile_total", "outcome", tt.outcome)
 
 			result, err := p.IncrementalSync(ctx, repo, root)
 			require.NoError(t, err, "same-SHA fast path must succeed")
 			require.Equal(t, IncrementalSyncSkipSHAMatch, result.Mode)
 
-			after := readCounterVec(t, "gocode_index_fastpath_reconcile_total", "outcome", tt.outcome)
+			after := readCounterVec(t, "vaelor_index_fastpath_reconcile_total", "outcome", tt.outcome)
 			assert.Equal(t, before+1, after,
-				"gocode_index_fastpath_reconcile_total{outcome=%q} must increment once on the same-SHA fast path", tt.outcome)
+				"vaelor_index_fastpath_reconcile_total{outcome=%q} must increment once on the same-SHA fast path", tt.outcome)
 		})
 	}
 }
