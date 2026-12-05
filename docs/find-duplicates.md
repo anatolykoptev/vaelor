@@ -57,7 +57,7 @@ The `related` tier is the widest band and the primary noise source; the filter c
 **Harness:** `internal/semhealth/dup_validation_test.go` (build tag `integration`)  
 **Command:**
 ```
-DUP_TEST_DSN=postgresql://vaelor_app:***@127.0.0.1:5432/gocode \
+DUP_TEST_DSN=postgresql://gocode_app:***@127.0.0.1:5432/gocode \
 DUP_TEST_REPO_KEY=code_bb3c1bea \
 GOWORK=off CGO_ENABLED=1 go test -tags=integration -run TestDupValidation -v \
   ./internal/semhealth/...

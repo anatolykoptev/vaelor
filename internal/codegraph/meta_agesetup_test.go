@@ -12,7 +12,7 @@ import (
 
 // TestUpsertMeta_AppliesAgeSetup is a regression test for the bug where
 // code_graph_meta accessors acquired a raw pool connection WITHOUT running
-// ageSetup. code_graph_meta lives in the ag_catalog schema, but the vaelor_app
+// ageSetup. code_graph_meta lives in the ag_catalog schema, but the gocode_app
 // role's default search_path is `"$user", public` (no ag_catalog), so the
 // unqualified upsert failed with 42P01 (undefined_table) and broke every graph
 // rebuild. acquireAGE now applies ageSetup before touching the table.

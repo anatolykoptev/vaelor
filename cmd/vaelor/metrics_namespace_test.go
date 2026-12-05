@@ -66,7 +66,7 @@ func TestMetricOpts_AllSetSharedNamespace(t *testing.T) {
 						t.Errorf("%s: Name %s spells the namespace; use metricsns.Namespace + a bare name", fset.Position(kv.Pos()), lit.Value)
 					}
 				case "Namespace":
-					if s, ok := kv.Value.(*ast.SelectorExpr); ok && s.Sel.Name == "Namespace" {
+					if s, ok := kv.Value.(*ast.SelectorExpr); ok && s.Sel.Name == "Namespace" && isIdent(s.X, "metricsns") {
 						hasNS = true
 					}
 				}
@@ -87,4 +87,9 @@ func TestMetricOpts_AllSetSharedNamespace(t *testing.T) {
 	if checked < 50 {
 		t.Fatalf("only %d metric opts found; walk is broken or the test is vacuous", checked)
 	}
+}
+
+func isIdent(e ast.Expr, name string) bool {
+	id, ok := e.(*ast.Ident)
+	return ok && id.Name == name
 }

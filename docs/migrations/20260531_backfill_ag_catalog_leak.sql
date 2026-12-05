@@ -26,7 +26,7 @@
 --       psql "$DATABASE_URL"  -f this_file   (only PART A is uncommented)
 --       — every statement is schema-qualified, so it is also safe as -U memos.
 --   PART B (DROP): DESTRUCTIVE + IRREVERSIBLE. ag_catalog.code_{repo_state,
---       health_cache} are owned by `memos` (not vaelor_app) — DROP IF EXISTS
+--       health_cache} are owned by `memos` (not gocode_app) — DROP IF EXISTS
 --       does NOT bypass the ownership check, so PART B MUST run as the owner:
 --       psql -U memos -d gocode    (paste PART B only, after PART A verified)
 --
@@ -43,7 +43,7 @@
 
 
 -- #############################################################################
--- ##  PART A — BACKFILL  (run as vaelor_app via $DATABASE_URL; autocommit)    ##
+-- ##  PART A — BACKFILL  (run as gocode_app via $DATABASE_URL; autocommit)    ##
 -- #############################################################################
 
 SET statement_timeout = 0;   -- session-scoped; the HNSW copy needs >30s
