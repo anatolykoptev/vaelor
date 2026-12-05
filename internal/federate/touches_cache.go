@@ -21,10 +21,13 @@ const (
 // than the cache); a value stuck at 0 while federated_cochange is being called
 // would signal the cache is bypassed. Makes the #608 memory-growth fix
 // observable on /metrics.
-var federatedCoChangeCacheSize = promauto.NewGauge(
+var federatedCoChangeCacheSize = promauto.NewGaugeFunc(
 	prometheus.GaugeOpts{
 		Name: "gocode_federated_cochange_cache_size",
 		Help: "Live entry count of the process-global federated co-change touches cache (bounded LRU cap=10, TTL=10m, #608).",
+	},
+	func() float64 {
+		return float64(globalTouchesCache.liveLen())
 	},
 )
 
@@ -39,23 +42,11 @@ type touchesCacheEntry struct {
 type touchesCache struct {
 	mu  sync.Mutex
 	lru *cache.LRU[string, touchesCacheEntry]
-	// onMutate, when set, is called under mu after every cache mutation (set,
-	// TTL-eviction) with the new entry count. Set only on globalTouchesCache to
-	// publish the size gauge; test-local instances leave it nil so they do not
-	// mutate the process-global gauge.
-	onMutate func(size int)
 }
 
 // globalTouchesCache is the process-level touches cache shared across calls.
 var globalTouchesCache = &touchesCache{
 	lru: cache.NewLRU[string, touchesCacheEntry](touchesCacheMaxSize),
-}
-
-func init() {
-	// Wire the size gauge to the production cache only.
-	globalTouchesCache.onMutate = func(size int) {
-		federatedCoChangeCacheSize.Set(float64(size))
-	}
 }
 
 func (c *touchesCache) get(key string) ([]RepoTouch, bool) {
@@ -67,9 +58,6 @@ func (c *touchesCache) get(key string) ([]RepoTouch, bool) {
 	}
 	if time.Since(e.at) > touchesCacheTTL {
 		c.lru.Delete(key)
-		if c.onMutate != nil {
-			c.onMutate(c.lru.Len())
-		}
 		return nil, false
 	}
 	return e.data, true
@@ -79,9 +67,19 @@ func (c *touchesCache) set(key string, data []RepoTouch) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.lru.Set(key, touchesCacheEntry{data: data, at: time.Now()})
-	if c.onMutate != nil {
-		c.onMutate(c.lru.Len())
-	}
+}
+
+// liveLen counts entries whose TTL has not expired. Expired entries may remain
+// physically present until a get or capacity eviction removes them; the gauge
+// counts only live entries so it cannot read stale-high while they await
+// eviction.
+func (c *touchesCache) liveLen() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now()
+	return c.lru.CountIf(func(e touchesCacheEntry) bool {
+		return now.Sub(e.at) <= touchesCacheTTL
+	})
 }
 
 // touchesCacheKey produces a stable per-repo cache key.
