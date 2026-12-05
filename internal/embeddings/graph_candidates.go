@@ -5,11 +5,9 @@ package embeddings
 //
 // GraphCandidates proposes candidates from three sub-generators:
 //
-//	(a) Domain-relevant symbols ranked by PageRank — one AGE round-trip; queries
-//	    symbols whose name OR file contains a query keyword, ordered by pagerank DESC.
-//	    This is the corrected design: start from query-relevant symbols and rank by
-//	    PageRank, rather than starting from the global top-PageRank batch (which is
-//	    generic infrastructure: Write, Error, Close, etc.) and filtering by name.
+//	(a) Query-seeded Personalized PageRank over the symbol CALLS graph — one AGE
+//	    round-trip scans the compact adjacency, seeds symbols whose name OR file
+//	    contains a query keyword, and ranks their weighted call neighbourhood.
 //	(b) 2-hop CALLS neighbors of the strongest dense seeds — bounded by maxHops and
 //	    fanOutCap to prevent combinatorial blow-up on dense call-hubs.
 //	(c) Same-community members of the top dense seed — community is a vertex property
@@ -21,12 +19,14 @@ package embeddings
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
-	"github.com/anatolykoptev/vaelor/internal/strutil"
-
 	"github.com/anatolykoptev/vaelor/internal/graphx"
+	"github.com/anatolykoptev/vaelor/internal/ranking"
+	"github.com/anatolykoptev/vaelor/internal/strutil"
 )
 
 // graphRowColsExt is the number of columns returned by the extended graph arm
@@ -37,9 +37,13 @@ const graphRowColsExt = 4
 // queries that return (name, file, kind).
 const graphRowColsBase = 3
 
-// graphRowColsPR is the number of columns returned by the pagerank sub-arm query
-// (name, file) — kind is not stored alongside pagerank in the Symbol vertex.
-const graphRowColsPR = 2
+const (
+	// personalizedGraphIterations is in the 30-50 convergence range recommended
+	// for Personalized PageRank on larger graphs (Aider/NetworkX use up to 100).
+	personalizedGraphIterations = 40
+	personalizedGraphDamping    = 0.85
+	graphAdjacencyRowCols       = 6
+)
 
 // defaultGraphMaxHops is the hop depth for CALLS traversal (sub-arm b).
 // Kept at 2 per the risk mitigation in the plan — increase only after measuring
@@ -105,16 +109,14 @@ func (o *GraphCandidatesOpts) topK() int {
 // graphName is the AGE graph name (codegraph.GraphNameFor(repoKey)).
 // queryTerms is the list of keywords extracted from the user query.
 // seeds is the ordered dense search results (top-N used for sub-arms b+c).
-// prSignals is used only by the caller (annotateWithPageRank) and is no longer
-// consumed by sub-arm (a) — pass nil or the fetched batch; both are safe.
+// prSignals is retained in the call signature for the existing caller/test
+// seam, but is not consumed here: sub-arm (a) computes query-time PPR from the
+// adjacency scan instead of ordering the pre-fetched static PageRank batch.
 // opts controls hop depth, fan-out, seed count, and topK.
 //
 // Returns nil on any AGE error — the caller falls back to 3-arm behavior.
 // Performance contract: 3 Cypher round-trips maximum (sub-arms a, b, and c).
-// Sub-arm (a) issues one AGE query: symbols whose name/file matches query keywords,
-// ordered by pagerank DESC — a single round-trip that replaces the broken
-// in-memory filter over the global top-200 batch (which yielded 0 hits because
-// the global top-200 are generic infrastructure symbols: Write, Error, Close, etc.).
+// Sub-arm (a) scans the compact symbol/CALLS adjacency in its one round-trip.
 func (e *Expander) GraphCandidates(
 	ctx context.Context,
 	graphName string,
@@ -151,23 +153,17 @@ func buildSeedSet(seeds []SearchResult) map[string]bool {
 	return seen
 }
 
-// graphSubArmPageRank queries AGE for symbols relevant to the query keywords,
-// ranked by pagerank descending. One AGE round-trip.
+// graphSubArmPageRank computes query-seeded Personalized PageRank over the
+// symbol CALLS graph and returns the highest-ranked symbols. One AGE round-trip
+// scans every Symbol with its outgoing CALLS edges; seeds are the symbols whose
+// name OR file contains a query keyword. This replaces ordering query-matched
+// symbols by the index-time unpersonalized s.pagerank value: ranking is now
+// local to the query while still propagating mass to high-centrality callees
+// (Aider's repomap.py pattern).
 //
-// Design rationale: the previous implementation filtered the global top-200 PageRank
-// batch by name-substring match. The top-200 are generic infrastructure symbols
-// (Write, Error, Close, String, …) whose names never overlap with domain-specific
-// query keywords (embed, gate, fusion, rrf, …) — yielding 0 hits on every query.
-//
-// Corrected design: start from query-relevant symbols (name OR file contains a
-// keyword) and rank them by pagerank. This surfaces the most-important symbols
-// among those actually related to the query domain.
-//
-// Keywords are injected as safe OR-joined toLower() CONTAINS predicates. The
-// primary injection guard is lextoken.KeywordTokenize, which upstream reduces
-// query terms to [a-z0-9]+ before they reach here. escapeCypherName provides
-// defense-in-depth for the literal-quote/backslash class, matching the escaping
-// used by graphSubArmCalls and graphSubArmCommunity.
+// The full-graph scan is deliberately bounded by the graph-arm dark launch:
+// GraphCandidates is only called when RRF_WEIGHT_GRAPH > 0. Row count is
+// O(symbols + outgoing CALLS edges), not the Cartesian product.
 func (e *Expander) graphSubArmPageRank(
 	ctx context.Context,
 	graphName string,
@@ -175,53 +171,195 @@ func (e *Expander) graphSubArmPageRank(
 	seen map[string]bool,
 	limit int,
 ) []GraphHit {
-	if len(queryTerms) == 0 {
+	if len(queryTerms) == 0 || limit <= 0 {
 		return nil
 	}
 
-	// Build keyword OR-filter: toLower(s.name) CONTAINS kw OR toLower(s.file) CONTAINS kw.
-	// Terms arrive pre-filtered by lextoken.KeywordTokenize ([a-z0-9]+ only);
-	// escapeCypherName is defense-in-depth for the backslash/quote class.
-	filterParts := make([]string, 0, len(queryTerms))
-	for _, term := range queryTerms {
-		kw := escapeCypherName(strings.ToLower(term))
-		filterParts = append(filterParts,
-			fmt.Sprintf("toLower(s.name) CONTAINS '%s' OR toLower(s.file) CONTAINS '%s'", kw, kw))
-	}
-	keywordFilter := strings.Join(filterParts, " OR ")
-
-	cypher := fmt.Sprintf(
-		`MATCH (s:Symbol) WHERE s.pagerank IS NOT NULL AND (%s) `+
-			`RETURN s.name, s.file ORDER BY s.pagerank DESC LIMIT %d`,
-		keywordFilter, limit,
+	const cols = "name agtype, file agtype, kind agtype, callee_name agtype, callee_file agtype, pagerank agtype"
+	rows := e.execCypherN(ctx, graphName,
+		`MATCH (s:Symbol) OPTIONAL MATCH (s)-[:CALLS]->(b:Symbol) `+
+			`RETURN s.name, s.file, s.kind, b.name, b.file, s.pagerank`,
+		cols,
 	)
+	if len(rows) == 0 {
+		return nil
+	}
 
-	rows := e.execCypherN(ctx, graphName, cypher, "name agtype, file agtype")
+	adj := parseGraphAdjacencyRows(rows)
+	seeds := symbolQuerySeeds(adj.nodes, queryTerms)
+	if len(seeds) == 0 {
+		return nil
+	}
 
-	var hits []GraphHit
+	weighted := ranking.BuildWeightedSymbolGraph(adj.nodes, adj.edges, seeds)
+	scores := ranking.WeightedPersonalizedPageRank(
+		weighted, seeds, personalizedGraphIterations, personalizedGraphDamping,
+	)
+	return rankedGraphHits(scores, adj, seen, limit)
+}
+
+// symbolAdjacency is the in-memory caller→callee adjacency reconstructed from
+// the one AGE scan, plus per-symbol display/tie-break metadata.
+type symbolAdjacency struct {
+	nodes    []ranking.SymbolNode
+	edges    []ranking.SymbolCallEdge
+	kinds    map[string]string
+	staticPR map[string]float64
+}
+
+func parseGraphAdjacencyRows(rows [][]string) symbolAdjacency {
+	nodesByKey := make(map[string]ranking.SymbolNode)
+	kinds := make(map[string]string)
+	staticPR := make(map[string]float64)
+	edges := make([]ranking.SymbolCallEdge, 0, len(rows))
+
 	for _, row := range rows {
-		if len(hits) >= limit {
-			break
-		}
-		if len(row) < graphRowColsPR {
+		if len(row) < graphAdjacencyRowCols {
 			continue
 		}
 		name := strutil.UnquoteAgtype(row[0])
 		file := strutil.UnquoteAgtype(row[1])
+		kind := strutil.UnquoteAgtype(row[2])
+		if isNullAgtype(kind) {
+			kind = ""
+		}
+		if isNullAgtype(name) || isNullAgtype(file) {
+			continue
+		}
+
+		key := ranking.SymbolKey(name, file)
+		nodesByKey[key] = ranking.SymbolNode{Name: name, File: file}
+		kinds[key] = kind
+		staticPR[key] = parseAgtypeFloat(row[5])
+
+		calleeName := strutil.UnquoteAgtype(row[3])
+		calleeFile := strutil.UnquoteAgtype(row[4])
+		if isNullAgtype(calleeName) || isNullAgtype(calleeFile) {
+			continue
+		}
+		edges = append(edges, ranking.SymbolCallEdge{
+			CallerName: name, CallerFile: file,
+			CalleeName: calleeName, CalleeFile: calleeFile,
+		})
+		calleeKey := ranking.SymbolKey(calleeName, calleeFile)
+		if _, ok := nodesByKey[calleeKey]; !ok {
+			nodesByKey[calleeKey] = ranking.SymbolNode{Name: calleeName, File: calleeFile}
+		}
+	}
+
+	nodes := make([]ranking.SymbolNode, 0, len(nodesByKey))
+	for _, node := range nodesByKey {
+		nodes = append(nodes, node)
+	}
+	return symbolAdjacency{nodes: nodes, edges: edges, kinds: kinds, staticPR: staticPR}
+}
+
+type scoredGraphHit struct {
+	hit      GraphHit
+	score    float64
+	staticPR float64
+}
+
+func rankedGraphHits(
+	scores map[string]float64,
+	adj symbolAdjacency,
+	seen map[string]bool,
+	limit int,
+) []GraphHit {
+	scored := make([]scoredGraphHit, 0, len(scores))
+	for key, score := range scores {
+		if score <= 0 {
+			continue
+		}
+		name, file := ranking.SplitSymbolKey(key)
 		if name == "" || file == "" {
 			continue
 		}
-		key := file + ":" + name
-		if seen[key] {
+		dedupKey := file + ":" + name
+		if seen[dedupKey] {
 			continue
 		}
-		seen[key] = true
-		hits = append(hits, GraphHit{
-			FilePath:   file,
-			SymbolName: name,
+		scored = append(scored, scoredGraphHit{
+			hit: GraphHit{
+				FilePath:   file,
+				SymbolName: name,
+				SymbolKind: adj.kinds[key],
+			},
+			score:    score,
+			staticPR: adj.staticPR[key],
 		})
 	}
+	sort.SliceStable(scored, func(i, j int) bool {
+		if scored[i].score != scored[j].score {
+			return scored[i].score > scored[j].score
+		}
+		if scored[i].staticPR != scored[j].staticPR {
+			return scored[i].staticPR > scored[j].staticPR
+		}
+		if scored[i].hit.FilePath != scored[j].hit.FilePath {
+			return scored[i].hit.FilePath < scored[j].hit.FilePath
+		}
+		return scored[i].hit.SymbolName < scored[j].hit.SymbolName
+	})
+
+	hits := make([]GraphHit, 0, min(limit, len(scored)))
+	for _, item := range scored {
+		if len(hits) >= limit {
+			break
+		}
+		key := item.hit.FilePath + ":" + item.hit.SymbolName
+		seen[key] = true
+		hits = append(hits, item.hit)
+	}
 	return hits
+}
+
+// symbolQuerySeeds marks symbols whose name or file contains any query term.
+// The matching rule intentionally mirrors the previous Cypher keyword filter;
+// unlike that filter, these symbols are personalization seeds rather than the
+// only symbols allowed in the result.
+func symbolQuerySeeds(nodes []ranking.SymbolNode, queryTerms []string) map[string]float64 {
+	terms := make([]string, 0, len(queryTerms))
+	for _, term := range queryTerms {
+		if term = strings.ToLower(term); term != "" {
+			terms = append(terms, term)
+		}
+	}
+	if len(terms) == 0 {
+		return nil
+	}
+
+	seeds := make(map[string]float64)
+	for _, node := range nodes {
+		lowerName := strings.ToLower(node.Name)
+		lowerFile := strings.ToLower(node.File)
+		for _, term := range terms {
+			if strings.Contains(lowerName, term) || strings.Contains(lowerFile, term) {
+				seeds[ranking.SymbolKey(node.Name, node.File)] = ranking.QuerySeedPersonalizationWeight
+				break
+			}
+		}
+	}
+	return seeds
+}
+
+// isNullAgtype reports empty, openCypher-null, and SQL-stringified NULL forms.
+func isNullAgtype(v string) bool {
+	return v == "" || v == "null" || v == "<nil>"
+}
+
+// parseAgtypeFloat parses a numeric agtype value; null and malformed values
+// are zero so they only lose tie-breaks.
+func parseAgtypeFloat(raw string) float64 {
+	v := strutil.UnquoteAgtype(raw)
+	if isNullAgtype(v) {
+		return 0
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil {
+		return 0
+	}
+	return f
 }
 
 // graphSubArmCalls runs a CALLS*1..N Cypher query for the top-N dense seeds,

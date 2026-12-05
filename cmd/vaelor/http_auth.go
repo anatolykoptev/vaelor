@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -360,7 +361,14 @@ func (a *httpAuth) logReport(r *http.Request, route, result string) {
 	if len(ua) > httpAuthMaxUALen {
 		ua = ua[:httpAuthMaxUALen]
 	}
-	if !a.limiter.allow(r.RemoteAddr + "|" + ua + "|" + route + "|" + result) {
+	// Key the limiter on the caller's IP, not ip:port — every new TCP
+	// connection gets a fresh ephemeral port, so the port must not widen
+	// the key (the full RemoteAddr stays in the log line).
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	if !a.limiter.allow(host + "|" + ua + "|" + route + "|" + result) {
 		return
 	}
 	slog.Warn("http auth: request without a valid token (report mode)",

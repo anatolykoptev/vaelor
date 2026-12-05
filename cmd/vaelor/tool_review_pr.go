@@ -9,11 +9,17 @@ import (
 	"strings"
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
+	"github.com/anatolykoptev/vaelor/internal/callgraph"
 	"github.com/anatolykoptev/vaelor/internal/codegraph"
+	"github.com/anatolykoptev/vaelor/internal/forge"
 	"github.com/anatolykoptev/vaelor/internal/learnings"
 	"github.com/anatolykoptev/vaelor/internal/review"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// reviewPRBuildFromRepo is the production seam for callgraph.BuildFromRepo;
+// handler-level tests can override it to avoid heavy parsing.
+var reviewPRBuildFromRepo = callgraph.BuildFromRepo
 
 // ReviewPRInput is the unified input for the review_pr tool.
 // When DryRun is true (the default) the review is returned without
@@ -45,6 +51,7 @@ func registerReviewPR(server *mcp.Server, _ Config, deps analyze.Deps, graphStor
 		Description: "Review a pull request: fetches PR metadata and diff, " +
 			"then runs differential impact analysis on all changes. " +
 			"Returns changed symbols, blast radius, untested code, and risk guidance. " +
+			"Use suggest_reviewers to rank reviewers for changed files. " +
 			"impacted_symbols is capped to the top " + strconv.Itoa(maxReviewImpacted) +
 			" entries by default (ranked by impact distance then confidence); " +
 			"set full_impact=true for the complete list. " +
@@ -115,12 +122,14 @@ func handleReviewPR(ctx context.Context, input ReviewPRInput, deps analyze.Deps,
 	}
 
 	result, err := review.DeltaReview(ctx, review.DeltaInput{
-		Root:     analysisRoot,
-		Base:     base,
-		Head:     head,
-		Depth:    depth,
-		Language: input.Language,
-		OxCodes:  deps.OxCodes,
+		Root:             analysisRoot,
+		Base:             base,
+		Head:             head,
+		Depth:            depth,
+		Language:         input.Language,
+		OxCodes:          deps.OxCodes,
+		BuildCallGraph:   reviewPRBuildFromRepo,
+		TempAnalysisRoot: analysisRoot != root,
 	})
 	if err != nil {
 		return errResult(fmt.Sprintf("review: %s", err)), nil
@@ -196,7 +205,7 @@ type dryRunLearningsStore interface {
 // and appends "prior review" suggestions for any matching earlier findings.
 // Best-effort: lookup and upsert errors are swallowed.
 func recordDryRunLearnings(ctx context.Context, store dryRunLearningsStore, input ReviewPRInput, result *review.DeltaResult) {
-	slug := input.Repo
+	slug := forge.RepoKey(input.Repo)
 	for _, cs := range result.ChangedSymbols {
 		if cs.Symbol == nil {
 			continue
@@ -212,7 +221,7 @@ func recordDryRunLearnings(ctx context.Context, store dryRunLearningsStore, inpu
 			Repo: slug, Symbol: cs.Symbol.Name,
 			RiskLevel: result.Risk.RiskLevel,
 			Flag:      strings.Join(result.Risk.Flags, ";"),
-			PRURL:     fmt.Sprintf("https://github.com/%s/pull/%d", slug, input.PR),
+			PRURL:     forge.PRURL(input.Repo, input.PR),
 		})
 	}
 }

@@ -2,11 +2,12 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"sync"
 
-	"github.com/anatolykoptev/vaelor/internal/forge"
 	"github.com/anatolykoptev/vaelor/internal/websearch"
 )
 
@@ -53,11 +54,11 @@ func webSearchMultiQuery(ctx context.Context, query string, client *websearch.Cl
 			}
 			var hits []repoHit
 			for _, r := range results {
-				owner, repo, ok := forge.ExtractOwnerRepo(r.URL)
+				owner, repo, rootURL, ok := normalizeWebHitURL(r.URL)
 				if !ok {
 					continue
 				}
-				hits = append(hits, repoHit{Owner: owner, Repo: repo, URL: r.URL})
+				hits = append(hits, repoHit{Owner: owner, Repo: repo, URL: rootURL})
 			}
 			mu.Lock()
 			all = append(all, hits...)
@@ -67,6 +68,61 @@ func webSearchMultiQuery(ctx context.Context, query string, client *websearch.Cl
 	wg.Wait()
 
 	return all
+}
+
+// normalizeWebHitURL reduces a web search result URL to its repository root.
+// GitHub URLs keep only the owner/repo segments — issue, pull, file, and tree
+// paths are path noise. GitLab URLs keep the full subgroup path, dropping
+// anything after GitLab's "-/" internal separator (blob, tree, issues, ...).
+// Returns ok=false when no repository root can be determined.
+func normalizeWebHitURL(rawURL string) (owner, repo, rootURL string, ok bool) {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "", "", "", false
+	}
+	host := u.Hostname()
+	if host != "github.com" && host != "gitlab.com" {
+		return "", "", "", false
+	}
+	path := strings.Trim(u.Path, "/")
+	path = strings.TrimSuffix(path, ".git")
+	if path == "" {
+		return "", "", "", false
+	}
+	if host == "github.com" {
+		return githubRepoRoot(u, path)
+	}
+	return gitlabRepoRoot(u, path)
+}
+
+// githubRepoRoot extracts owner/repo from a github.com path, keeping only the
+// first two segments. Everything after them (issues, pulls, blob, tree, ...)
+// is path noise.
+func githubRepoRoot(u *url.URL, path string) (owner, repo, rootURL string, ok bool) {
+	segments := strings.Split(path, "/")
+	if len(segments) < 2 || segments[0] == "" || segments[1] == "" {
+		return "", "", "", false
+	}
+	owner, repo = segments[0], segments[1]
+	return owner, repo, fmt.Sprintf("%s://%s/%s/%s", u.Scheme, u.Host, owner, repo), true
+}
+
+// gitlabRepoRoot keeps the full subgroup path (group/subgroup/repo), dropping
+// anything after the "-/" internal separator.
+func gitlabRepoRoot(u *url.URL, path string) (owner, repo, rootURL string, ok bool) {
+	if idx := strings.Index(path, "/-/"); idx >= 0 {
+		path = path[:idx]
+	}
+	segments := strings.Split(path, "/")
+	if len(segments) < 2 {
+		return "", "", "", false
+	}
+	repo = segments[len(segments)-1]
+	owner = strings.Join(segments[:len(segments)-1], "/")
+	if owner == "" || repo == "" {
+		return "", "", "", false
+	}
+	return owner, repo, fmt.Sprintf("%s://%s/%s", u.Scheme, u.Host, path), true
 }
 
 // relaxQuery generates progressively simpler subqueries from the original.

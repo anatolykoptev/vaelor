@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log/slog"
 	"math"
 	"path/filepath"
 	"strings"
@@ -40,14 +41,7 @@ func renderLadder(ladder mcpmeta.Ladder, toolName, outputDir string, budget int)
 	// Invariant 3: reserve headroom for the file pointer before picking a
 	// rung. The reserve is an upper bound on the pointer length; it is only
 	// charged when outputDir is set (no file-save possible otherwise).
-	reserve := 0
-	if outputDir != "" {
-		reserve = fileSavePointerUpperBound(toolName, outputDir)
-	}
-	effectiveBudget := budget - reserve
-	if effectiveBudget < mcpmeta.MinBudget {
-		effectiveBudget = mcpmeta.MinBudget
-	}
+	effectiveBudget := ladderEffectiveBudget(toolName, outputDir, budget)
 	// Invariant 5: PickFitting renders rung 1 at most once and returns it as
 	// `full`; the file-save path uses `full` without re-rendering.
 	body, full, rung := mcpmeta.PickFitting(ladder, effectiveBudget)
@@ -67,9 +61,31 @@ func renderLadder(ladder mcpmeta.Ladder, toolName, outputDir string, budget int)
 			if ptr := fileSavePointer(len(full), path); len(body)+len(ptr) <= budget {
 				body += ptr
 			}
+		} else {
+			slog.Warn("ladder: failed to spill result to file",
+				slog.String("tool", toolName),
+				slog.String("output_dir", outputDir))
 		}
 	}
 	return body
+}
+
+// ladderEffectiveBudget is the budget PickFitting enforces inside
+// renderLadder: budget minus the file-pointer reserve (invariant 3), floored
+// at mcpmeta.MinBudget. Extracted so a caller that needs to predict whether
+// a rendering can fit (e.g. impact_analysis's lazy narrative probe, #731)
+// measures against the SAME budget the ladder will enforce — a hand-copy
+// would drift the first time the reserve logic changes.
+func ladderEffectiveBudget(toolName, outputDir string, budget int) int {
+	reserve := 0
+	if outputDir != "" {
+		reserve = fileSavePointerUpperBound(toolName, outputDir)
+	}
+	effectiveBudget := budget - reserve
+	if effectiveBudget < mcpmeta.MinBudget {
+		effectiveBudget = mcpmeta.MinBudget
+	}
+	return effectiveBudget
 }
 
 // fileSavePointerUpperBound returns a safe upper bound on the byte length of

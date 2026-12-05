@@ -65,6 +65,11 @@ type RepoMeta struct {
 	// last_activity_at). Empty when the forge does not report it.
 	PushedAt string `json:"pushed_at"`
 
+	// PushedAtIsActivity is true when PushedAt is a last-activity timestamp
+	// (it also moves on issues, merge requests and comments) rather than a
+	// push time. Set by the forge that maps the field.
+	PushedAtIsActivity bool `json:"-"`
+
 	// Topics are the repository topics/tags.
 	Topics []string `json:"topics"`
 
@@ -156,7 +161,6 @@ type RepoSearchResult struct {
 	Stars       int
 	Language    string
 	Topics      []string
-	LastPush    string
 	Archived    bool
 	HTMLURL     string
 }

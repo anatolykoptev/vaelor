@@ -78,10 +78,10 @@ func (v *routeVerifier) Verify(_ context.Context, a, b FilePair) ([]Evidence, er
 			if !isServerClientPair(x, y) {
 				continue
 			}
-			if routeKey(x) != routeKey(y) {
+			if routes.RouteKey(x) != routes.RouteKey(y) {
 				continue
 			}
-			k := routeKey(x)
+			k := routes.RouteKey(x)
 			if seen[k] {
 				continue
 			}
@@ -96,12 +96,6 @@ func (v *routeVerifier) Verify(_ context.Context, a, b FilePair) ([]Evidence, er
 		}
 	}
 	return ev, nil
-}
-
-// routeKey is method + normalized path, matching the compare.routeKey convention.
-// NormalizePath collapses :id/{id} → * and strips host.
-func routeKey(r routes.Route) string {
-	return r.Method + " " + routes.NormalizePath(r.Path)
 }
 
 // routesOf reads + extracts routes for a file, cached per (root, rel).

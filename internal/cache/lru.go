@@ -69,3 +69,14 @@ func (c *LRU[K, V]) Delete(key K) {
 func (c *LRU[K, V]) Len() int {
 	return c.order.Len()
 }
+
+// CountIf returns the number of entries whose value satisfies pred.
+func (c *LRU[K, V]) CountIf(pred func(V) bool) int {
+	n := 0
+	for _, el := range c.entries {
+		if pred(el.Value.(*lruEntry[K, V]).value) {
+			n++
+		}
+	}
+	return n
+}

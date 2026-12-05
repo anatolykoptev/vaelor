@@ -483,8 +483,8 @@ func handleSemanticHits(
 		})
 	}
 
-	// Fetch TopPageRank batch once — reused by both the graph-candidate arm (sub-arm a)
-	// and annotateWithPageRank. A single batch query per request regardless of arm weight;
+	// Fetch TopPageRank batch once for annotateWithPageRank. The query-time PPR
+	// graph arm scans its own adjacency and does not consume this batch.
 	// annotateWithPageRank is always called, so this fetch is never wasted.
 	var prSignals []graphx.Signal
 	if deps.AnalyzeDeps.Graph != nil {
@@ -496,7 +496,6 @@ func handleSemanticHits(
 
 	// Graph-candidate arm (Phase 1 dark-launch): only called when RRF_WEIGHT_GRAPH > 0.
 	// At weight 0 (default) this block is skipped → ZERO added hot-path latency.
-	// prSignals already fetched above — sub-arm (a) is free (no extra AGE round-trip).
 	// Empty graph arm + weight 0.0 → byte-identical output (WeightedRRF math, verified
 	// by TestMergeRRF_EmptyGraphArmIdentical). Graceful nil on any AGE error.
 	var graphHits []embeddings.GraphHit
@@ -520,8 +519,9 @@ func handleSemanticHits(
 
 // runGraphArm generates graph-arm candidates for MergeRRF.
 // Only called when deps.RRFWeights.Graph > 0 (dark-launch gate).
-// prSignals is the already-fetched TopPageRank batch from handleSemanticHits —
-// sub-arm (a) reuses it for free (zero additional AGE round-trips).
+// prSignals is the already-fetched TopPageRank batch from handleSemanticHits.
+// It is retained in the graph-candidate seam signature for compatibility, but
+// query-time PPR does not consume it; the caller uses it for result annotation.
 // Non-fatal: any AGE error inside GraphCandidates returns nil.
 func runGraphArm(
 	ctx context.Context,

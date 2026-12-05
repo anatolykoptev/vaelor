@@ -26,6 +26,20 @@ func buildLargeImpacted(n int) []review.ImpactedSymbol {
 	return out
 }
 
+// TestBuildDeltaXML_NoWarningsOmitsElement keeps the warm path byte-identical:
+// an empty warnings channel must not materialize even an empty <warnings>
+// element in review XML.
+func TestBuildDeltaXML_NoWarningsOmitsElement(t *testing.T) {
+	resp := buildDeltaXML(&review.DeltaResult{})
+	data, err := xml.Marshal(resp)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(data), "<warnings") {
+		t.Fatalf("warm path must omit warnings element, got: %s", firstN(string(data), 300))
+	}
+}
+
 // TestCapImpactedSymbols_DefaultCapsTo50WithHonestMarker builds a 300-entry
 // impacted list (the shape #391 dogfooding hit on a real multi-day delta) and
 // asserts the default response caps to maxReviewImpacted, reports the TRUE

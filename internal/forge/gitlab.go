@@ -124,16 +124,17 @@ func (g *GitLabForge) FetchRepoMeta(ctx context.Context, slug string) (_ *RepoMe
 	}
 
 	return &RepoMeta{
-		FullName:      raw.PathWithNamespace,
-		Description:   raw.Description,
-		DefaultBranch: raw.DefaultBranch,
-		Stars:         raw.StarCount,
-		Forks:         raw.ForksCount,
-		CloneURL:      raw.HTTPURLToRepo,
-		Private:       raw.Visibility != "public",
-		PushedAt:      raw.LastActivityAt,
-		Topics:        raw.Topics,
-		Archived:      raw.Archived,
+		FullName:           raw.PathWithNamespace,
+		Description:        raw.Description,
+		DefaultBranch:      raw.DefaultBranch,
+		Stars:              raw.StarCount,
+		Forks:              raw.ForksCount,
+		CloneURL:           raw.HTTPURLToRepo,
+		Private:            raw.Visibility != "public",
+		PushedAt:           raw.LastActivityAt,
+		PushedAtIsActivity: true,
+		Topics:             raw.Topics,
+		Archived:           raw.Archived,
 	}, nil
 }
 

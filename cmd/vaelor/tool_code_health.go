@@ -80,7 +80,8 @@ func registerCodeHealth(server *mcp.Server, cfg Config, deps analyze.Deps, semDe
 			"(complexity, test coverage, docs, error handling, " +
 			"dependency freshness, vulnerability security via OSV), " +
 			"maintenance hotspots, type relationships, and prioritized " +
-			"recommendations with estimated score impact. No LLM — " +
+			"recommendations with estimated score impact. " +
+			"For per-file granularity, use get_file_health. No LLM — " +
 			"fast, static analysis with registry version and CVE checks.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input CodeHealthInput) (*mcp.CallToolResult, error) {
 		if input.Repo == "" {

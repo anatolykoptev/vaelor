@@ -8,10 +8,15 @@ import (
 	"strings"
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
+	"github.com/anatolykoptev/vaelor/internal/callgraph"
 	"github.com/anatolykoptev/vaelor/internal/codegraph"
 	"github.com/anatolykoptev/vaelor/internal/review"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// reviewDeltaBuildFromRepo is the production seam for callgraph.BuildFromRepo;
+// handler-level tests can override it to avoid heavy parsing.
+var reviewDeltaBuildFromRepo = callgraph.BuildFromRepo
 
 type ReviewDeltaInput struct {
 	Repo            string `json:"repo" jsonschema:"Repository: GitHub slug (owner/repo), full URL, or absolute local host path"`
@@ -36,6 +41,7 @@ func registerReviewDelta(server *mcp.Server, _ Config, deps analyze.Deps, graphS
 		Description: "Analyze changes between two git refs and compute differential impact. " +
 			"Returns changed files, changed symbols, impacted downstream symbols, " +
 			"untested changes, and risk guidance. " +
+			"Use suggest_reviewers to rank reviewers for changed files. " +
 			"Ideal for pre-merge review: shows blast radius of a branch's changes. " +
 			"Set head= to shape the DIFF as base..head; when head differs from the " +
 			"current checkout, impacted-symbol analysis runs against an isolated " +
@@ -68,9 +74,14 @@ type xmlDeltaResponse struct {
 	ImpactedSymbols xmlImpactedList    `xml:"impacted_symbols"`
 	Snippets        []xmlSnippet       `xml:"snippets>snippet,omitempty"`
 	Quality         *xmlQualitySignals `xml:"quality,omitempty"`
+	Warnings        *xmlWarnings       `xml:"warnings,omitempty"`
 	// Verdict is populated only by review_pr (via deriveVerdict); review_delta
 	// leaves it nil so omitempty suppresses the element for that tool.
 	Verdict *xmlVerdict `xml:"verdict,omitempty"`
+}
+
+type xmlWarnings struct {
+	Items []string `xml:"warning"`
 }
 
 type xmlChangedFile struct {
@@ -167,15 +178,17 @@ func handleReviewDelta(ctx context.Context, input ReviewDeltaInput, deps analyze
 	}
 
 	result, err := review.DeltaReview(ctx, review.DeltaInput{
-		Root:            root,
-		AnalysisRoot:    analysisRoot,
-		Base:            input.Base,
-		Head:            input.Head,
-		Depth:           depth,
-		Language:        input.Language,
-		IncludeSnippets: !input.ExcludeSnippets,
-		OxCodes:         deps.OxCodes,
-		PathRewrite:     makePathRewrite(deps.PathMappings),
+		Root:             root,
+		AnalysisRoot:     analysisRoot,
+		TempAnalysisRoot: analysisRoot != root,
+		Base:             input.Base,
+		Head:             input.Head,
+		Depth:            depth,
+		Language:         input.Language,
+		IncludeSnippets:  !input.ExcludeSnippets,
+		OxCodes:          deps.OxCodes,
+		PathRewrite:      makePathRewrite(deps.PathMappings),
+		BuildCallGraph:   reviewDeltaBuildFromRepo,
 	})
 	if err != nil {
 		return errResult(fmt.Sprintf("delta review: %s", err)), nil
@@ -335,6 +348,9 @@ func buildDeltaXML(r *review.DeltaResult) xmlDeltaResponse {
 	resp := xmlDeltaResponse{
 		Tool: "review_delta",
 		Tier: r.Tier,
+	}
+	if len(r.Warnings) > 0 {
+		resp.Warnings = &xmlWarnings{Items: append([]string(nil), r.Warnings...)}
 	}
 
 	for _, f := range r.ChangedFiles {

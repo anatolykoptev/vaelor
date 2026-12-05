@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"sync/atomic"
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
 	"github.com/anatolykoptev/vaelor/internal/codegraph"
@@ -310,6 +311,7 @@ func buildCodeSearchInput(input CodeSearchInput, root string) codesearch.SearchI
 // formatCodeSearchXML builds the XML response for code_search results.
 // mappings is used to reverse-translate container-internal paths to host paths.
 func formatCodeSearchXML(input CodeSearchInput, matches []codesearch.SearchMatch, mappings []analyze.PathMapping) xmlSearchResponse {
+	countSearchRender()
 	resp := xmlSearchResponse{
 		Search: xmlSearch{
 			Pattern: input.Pattern,
@@ -339,6 +341,7 @@ func formatCodeSearchXML(input CodeSearchInput, matches []codesearch.SearchMatch
 // second rung of the progressive-shortening ladder. The match line itself
 // (file, line, text) is preserved so the agent still sees every hit.
 func formatCodeSearchXMLNoContext(input CodeSearchInput, matches []codesearch.SearchMatch, mappings []analyze.PathMapping) xmlSearchResponse {
+	countSearchRender()
 	resp := xmlSearchResponse{
 		Search: xmlSearch{
 			Pattern: input.Pattern,
@@ -384,6 +387,7 @@ type xmlFileCount struct {
 // Files are ordered by descending match count (the same density ranking the
 // full result uses), so the hottest files surface first.
 func formatCodeSearchXMLSummary(input CodeSearchInput, matches []codesearch.SearchMatch, mappings []analyze.PathMapping) xmlSearchSummaryResponse {
+	countSearchRender()
 	counts := make(map[string]int, len(matches))
 	order := make([]string, 0, len(matches))
 	for _, m := range matches {
@@ -409,6 +413,30 @@ func formatCodeSearchXMLSummary(input CodeSearchInput, matches []codesearch.Sear
 			Files:   len(order),
 			Counts:  items,
 		},
+	}
+}
+
+// codeSearchRenderCount is a test-only seam for the render-count laziness
+// assertion. Nil in production (zero overhead); tests set it to an int64
+// counter that countSearchRender increments via atomic.AddInt64. The test then
+// asserts EXACTLY ONE increment when rung 1 fits — proving the unreached rungs
+// were never rendered. The increment MUST live at the start of each rung's
+// formatter (formatCodeSearchXML*), not inside the rung closures and not in
+// marshalSearchXML: PickFitting only calls the closure it reaches, so a
+// closure-level spy cannot tell lazy from eager rendering; and a marshal-level
+// spy misses the hoist mutation — formatCodeSearchXMLSummary(...) moved above
+// the ladder while its marshalSearchXML(...) call stays in the closure —
+// because formatting (the per-file summary, the sort, the XML item
+// allocation) is the expensive part the laziness invariant exists to skip.
+// Counting where formatting starts makes the test observe response
+// construction as it starts, wherever it happens.
+var codeSearchRenderCount *int64
+
+// countSearchRender increments the render-count seam when a test has armed
+// it. Called at the start of each ladder rung's formatter.
+func countSearchRender() {
+	if codeSearchRenderCount != nil {
+		atomic.AddInt64(codeSearchRenderCount, 1)
 	}
 }
 

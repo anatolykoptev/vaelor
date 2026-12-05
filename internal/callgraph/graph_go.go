@@ -86,12 +86,30 @@ func (g *goResolver) scope(file string) *goFileScope {
 }
 
 func readGoScope(file string) *goFileScope {
-	src, err := fsutil.ReadRepoFilePrefix(filepath.Dir(file), filepath.Base(file), goHeaderLimit)
+	dir := filepath.Dir(file)
+	base := filepath.Base(file)
+	src, err := fsutil.ReadRepoFilePrefix(dir, base, goHeaderLimit)
 	if err != nil {
 		return nil
 	}
+	if sc := parseGoScope(src); sc != nil {
+		return sc
+	}
+	// The prefix may end before the package clause (a leading comment longer
+	// than the header limit). Retry the header parse bounded by the source-size
+	// limit; files that still fail stay unreadable.
+	src, err = fsutil.ReadRepoFilePrefix(dir, base, maxFileBytes)
+	if err != nil {
+		return nil
+	}
+	return parseGoScope(src)
+}
+
+// parseGoScope returns the file's header scope, or nil when the package clause
+// is not reached (a truncated prefix or a genuinely unreadable header).
+func parseGoScope(src []byte) *goFileScope {
 	f, err := goparser.ParseFile(token.NewFileSet(), "", src, goparser.ImportsOnly)
-	if f == nil || f.Name == nil {
+	if f == nil || f.Name == nil || f.Name.Name == "" {
 		_ = err
 		return nil
 	}
@@ -182,8 +200,9 @@ func (g *goResolver) resolve(cs *parser.CallSite) *parser.Symbol {
 }
 
 // resolveDotImported resolves a bare identifier through `import . "pkg"`: the
-// exported functions of the imported packages are in file scope. Resolves only
-// when exactly one dot-imported package declares the name.
+// exported functions of the imported packages are in file scope. Within each
+// dot-imported package the candidate with the longest import-path suffix wins;
+// the name resolves only when exactly one package yields a non-ambiguous best.
 func (g *goResolver) resolveDotImported(cs *parser.CallSite, scope *goFileScope) *parser.Symbol {
 	if scope == nil || !isExported(cs.Name) {
 		return nil
@@ -193,15 +212,36 @@ func (g *goResolver) resolveDotImported(cs *parser.CallSite, scope *goFileScope)
 		if imp.alias != goDotImport {
 			continue
 		}
+		best := 0
+		ambiguous := false
+		var impHit *parser.Symbol
 		for _, sym := range g.byName[cs.Name] {
-			if sym.Kind != parser.KindFunction || !dirMatchesImport(filepath.Dir(sym.File), imp.path) {
+			if sym.Kind != parser.KindFunction {
 				continue
 			}
-			if hit != nil && hit != sym {
-				return nil
+			score := dirImportSuffixLen(filepath.Dir(sym.File), imp.path)
+			if score == 0 {
+				continue
 			}
-			hit = sym
+			switch {
+			case score > best:
+				best = score
+				impHit = sym
+				ambiguous = false
+			case score == best && impHit != sym:
+				ambiguous = true
+			}
 		}
+		if ambiguous {
+			return nil
+		}
+		if impHit == nil {
+			continue
+		}
+		if hit != nil && hit != impHit {
+			return nil
+		}
+		hit = impHit
 	}
 	return hit
 }
@@ -213,74 +253,93 @@ func (g *goResolver) resolveQualified(cs *parser.CallSite, scope *goFileScope) *
 	cands := g.byName[cs.Name]
 
 	if scope != nil {
+		best := 0
+		ambiguous := false
 		var hit *parser.Symbol
 		for _, sym := range cands {
-			if sym.Kind != parser.KindFunction || g.samePackage(cs, sym) || !g.importNames(scope, sym, cs.Receiver) {
+			if sym.Kind != parser.KindFunction || g.samePackage(cs, sym) {
 				continue
 			}
-			if hit != nil {
-				return nil
+			score := g.importNameScore(scope, sym, cs.Receiver)
+			if score == 0 {
+				continue
 			}
-			hit = sym
+			switch {
+			case score > best:
+				best = score
+				hit = sym
+				ambiguous = false
+			case score == best && hit != sym:
+				ambiguous = true
+			}
 		}
 		if hit != nil {
+			if ambiguous {
+				return nil
+			}
 			return hit
 		}
 	}
 
 	// Methods are reached through any value qualifier; without types the only
-	// defensible binding is the repo-wide unique one in another package.
+	// defensible binding is the repo-wide unique one in another package. A
+	// package function is never bound without import evidence: the header
+	// must name the package under the caller's qualifier.
 	if len(cands) != 1 || filepath.Dir(cands[0].File) == callDir {
 		return nil
 	}
 	sym := cands[0]
-	switch {
-	case sym.Kind == parser.KindMethod:
+	if sym.Kind == parser.KindMethod {
 		return sym
-	case sym.Kind == parser.KindFunction && scope == nil:
-		// Header unreadable: plain calls keep the permissive name match (alias
-		// imports are legal), heuristic references need the directory name.
-		if !cs.IsArgRef || filepath.Base(filepath.Dir(sym.File)) == cs.Receiver {
-			return sym
-		}
 	}
 	return nil
 }
 
-// importNames reports whether scope imports sym's package under the name q:
-// the spec's alias, else the package's declared name.
-func (g *goResolver) importNames(scope *goFileScope, sym *parser.Symbol, q string) bool {
+// importNameScore returns the longest import-path suffix by which scope
+// imports sym's package under the name q: the spec's alias, else the package's
+// declared name. Zero means no import names it.
+func (g *goResolver) importNameScore(scope *goFileScope, sym *parser.Symbol, q string) int {
 	dir := filepath.Dir(sym.File)
 	declared := g.pkgName(sym.File)
 	if declared == "" {
 		declared = filepath.Base(dir)
 	}
+	best := 0
 	for _, imp := range scope.imports {
-		if imp.alias == goDotImport || imp.alias == goBlankImport || !dirMatchesImport(dir, imp.path) {
+		if imp.alias == goDotImport || imp.alias == goBlankImport {
 			continue
 		}
 		name := imp.alias
 		if name == "" {
 			name = declared
 		}
-		if name == q {
-			return true
+		if name != q {
+			continue
+		}
+		if score := dirImportSuffixLen(dir, imp.path); score > best {
+			best = score
 		}
 	}
-	return false
+	return best
 }
 
-// dirMatchesImport reports whether the import path ends with the directory's
-// trailing path elements (the module prefix is not known here, so at least the
-// last element must agree).
-func dirMatchesImport(dir, importPath string) bool {
+// dirImportSuffixLen returns how many trailing path elements dir and
+// importPath share. The module prefix is not known here, so callers compare
+// this length across candidate directories and prefer the longest match — the
+// longest shared suffix is treated as identity. That means a coincidental
+// suffix can bind the wrong package: with import "github.com/foo/bar/util"
+// and in-repo directories bar/util and other/util, bar/util wins even if the
+// import actually refers to an external module. Accepted spec-inherent
+// limitation of typeless resolution (see issue #1063); tightening it would
+// require tying the score to the module path.
+func dirImportSuffixLen(dir, importPath string) int {
 	d := strings.Split(filepath.ToSlash(dir), "/")
 	p := strings.Split(importPath, "/")
 	n := 0
 	for i, j := len(d)-1, len(p)-1; i >= 0 && j >= 0 && d[i] == p[j]; i, j = i-1, j-1 {
 		n++
 	}
-	return n > 0
+	return n
 }
 
 func isExported(name string) bool {
