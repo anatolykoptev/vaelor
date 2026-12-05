@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.81.3](https://github.com/anatolykoptev/go-code/compare/v1.81.2...v1.81.3) (2026-12-05)
+
+
+### Changed
+
+* **metrics:** rename the gocode_ namespace to vaelor_, defined once ([#1100](https://github.com/anatolykoptev/go-code/issues/1100)) ([5146b65](https://github.com/anatolykoptev/go-code/commit/5146b6541ba85ed29a8e9fdddba487342a55568a))
+
 ## [1.81.2](https://github.com/anatolykoptev/go-code/compare/v1.81.1...v1.81.2) (2026-12-05)
 
 
