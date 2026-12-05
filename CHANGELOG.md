@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.81.0](https://github.com/anatolykoptev/vaelor/compare/v1.80.0...v1.81.0) (2026-12-05)
+
+
+### Added
+
+* **federate:** make ubiquity threshold configurable ([#1087](https://github.com/anatolykoptev/vaelor/issues/1087)) ([b2e5f5a](https://github.com/anatolykoptev/vaelor/commit/b2e5f5a52b7e1332e92bf6dd4c3f95fa6c33d3e7))
+
 ## [1.80.0](https://github.com/anatolykoptev/vaelor/compare/v1.79.1...v1.80.0) (2026-12-05)
 
 
