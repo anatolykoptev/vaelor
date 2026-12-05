@@ -20,13 +20,13 @@ func toolErrorLogMiddleware() mcp.Middleware {
 				return result, err
 			}
 
-			toolName := "unknown"
+			toolName := unknownToolName
 			if params, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok && params != nil {
 				toolName = params.Name
 			}
 			class, message := classifyToolError(diagnostic)
 			level := slog.LevelError
-			if class == "bad_request" || class == "timeout" {
+			if class == classBadRequest || class == "timeout" {
 				level = slog.LevelWarn
 			}
 			slog.Log(ctx, level, "tool_error",
@@ -56,33 +56,46 @@ func toolErrorDiagnostic(result mcp.Result, err error) (string, bool) {
 	return strings.Join(parts, "\n"), true
 }
 
+const (
+	unknownToolName = "unknown"
+	classBadRequest = "bad_request"
+)
+
+// toolErrorRule maps a lower-cased diagnostic to a class and a fixed,
+// value-free message. Rules are checked in order; the first match wins.
+type toolErrorRule struct {
+	match   func(lower string) bool
+	class   string
+	message string
+}
+
+var toolErrorRules = []toolErrorRule{
+	{func(l string) bool { return strings.Contains(l, "deadline exceeded") || strings.Contains(l, "timeout") }, "timeout", "operation timed out"},
+	{func(l string) bool { return strings.Contains(l, "status") && strings.Contains(l, "building") }, classBadRequest, "index not ready"},
+	{func(l string) bool { return strings.HasPrefix(l, "symbol ") && strings.Contains(l, "not found") }, classBadRequest, "symbol not found"},
+	{func(l string) bool { return strings.Contains(l, "ambiguous") }, classBadRequest, "ambiguous input"},
+	{func(l string) bool { return strings.HasPrefix(l, "unknown tool ") }, classBadRequest, "unknown tool"},
+	{func(l string) bool {
+		return strings.Contains(l, "is required") ||
+			strings.HasPrefix(l, "invalid arguments:") ||
+			strings.HasPrefix(l, "validating arguments:") ||
+			strings.HasPrefix(l, "unmarshal input:")
+	}, classBadRequest, "invalid or missing input"},
+	{func(l string) bool { return strings.Contains(l, "resolve repo") }, classBadRequest, "repository resolution failed"},
+	{func(l string) bool { return strings.Contains(l, "not found") }, classBadRequest, "resource not found"},
+	{func(l string) bool {
+		return strings.Contains(l, "not configured") ||
+			strings.Contains(l, "not available") ||
+			strings.Contains(l, "connection refused")
+	}, "dependency_unavailable", "dependency unavailable"},
+}
+
 func classifyToolError(diagnostic string) (class, message string) {
 	lower := strings.ToLower(diagnostic)
-	switch {
-	case strings.Contains(lower, "deadline exceeded") || strings.Contains(lower, "timeout"):
-		return "timeout", "operation timed out"
-	case strings.Contains(lower, "status") && strings.Contains(lower, "building"):
-		return "bad_request", "index not ready"
-	case strings.HasPrefix(lower, "symbol ") && strings.Contains(lower, "not found"):
-		return "bad_request", "symbol not found"
-	case strings.Contains(lower, "ambiguous"):
-		return "bad_request", "ambiguous input"
-	case strings.HasPrefix(lower, "unknown tool "):
-		return "bad_request", "unknown tool"
-	case strings.Contains(lower, "is required") ||
-		strings.HasPrefix(lower, "invalid arguments:") ||
-		strings.HasPrefix(lower, "validating arguments:") ||
-		strings.HasPrefix(lower, "unmarshal input:"):
-		return "bad_request", "invalid or missing input"
-	case strings.Contains(lower, "resolve repo"):
-		return "bad_request", "repository resolution failed"
-	case strings.Contains(lower, "not found"):
-		return "bad_request", "resource not found"
-	case strings.Contains(lower, "not configured") ||
-		strings.Contains(lower, "not available") ||
-		strings.Contains(lower, "connection refused"):
-		return "dependency_unavailable", "dependency unavailable"
-	default:
-		return "internal_error", "tool execution failed"
+	for _, rule := range toolErrorRules {
+		if rule.match(lower) {
+			return rule.class, rule.message
+		}
 	}
+	return "internal_error", "tool execution failed"
 }
