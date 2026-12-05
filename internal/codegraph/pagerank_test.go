@@ -46,3 +46,31 @@ func TestComputeSymbolPageRankEmpty(t *testing.T) {
 		t.Errorf("expected nil for empty graph, got %v", scores)
 	}
 }
+
+func TestComputeSymbolPageRankPrivateEdgeDiscount(t *testing.T) {
+	t.Parallel()
+
+	mkSym := func(name, file string) *parser.Symbol {
+		return &parser.Symbol{Name: name, Kind: parser.KindFunction, File: file}
+	}
+	mainSym := mkSym("main", "/repo/cmd/main.go")
+	privateSym := mkSym("_private", "/repo/internal/private.go")
+	publicSym := mkSym("public", "/repo/internal/public.go")
+	symbols := []*parser.Symbol{mainSym, privateSym, publicSym}
+	cg := &callgraph.CallGraph{
+		Symbols: symbols,
+		Edges: []callgraph.CallEdge{
+			{Caller: mainSym, Callee: privateSym},
+			{Caller: mainSym, Callee: publicSym},
+		},
+	}
+
+	scores := computeSymbolPageRank("/repo", symbols, cg)
+	privateKey := "_private" + compositeKeyDelim + "internal/private.go"
+	publicKey := "public" + compositeKeyDelim + "internal/public.go"
+
+	if scores[publicKey] <= scores[privateKey] {
+		t.Errorf("public edge rank %.6f should exceed discounted private edge rank %.6f; with unweighted ranking.PageRank restored these symmetric callees tie",
+			scores[publicKey], scores[privateKey])
+	}
+}
