@@ -17,28 +17,23 @@ type RouteDiff struct {
 	OnlyB      []routes.Route `json:"onlyB,omitempty"`
 }
 
-// routeKey returns a canonical key for a route used when matching.
-func routeKey(r routes.Route) string {
-	return r.Method + " " + routes.NormalizePath(r.Path)
-}
-
 // ComputeRouteDiff compares two route slices and returns a RouteDiff.
 // Routes are matched by method + normalised path; handler names are ignored.
 func ComputeRouteDiff(a, b []routes.Route) RouteDiff {
 	keyA := make(map[string]struct{}, len(a))
 	for _, r := range a {
-		keyA[routeKey(r)] = struct{}{}
+		keyA[routes.RouteKey(r)] = struct{}{}
 	}
 
 	keyB := make(map[string]struct{}, len(b))
 	for _, r := range b {
-		keyB[routeKey(r)] = struct{}{}
+		keyB[routes.RouteKey(r)] = struct{}{}
 	}
 
 	var diff RouteDiff
 
 	for _, r := range a {
-		if _, ok := keyB[routeKey(r)]; ok {
+		if _, ok := keyB[routes.RouteKey(r)]; ok {
 			diff.Common++
 		} else {
 			diff.OnlyACount++
@@ -47,7 +42,7 @@ func ComputeRouteDiff(a, b []routes.Route) RouteDiff {
 	}
 
 	for _, r := range b {
-		if _, ok := keyA[routeKey(r)]; !ok {
+		if _, ok := keyA[routes.RouteKey(r)]; !ok {
 			diff.OnlyBCount++
 			diff.OnlyB = append(diff.OnlyB, r)
 		}
