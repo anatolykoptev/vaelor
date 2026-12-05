@@ -5,9 +5,9 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/anatolykoptev/vaelor/internal/oxcodes"
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/anatolykoptev/vaelor/internal/metricsns"
 )
 
 // oxCodesCollector scrapes ox-codes /cache/stats and exposes hit/miss
