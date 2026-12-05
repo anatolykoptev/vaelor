@@ -128,7 +128,7 @@ func TestVendorDirSkipped(t *testing.T) {
 // to return false and the counter never increments for "vendor".
 func TestSkipDirsCounterBumped(t *testing.T) {
 	t.Parallel()
-	before := gatherCounterValue(t, "gocode_ingest_skipped_dirs_total", "dir", "vendor")
+	before := gatherCounterValue(t, "vaelor_ingest_skipped_dirs_total", "dir", "vendor")
 
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "vendor", "foo"), 0o750); err != nil {
@@ -143,9 +143,9 @@ func TestSkipDirsCounterBumped(t *testing.T) {
 		t.Fatalf("IngestRepo: %v", err)
 	}
 
-	after := gatherCounterValue(t, "gocode_ingest_skipped_dirs_total", "dir", "vendor")
+	after := gatherCounterValue(t, "vaelor_ingest_skipped_dirs_total", "dir", "vendor")
 	if after <= before {
-		t.Errorf("gocode_ingest_skipped_dirs_total{dir=vendor}: expected counter to increase (before=%.0f, after=%.0f)", before, after)
+		t.Errorf("vaelor_ingest_skipped_dirs_total{dir=vendor}: expected counter to increase (before=%.0f, after=%.0f)", before, after)
 	}
 }
 

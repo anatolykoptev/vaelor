@@ -9,7 +9,7 @@ import (
 )
 
 // TestListRepoKeys_ReturnsKnownRepos is the regression guard for the
-// gocode_repo_state_advanced_with_zero_embeddings_total boot-warm fix
+// vaelor_repo_state_advanced_with_zero_embeddings_total boot-warm fix
 // (2026-07-01 metrics audit): cmd/go-code register.go calls ListRepoKeys at
 // boot to pre-touch the counter for every repo already on record, so
 // increase() has something to subtract from on a repo's first desync after a

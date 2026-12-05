@@ -25,7 +25,7 @@ Judged against origin/main only. One row per item; verdict = fixed / obsolete / 
 | 627 | maxCouplingPairs=20 crowded out by mechanical pairs | still-open | internal/compare/coupling.go:15 `const maxCouplingPairs = 20`; no mechanical-path exclusion (go.sum/CHANGELOG/vendor) | - |
 | 628 | old-path-reuse mis-merge (window-global renameMap) | still-open | internal/compare/coupling.go collectRenames/resolveRename — renameMap is window-global, no commit-ordering; no recreate-at-old-path guard | - |
 | 628 | federate parity gap (rename fix not ported to federate co-change) | still-open | internal/federate/cochange.go has no rename handling (grep -i rename → nothing) | - |
-| 637 | bare `code_` metrics renamed to `gocode_*` | fixed | internal/codegraph/metrics.go:34 `Name: "gocode_graph_missing_total"`, :57 `Name: "gocode_dead_code_rerank_batch_total"` | Metrics renamed into the `gocode_` namespace. |
+| 637 | bare `code_` metrics renamed to `vaelor_*` | fixed | internal/codegraph/metrics.go:34 `Name: "vaelor_graph_missing_total"`, :57 `Name: "vaelor_dead_code_rerank_batch_total"` | Metrics renamed into the `vaelor_` namespace. |
 | 637 | GITHUB_SEARCH_REPOS scopes issue/PR search too | still-open | cmd/vaelor/tool_repo_analyze_issues.go:20 + tool_repo_analyze_quick.go:206 — resolveQuickRepos feeds both quick code-search and issue/PR search; not yet confirmed intended | - |
 | 637 | federated_cochange cache-size gauge can read stale-high | still-open | internal/federate/touches_cache.go: set()/onMutate only refresh gauge on set + TTL-eviction-during-get | - |
 | 645 | per-query latency p50/p95 | fixed | cmd/eval/output.go:32 `LatencyMS`, :37-43 `LatencyStats{P50MS,P95MS,P99MS}` (computeLatencyStats :155) | Latency p50/p95/p99 now computed and emitted. |

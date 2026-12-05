@@ -130,7 +130,7 @@ func TestEnsureAgeGraphOrStatus_Fresh_ReturnsNil(t *testing.T) {
 }
 
 // TestEnsureAgeGraphOrStatus_Cold_IncrementsColdReturnMetric proves the helper
-// bumps gocode_tool_cold_return_total{tool,status} exactly once per cold return.
+// bumps vaelor_tool_cold_return_total{tool,status} exactly once per cold return.
 func TestEnsureAgeGraphOrStatus_Cold_IncrementsColdReturnMetric(t *testing.T) {
 	origCacheStatus := ageGraphCacheStatus
 	origIndexRepo := ageGraphIndexRepo

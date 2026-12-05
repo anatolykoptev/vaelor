@@ -60,7 +60,7 @@ func getMeta(ctx context.Context, store *Store, repoKey string) (*GraphMeta, err
 
 // ListMeta returns every stored GraphMeta row — one per repo that has ever
 // completed a successful build. Used at boot to seed
-// gocode_code_graph_age_seconds with the REAL age of each repo's last build
+// vaelor_code_graph_age_seconds with the REAL age of each repo's last build
 // (see cmd/go-code's publishCodeGraphAgeGauge) instead of leaving the series
 // absent — and therefore invisible to GocodeCodeGraphStale — until the next
 // build cycle completes.

@@ -7,11 +7,12 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
-// gocode_index_stale_path_ratio is a per-repo gauge recording the share of
+// vaelor_index_stale_path_ratio is a per-repo gauge recording the share of
 // indexed embedding rows whose file_path does not resolve under the repo's
 // root. Updated at index time by ReconcileRepoPaths. Pre-touched to 0.0 at
 // boot for every known repo (WarmStalePathRatioGauge) so "no data" and "zero
@@ -26,18 +27,19 @@ import (
 //
 // IMPORTANT: this gauge is ONLY set on a MEASURED pass (root exists, source_path
 // non-empty). Skip branches (root_missing, source_path_empty) do NOT touch it —
-// a false 0.0 would hide the problem. The companion gocode_index_stale_path_unmeasured
+// a false 0.0 would hide the problem. The companion vaelor_index_stale_path_unmeasured
 // gauge distinguishes "could not measure" from "measured, clean" (#708 round 2
 // finding 1).
 var stalePathRatioGauge = promauto.NewGaugeVec(
 	prometheus.GaugeOpts{
-		Name: "gocode_index_stale_path_ratio",
-		Help: "Share of a repo's indexed embedding rows whose file_path does not resolve under the repo root (0.0 = clean). Updated at index time ONLY when the ratio was actually measured; see gocode_index_stale_path_unmeasured for skip branches.",
+		Namespace: metricsns.Namespace,
+		Name:      "index_stale_path_ratio",
+		Help:      "Share of a repo's indexed embedding rows whose file_path does not resolve under the repo root (0.0 = clean). Updated at index time ONLY when the ratio was actually measured; see vaelor_index_stale_path_unmeasured for skip branches.",
 	},
 	[]string{"repo"},
 )
 
-// SetStalePathRatioGauge sets the gocode_index_stale_path_ratio gauge for one
+// SetStalePathRatioGauge sets the vaelor_index_stale_path_ratio gauge for one
 // repo. Called by ReconcileRepoPaths after each MEASURED reconciliation pass.
 // Skip branches must NOT call this — they set stalePathUnmeasuredGauge instead.
 func SetStalePathRatioGauge(repoKey string, ratio float64) {
@@ -53,8 +55,8 @@ func WarmStalePathRatioGauge(repoKeys []string) {
 	}
 }
 
-// gocode_index_stale_path_unmeasured is a companion to
-// gocode_index_stale_path_ratio. It is 1 when the stale-path ratio could NOT
+// vaelor_index_stale_path_unmeasured is a companion to
+// vaelor_index_stale_path_ratio. It is 1 when the stale-path ratio could NOT
 // be measured (root_missing or source_path_empty skip branch) and 0 when it
 // was measured. The reason label carries the skip reason ("root_missing",
 // "source_path_empty", or "none" for a measured pass).
@@ -68,13 +70,14 @@ func WarmStalePathRatioGauge(repoKeys []string) {
 // bounded by indexed repo count (~100).
 var stalePathUnmeasuredGauge = promauto.NewGaugeVec(
 	prometheus.GaugeOpts{
-		Name: "gocode_index_stale_path_unmeasured",
-		Help: "1 when the stale-path ratio could not be measured (root missing or empty source_path); 0 when measured. The reason label carries the skip reason.",
+		Namespace: metricsns.Namespace,
+		Name:      "index_stale_path_unmeasured",
+		Help:      "1 when the stale-path ratio could not be measured (root missing or empty source_path); 0 when measured. The reason label carries the skip reason.",
 	},
 	[]string{"repo", "reason"},
 )
 
-// SetStalePathUnmeasuredGauge sets the gocode_index_stale_path_unmeasured
+// SetStalePathUnmeasuredGauge sets the vaelor_index_stale_path_unmeasured
 // gauge for one repo. reason is "root_missing", "source_path_empty", or
 // "none" (measured pass). value is 1 on a skip, 0 on a measured pass.
 func SetStalePathUnmeasuredGauge(repoKey, reason string, value float64) {
@@ -199,7 +202,7 @@ func (s *Store) ListRepoKeysWithSourcePath(ctx context.Context) ([]RepoKeySource
 // code_repo_state where source_path is NULL or empty. Used by the
 // reconcile_paths MCP tool to enumerate pathless keys (#714) so each one
 // takes the source_path_empty skip branch and sets
-// gocode_index_stale_path_unmeasured{reason="source_path_empty"}=1 instead
+// vaelor_index_stale_path_unmeasured{reason="source_path_empty"}=1 instead
 // of reporting a false-clean ratio=0. Reconciliation genuinely cannot run
 // for them — root-based existence checks need a root — so they are skipped,
 // not reconciled.
@@ -273,7 +276,7 @@ func CheckStalePaths(root string, counts []PathCount) (stale []PathCount, totalR
 // dryRun=true: counts and reports, deletes nothing.
 // dryRun=false: deletes stale-path rows, then reports.
 //
-// The gauge gocode_index_stale_path_ratio{repo} is set to staleRows/totalRows
+// The gauge vaelor_index_stale_path_ratio{repo} is set to staleRows/totalRows
 // (0.0 when totalRows==0). When the miss rate exceeds stalePathWarnThreshold,
 // a WARN is logged with the numbers — the 14% divergence from #708 would have
 // triggered it.

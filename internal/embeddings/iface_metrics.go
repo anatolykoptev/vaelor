@@ -1,6 +1,7 @@
 package embeddings
 
 import (
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -15,12 +16,13 @@ import (
 // suppression was edge-driven or heuristic — and whether a repo expected to be on
 // the exact path silently fell back (e.g. reindex never happened).
 //
-//	gocode_interface_sibling_path_total{path="exact"} 7
-//	gocode_interface_sibling_path_total{path="heuristic"} 2
+//	vaelor_interface_sibling_path_total{path="exact"} 7
+//	vaelor_interface_sibling_path_total{path="heuristic"} 2
 var interfaceSiblingPathTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_interface_sibling_path_total",
-		Help: "Count of PairsSharingInterface invocations by discriminator path (exact|heuristic).",
+		Namespace: metricsns.Namespace,
+		Name:      "interface_sibling_path_total",
+		Help:      "Count of PairsSharingInterface invocations by discriminator path (exact|heuristic).",
 	},
 	[]string{"path"},
 )

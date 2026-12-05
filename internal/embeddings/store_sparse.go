@@ -9,9 +9,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	"github.com/anatolykoptev/go-kit/sparse"
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 )
 
-// gocode_sparse_query_failures_total counts sparse-retrieval failures by stage:
+// vaelor_sparse_query_failures_total counts sparse-retrieval failures by stage:
 //   - "embed" — EmbedSparseQuery failed (query vector not produced)
 //   - "query" — DB SELECT failed (sparse_embedding <#> literal query error)
 //
@@ -19,8 +20,9 @@ import (
 // whether any failure has occurred (project metrics-first rule: no silent absences).
 var sparseQueryFailTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_sparse_query_failures_total",
-		Help: "Total SPLADE sparse-query failures by stage (embed, query).",
+		Namespace: metricsns.Namespace,
+		Name:      "sparse_query_failures_total",
+		Help:      "Total SPLADE sparse-query failures by stage (embed, query).",
 	},
 	[]string{"stage"},
 )
@@ -46,7 +48,7 @@ func init() {
 // or when the query text produces an empty sparse vector (all-stopword query).
 // In both cases zero DB I/O is issued.
 //
-// Failures: embed-fail bumps gocode_sparse_query_failures_total{stage="embed"} and
+// Failures: embed-fail bumps vaelor_sparse_query_failures_total{stage="embed"} and
 // returns empty; DB-fail bumps {stage="query"} and returns empty. P4 treats an
 // empty sparse arm as dense+keyword only — byte-identical to today.
 func (s *Store) SearchSparse(

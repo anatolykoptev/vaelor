@@ -130,7 +130,7 @@ func registerTools(ctx context.Context, server *mcp.Server, cfg Config, reg *kit
 			HalfOpenProbes: 1,                // one probe request before closing
 		}),
 		llm.WithPerAttemptTimeout(cfg.LLMPerAttemptTimeout), // 0 = disabled; per-attempt cap on WithEndpoints chains
-		llm.WithMiddleware(newLLMObs(reg).middleware),       // records gocode_llm_calls_total / gocode_llm_request_seconds
+		llm.WithMiddleware(newLLMObs(reg).middleware),       // records vaelor_llm_calls_total / vaelor_llm_request_seconds
 	}
 	if len(modelChain) > 0 {
 		// Each model in the chain is already a retry layer; cap per-endpoint retries
@@ -216,7 +216,7 @@ func registerTools(ctx context.Context, server *mcp.Server, cfg Config, reg *kit
 				os.Exit(1)
 			}
 			// SR-OBS: boot-time drift guard — detect any table that leaked into
-			// ag_catalog and bump gocode_schema_drift_total so alerts fire immediately.
+			// ag_catalog and bump vaelor_schema_drift_total so alerts fire immediately.
 			graphStore.AssertSchemaDrift(context.Background())
 		}
 	}
@@ -309,7 +309,7 @@ func registerTools(ctx context.Context, server *mcp.Server, cfg Config, reg *kit
 	// re-sync loop (see startAutoIndex).
 	startAutoIndex(ctx, cfg, semDeps.Pipeline, defaultAutoIndexRunners)
 
-	// Orphan gauge — boot + periodic ticker so gocode_orphan_repo_keys reflects
+	// Orphan gauge — boot + periodic ticker so vaelor_orphan_repo_keys reflects
 	// reality continuously rather than only after an operator-run orphan_sweep.
 	// The gauge previously read 0 while Postgres had 17 orphan repo_keys; the fix
 	// exposes the true count within 5 min of boot (2026-06-13 observability gap).
@@ -419,7 +419,7 @@ func runGaugeTicker(ctx context.Context, interval time.Duration, fn func()) <-ch
 }
 
 // startOrphanGaugeWarm launches the boot + periodic-ticker goroutine that
-// keeps gocode_orphan_repo_keys populated from the real orphan-repo-key count.
+// keeps vaelor_orphan_repo_keys populated from the real orphan-repo-key count.
 // No-ops (returns a pre-closed done channel) when store is nil — EMBED_URL /
 // DATABASE_URL unset, semantic_search already disabled in that case.
 //
@@ -436,7 +436,7 @@ func startOrphanGaugeWarm(ctx context.Context, store *embeddings.Store) <-chan s
 
 // startCodeGraphAgeGaugeWarm launches the boot + periodic-ticker goroutine
 // (same 5-min cadence as the orphan gauge above) that keeps
-// gocode_code_graph_age_seconds populated from the real code_graph_meta
+// vaelor_code_graph_age_seconds populated from the real code_graph_meta
 // snapshot. Without this the series vanished on every restart until the
 // next successful build completed — defeating GocodeCodeGraphStale exactly
 // when a repo's graph was ALREADY stale (confirmed live on the v1.22.1
@@ -466,7 +466,7 @@ func startCodeGraphAgeGaugeWarm(ctx context.Context, graphStore *codegraph.Store
 const zeroEmbeddingsWarmTimeout = 30 * time.Second
 
 // startZeroEmbeddingsCounterWarm pre-touches
-// gocode_repo_state_advanced_with_zero_embeddings_total{repo} at boot for
+// vaelor_repo_state_advanced_with_zero_embeddings_total{repo} at boot for
 // every repo already known via code_repo_state. Prometheus increase() over
 // a series that has just come into existence has nothing to subtract from
 // and reads 0, so a repo's FIRST desync in a fresh process would be
@@ -495,7 +495,7 @@ func startZeroEmbeddingsCounterWarm(store *embeddings.Store) {
 }
 
 // publishOrphanGauge queries PG for orphan repo_keys and updates the gauge.
-// Called at boot and on a ticker so gocode_orphan_repo_keys is continuously
+// Called at boot and on a ticker so vaelor_orphan_repo_keys is continuously
 // truthful rather than only updated by operator-initiated orphan_sweep calls.
 func publishOrphanGauge(store *embeddings.Store) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

@@ -411,7 +411,7 @@ func gaugeReconcileValue(t *testing.T, repo, reason string) float64 {
 	mfs, err := prometheus.DefaultGatherer.Gather()
 	require.NoError(t, err)
 	for _, mf := range mfs {
-		if mf.GetName() != "gocode_index_stale_path_unmeasured" {
+		if mf.GetName() != "vaelor_index_stale_path_unmeasured" {
 			continue
 		}
 		for _, m := range mf.GetMetric() {

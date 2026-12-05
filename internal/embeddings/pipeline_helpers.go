@@ -20,7 +20,7 @@ import (
 // This is an early-exit walk — it stops at the first matching file. It is used to
 // distinguish real desync (code repo with 0 stored rows) from a docs-only repo
 // (e.g. /host/src/wiki which has .md files only) that legitimately produces 0
-// embeddings. Docs-only repos must not trip the gocode_repo_state_advanced_with_zero_embeddings_total
+// embeddings. Docs-only repos must not trip the vaelor_repo_state_advanced_with_zero_embeddings_total
 // counter on every boot.
 //
 // Walk errors (permission denied, broken symlinks) are silently skipped so this

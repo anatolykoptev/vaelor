@@ -10,6 +10,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	"github.com/anatolykoptev/go-kit/sparse"
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 )
 
 // sparseServerMaxDocs is the per-request input cap enforced by embed-server
@@ -28,15 +29,16 @@ const sparseServerMaxDocs = 32
 // the rest contribute negligible ranking signal anyway.
 const sparseMaxTerms = 256
 
-// gocode_sparse_embed_failures_total counts all sparse-embedding failures by
+// vaelor_sparse_embed_failures_total counts all sparse-embedding failures by
 // stage ("index" when batching document texts, "write" when persisting to DB).
 // Pre-touched at 0 so the counter is always present on /metrics regardless of
 // whether any failure has occurred. Matches the project metrics-first rule:
 // every new failure class ships with its own counter.
 var sparseEmbedFailTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_sparse_embed_failures_total",
-		Help: "Total SPLADE sparse-embed failures by stage (index, write).",
+		Namespace: metricsns.Namespace,
+		Name:      "sparse_embed_failures_total",
+		Help:      "Total SPLADE sparse-embed failures by stage (index, write).",
 	},
 	[]string{"stage"},
 )

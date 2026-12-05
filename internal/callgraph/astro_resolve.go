@@ -39,7 +39,7 @@ type TemplateUsage struct {
 //  3. Unresolved — either (a) no alias key matched (bare/scoped npm package such
 //     as 'svelte', '@guide/core', 'astro:transitions') — silently dropped without
 //     incrementing the counter; or (b) an alias prefix matched but the resolved
-//     path does not exist on disk — the gocode_parser_unresolved_alias_total
+//     path does not exist on disk — the vaelor_parser_unresolved_alias_total
 //     counter is incremented and the ref is dropped (broken declared alias).
 func ResolveTemplateRefs(src []byte, refs []preproc.TemplateRef, fileRel, root string) []TemplateUsage {
 	if len(refs) == 0 {

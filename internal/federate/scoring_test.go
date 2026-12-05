@@ -119,9 +119,9 @@ func TestScorePairs_UbiquityMetricReflectsConfiguredThreshold(t *testing.T) {
 	counts, winCount := ubiquityTestInput(13)
 	_ = scorePairs(counts, winCount, 20, 1, 0)
 
-	got, ok := gatheredGaugeValue(t, "gocode_federated_cochange_ubiquity_pct")
+	got, ok := gatheredGaugeValue(t, "vaelor_federated_cochange_ubiquity_pct")
 	if !ok {
-		t.Fatal("gocode_federated_cochange_ubiquity_pct gauge missing")
+		t.Fatal("vaelor_federated_cochange_ubiquity_pct gauge missing")
 	}
 	if got != 70 {
 		t.Fatalf("ubiquity gauge = %v, want configured 70", got)

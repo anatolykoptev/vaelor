@@ -109,7 +109,7 @@ var errTypedPriming = errors.New("typed load not ready within the deadline (expo
 
 // isTypedLoadDegraded reports whether err is either not-admitted sentinel —
 // budget wait or prime wait. Both are counted under
-// gocode_callgraph_gotypes_load_degraded_total, never under the generic
+// vaelor_callgraph_gotypes_load_degraded_total, never under the generic
 // go/types fallback counter.
 func isTypedLoadDegraded(err error) bool {
 	return errors.Is(err, errTypedBudget) || errors.Is(err, errTypedPriming)

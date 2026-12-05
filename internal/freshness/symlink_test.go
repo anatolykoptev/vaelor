@@ -89,7 +89,7 @@ func TestFindCargoLock_ReachesCloneRoot(t *testing.T) {
 	}
 }
 
-// refusedCount reads gocode_repo_file_refused_total{site,reason} from the
+// refusedCount reads vaelor_repo_file_refused_total{site,reason} from the
 // default registry (the counter itself is private to fsutil).
 func refusedCount(t *testing.T, site, reason string) float64 {
 	t.Helper()
@@ -98,7 +98,7 @@ func refusedCount(t *testing.T, site, reason string) float64 {
 		t.Fatal(err)
 	}
 	for _, mf := range mfs {
-		if mf.GetName() != "gocode_repo_file_refused_total" {
+		if mf.GetName() != "vaelor_repo_file_refused_total" {
 			continue
 		}
 		for _, m := range mf.GetMetric() {

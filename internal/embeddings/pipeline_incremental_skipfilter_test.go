@@ -223,7 +223,7 @@ func TestIncrementalSync_TransientError_BlocksSHAAdvance(t *testing.T) {
 //
 // Strategy: chmod a committed Go file unreadable after the commit so that
 // os.ReadFile fails inside parseAndDiff. The pipeline must count the skip via
-// embed_incremental_unsupported_files_total{reason="read_error"}, NOT append to
+// vaelor_embed_incremental_unsupported_files_total{reason="read_error"}, NOT append to
 // result.Errors, and still advance the SHA.
 //
 // The fix in pipeline_file.go returns (nil,nil,result,nil) on read error —
@@ -276,7 +276,7 @@ func TestIncrementalSync_PermanentParseError_DoesNotFreezeSHA(t *testing.T) {
 
 	// Read the counter BEFORE the sync so we can assert the delta.
 	beforeCount := readCounterVec(t,
-		"embed_incremental_unsupported_files_total", "reason", "read_error")
+		"vaelor_embed_incremental_unsupported_files_total", "reason", "read_error")
 
 	result, err := p.IncrementalSync(ctx, repo, root)
 	require.NoError(t, err, "IncrementalSync must not return top-level error even with permanent IO error")
@@ -292,9 +292,9 @@ func TestIncrementalSync_PermanentParseError_DoesNotFreezeSHA(t *testing.T) {
 	// INVARIANT 2: the read_error counter must have incremented by exactly 1.
 	// This is the LOAD-BEARING observability signal for this skip class.
 	afterCount := readCounterVec(t,
-		"embed_incremental_unsupported_files_total", "reason", "read_error")
+		"vaelor_embed_incremental_unsupported_files_total", "reason", "read_error")
 	assert.Equal(t, beforeCount+1, afterCount,
-		"embed_incremental_unsupported_files_total{reason=read_error} must increment by exactly 1 "+
+		"vaelor_embed_incremental_unsupported_files_total{reason=read_error} must increment by exactly 1 "+
 			"for the unreadable file (proves the read-error skip path is wired, not silently dropped)")
 
 	// INVARIANT 3: SHA must have advanced unconditionally (no if-guard).
@@ -351,20 +351,20 @@ func readCounterVec(t *testing.T, name, labelName, labelValue string) float64 {
 }
 
 // TestMetrics_UnsupportedFilesCounterPreTouched verifies that both reason labels
-// of embed_incremental_unsupported_files_total are registered at startup (0.0,
+// of vaelor_embed_incremental_unsupported_files_total are registered at startup (0.0,
 // not NaN or missing). Guards the observability-gaps.md "non-pre-touched counters"
 // family — without pre-touch, fresh-deploy dashboards show "no data".
 func TestMetrics_UnsupportedFilesCounterPreTouched(t *testing.T) {
 	for _, reason := range []string{"unsupported_ext", "read_error"} {
-		v := readCounterVec(t, "embed_incremental_unsupported_files_total", "reason", reason)
+		v := readCounterVec(t, "vaelor_embed_incremental_unsupported_files_total", "reason", reason)
 		// We only need it to be findable (value ≥ 0 since other tests may have incremented it).
 		assert.GreaterOrEqual(t, v, 0.0,
-			"embed_incremental_unsupported_files_total{reason=%q} must be pre-touched at startup", reason)
+			"vaelor_embed_incremental_unsupported_files_total{reason=%q} must be pre-touched at startup", reason)
 	}
 }
 
 // TestMetrics_UnsupportedFilesCounterIncrements verifies that processing an
-// unsupported file increments embed_incremental_unsupported_files_total with
+// unsupported file increments vaelor_embed_incremental_unsupported_files_total with
 // reason="unsupported_ext". Guards: counter declared = counter wired.
 func TestMetrics_UnsupportedFilesCounterIncrements(t *testing.T) {
 	p, store := testPipeline(t)
@@ -377,18 +377,18 @@ func TestMetrics_UnsupportedFilesCounterIncrements(t *testing.T) {
 	mdPath := filepath.Join(dir, "README.md")
 	require.NoError(t, os.WriteFile(mdPath, []byte("# test\n"), 0o644))
 
-	before := readCounterVec(t, "embed_incremental_unsupported_files_total", "reason", "unsupported_ext")
+	before := readCounterVec(t, "vaelor_embed_incremental_unsupported_files_total", "reason", "unsupported_ext")
 
 	_, err := p.IndexFile(ctx, repo, dir, "README.md")
 	require.NoError(t, err)
 
-	after := readCounterVec(t, "embed_incremental_unsupported_files_total", "reason", "unsupported_ext")
+	after := readCounterVec(t, "vaelor_embed_incremental_unsupported_files_total", "reason", "unsupported_ext")
 	assert.Equal(t, before+1, after,
-		"embed_incremental_unsupported_files_total{reason=unsupported_ext} must increment by 1 when IndexFile processes a .md file")
+		"vaelor_embed_incremental_unsupported_files_total{reason=unsupported_ext} must increment by 1 when IndexFile processes a .md file")
 }
 
 // TestMetrics_CommitsBehind_ZeroAfterSuccessfulSync verifies that a successful
-// incremental sync sets gocode_index_commits_behind{repo} to 0.
+// incremental sync sets vaelor_index_commits_behind{repo} to 0.
 // The persisted SHA matches main-tip after the sync, so the gauge must be 0.
 func TestMetrics_CommitsBehind_ZeroAfterSuccessfulSync(t *testing.T) {
 	p, store := testPipeline(t)
@@ -415,15 +415,15 @@ func TestMetrics_CommitsBehind_ZeroAfterSuccessfulSync(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, result.Errors, "precondition: no errors for successful sync")
 
-	val, found := readGaugeVec(t, "gocode_index_commits_behind", "repo", repo)
+	val, found := readGaugeVec(t, "vaelor_index_commits_behind", "repo", repo)
 	assert.True(t, found,
-		"gocode_index_commits_behind{repo=%q} must be registered after IncrementalSync", repo)
+		"vaelor_index_commits_behind{repo=%q} must be registered after IncrementalSync", repo)
 	assert.Equal(t, 0.0, val,
-		"gocode_index_commits_behind must be 0 after a successful incremental sync (persisted SHA = main-tip)")
+		"vaelor_index_commits_behind must be 0 after a successful incremental sync (persisted SHA = main-tip)")
 }
 
 // TestMetrics_CommitsBehind_NonZeroWhenSHAFrozen verifies that
-// gocode_index_commits_behind{repo} reflects the actual commit delta when the
+// vaelor_index_commits_behind{repo} reflects the actual commit delta when the
 // persisted SHA is N commits behind main-tip.
 //
 // Strategy: bootstrap to get a persisted SHA, then make 2 commits but do NOT
@@ -460,11 +460,11 @@ func TestMetrics_CommitsBehind_NonZeroWhenSHAFrozen(t *testing.T) {
 	require.NoError(t, err, "IncrementalSync must not return top-level error on partial failure")
 	require.NotEmpty(t, result.Errors, "precondition: embed failure must produce per-file errors")
 
-	val, found := readGaugeVec(t, "gocode_index_commits_behind", "repo", repo)
+	val, found := readGaugeVec(t, "vaelor_index_commits_behind", "repo", repo)
 	assert.True(t, found,
-		"gocode_index_commits_behind{repo=%q} must be registered after partial-failure sync", repo)
+		"vaelor_index_commits_behind{repo=%q} must be registered after partial-failure sync", repo)
 	assert.Equal(t, 2.0, val,
-		"gocode_index_commits_behind must be 2 when SHA is frozen 2 commits behind main-tip")
+		"vaelor_index_commits_behind must be 2 when SHA is frozen 2 commits behind main-tip")
 }
 
 // TestMetrics_CommitsBehind_BootstrapIsZeroNotBogus verifies that when the
@@ -494,11 +494,11 @@ func TestMetrics_CommitsBehind_BootstrapIsZeroNotBogus(t *testing.T) {
 	// Call the unit under test directly with stored="".
 	recordCommitsBehind(ctx, repo, root, fake, mainSHA)
 
-	val, found := readGaugeVec(t, "gocode_index_commits_behind", "repo", repo)
+	val, found := readGaugeVec(t, "vaelor_index_commits_behind", "repo", repo)
 	assert.True(t, found,
-		"gocode_index_commits_behind{repo=%q} must be set when stored==\"\"", repo)
+		"vaelor_index_commits_behind{repo=%q} must be set when stored==\"\"", repo)
 	assert.Equal(t, 0.0, val,
-		"gocode_index_commits_behind must be 0 for bootstrap (stored==\"\"), not a bogus value")
+		"vaelor_index_commits_behind must be 0 for bootstrap (stored==\"\"), not a bogus value")
 }
 
 // fakeRepoStateGetter is a test-only repoStateGetter that returns a fixed sha.
@@ -512,7 +512,7 @@ func (f *fakeRepoStateGetter) GetRepoState(_ context.Context, _ string) (string,
 }
 
 // TestMetrics_RepoStateWriteFailures_CounterIncrements verifies that a
-// SetRepoState write failure increments embed_repo_state_write_failures_total
+// SetRepoState write failure increments vaelor_embed_repo_state_write_failures_total
 // by exactly 1 via the production code path.
 //
 // Strategy: bootstrap a repo so the SHA is persisted, then call IncrementalSync
@@ -546,16 +546,16 @@ func TestMetrics_RepoStateWriteFailures_CounterIncrements(t *testing.T) {
 	}
 	pFail := NewPipeline(pOK.client, store, "", WithFileCache(nil), withWriteRepoStateFn(failWriteFn))
 
-	before := readCounter(t, "embed_repo_state_write_failures_total")
+	before := readCounter(t, "vaelor_embed_repo_state_write_failures_total")
 
 	// Same SHA → same-SHA fast path → writeRepoState called → fails → counter ++.
 	_, err = pFail.IncrementalSync(ctx, repo, root)
 	require.NoError(t, err, "IncrementalSync must not return a top-level error on write failure")
 
-	after := readCounter(t, "embed_repo_state_write_failures_total")
+	after := readCounter(t, "vaelor_embed_repo_state_write_failures_total")
 	require.Equal(t, 1, writeFails, "injected write fn must have been called exactly once")
 	assert.Equal(t, before+1, after,
-		"embed_repo_state_write_failures_total must increment by exactly 1 when SetRepoState fails via production code path")
+		"vaelor_embed_repo_state_write_failures_total must increment by exactly 1 when SetRepoState fails via production code path")
 }
 
 // readCounter reads a plain Counter (no labels) by name.

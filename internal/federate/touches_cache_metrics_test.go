@@ -9,7 +9,7 @@ import (
 )
 
 // federatedCoChangeCacheSizeValue reads the current value of the
-// gocode_federated_cochange_cache_size gauge from the default registry.
+// vaelor_federated_cochange_cache_size gauge from the default registry.
 func federatedCoChangeCacheSizeValue(t *testing.T) float64 {
 	t.Helper()
 	mfs, err := prometheus.DefaultGatherer.Gather()
@@ -17,7 +17,7 @@ func federatedCoChangeCacheSizeValue(t *testing.T) float64 {
 		t.Fatalf("gather metrics: %v", err)
 	}
 	for _, mf := range mfs {
-		if mf.GetName() != "gocode_federated_cochange_cache_size" {
+		if mf.GetName() != "vaelor_federated_cochange_cache_size" {
 			continue
 		}
 		for _, m := range mf.GetMetric() {
@@ -29,7 +29,7 @@ func federatedCoChangeCacheSizeValue(t *testing.T) float64 {
 }
 
 // TestTouchesCacheSizeGauge_CountsLiveEntries confirms the
-// gocode_federated_cochange_cache_size gauge counts only non-expired entries
+// vaelor_federated_cochange_cache_size gauge counts only non-expired entries
 // in the process-global touchesCache. An expired entry must leave the gauge as
 // soon as its TTL passes, even when no get happens to evict it.
 // Falsification: revert the GaugeFunc/liveLen computation to mutation-time Set

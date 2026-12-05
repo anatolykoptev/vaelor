@@ -220,7 +220,7 @@ func buildRRFIndex(
 //
 // weights are env-driven (RRF_WEIGHT_SEMANTIC / RRF_WEIGHT_KEYWORD /
 // RRF_WEIGHT_SPARSE / RRF_WEIGHT_GRAPH / RRF_WEIGHT_HOTSPOT / RRF_WEIGHT_RECENCY)
-// and surfaced via Prometheus gauge gocode_rrf_weights{retriever}.
+// and surfaced via Prometheus gauge vaelor_rrf_weights{retriever}.
 //
 // Dark-launch guarantee: when a weight is 0 OR its list is empty, that arm
 // contributes nothing to ranking. A 0-weight arm contributes 1/(k+rank)*0 = 0

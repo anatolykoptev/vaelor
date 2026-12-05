@@ -213,7 +213,7 @@ func (s *Store) ScoreDeadCodeCandidates(ctx context.Context, gname, repoKey stri
 // Partial-coverage note: persistence is ON CONFLICT DO UPDATE with no prior-row
 // cleanup, so a skipped batch leaves its candidates' PRIOR scores in place while
 // the rest refresh. This is intentional (stale ranking hint ≥ none); the
-// gocode_dead_code_rerank_batch_total{outcome="skipped"} counter makes such
+// vaelor_dead_code_rerank_batch_total{outcome="skipped"} counter makes such
 // partial-coverage indexes observable rather than silent.
 func (s *Store) rerankCandidateBatches(ctx context.Context, repoKey string, candidates []orphanCandidate) ([]rerank.Scored, bool) {
 	scored := make([]rerank.Scored, 0, len(candidates))

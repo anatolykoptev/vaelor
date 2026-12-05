@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/anatolykoptev/vaelor/internal/cache"
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -23,8 +24,9 @@ const (
 // observable on /metrics.
 var federatedCoChangeCacheSize = promauto.NewGaugeFunc(
 	prometheus.GaugeOpts{
-		Name: "gocode_federated_cochange_cache_size",
-		Help: "Live entry count of the process-global federated co-change touches cache (bounded LRU cap=10, TTL=10m, #608).",
+		Namespace: metricsns.Namespace,
+		Name:      "federated_cochange_cache_size",
+		Help:      "Live entry count of the process-global federated co-change touches cache (bounded LRU cap=10, TTL=10m, #608).",
 	},
 	func() float64 {
 		return float64(globalTouchesCache.liveLen())
