@@ -28,10 +28,10 @@ var schemaDriftTotal = promauto.NewCounterVec(
 //
 // Use via /metrics to measure how often users query repos that are not indexed:
 //
-//	code_graph_missing_total{tool="understand"} 12
+//	gocode_graph_missing_total{tool="understand"} 12
 var graphMissingTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "code_graph_missing_total",
+		Name: "gocode_graph_missing_total",
 		Help: "Count of read-path queries hitting a non-existent AGE graph, labelled by tool.",
 	},
 	[]string{"tool"},
@@ -50,11 +50,11 @@ func recordGraphMissing(tool string) {
 // scoring coverage for that index. Pre-touched at 0 so both series always
 // export.
 //
-//	code_dead_code_rerank_batch_total{outcome="ok"} 5
-//	code_dead_code_rerank_batch_total{outcome="skipped"} 0
+//	gocode_dead_code_rerank_batch_total{outcome="ok"} 5
+//	gocode_dead_code_rerank_batch_total{outcome="skipped"} 0
 var deadCodeRerankBatchTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "code_dead_code_rerank_batch_total",
+		Name: "gocode_dead_code_rerank_batch_total",
 		Help: "Count of build-time dead_code rerank batches by outcome (ok|skipped); skipped>0 means partial scoring coverage.",
 	},
 	[]string{"outcome"},
