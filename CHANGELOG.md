@@ -2,6 +2,23 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.80.0](https://github.com/anatolykoptev/vaelor/compare/v1.79.1...v1.80.0) (2026-12-05)
+
+
+### Added
+
+* **embeddings:** use query-seeded weighted personalized pagerank ([#1084](https://github.com/anatolykoptev/vaelor/issues/1084)) ([679de80](https://github.com/anatolykoptev/vaelor/commit/679de808b1c57ea35f82f9404e9e773ef87693dc))
+
+
+### Fixed
+
+* **vaelor:** scope search repo defaults and refresh cochange gauge ([#1083](https://github.com/anatolykoptev/vaelor/issues/1083)) ([f55aa03](https://github.com/anatolykoptev/vaelor/commit/f55aa0359c8afcd8195cd5ee53646f14345b1fc1))
+
+
+### Changed
+
+* **routes:** promote canonical route key ([#1082](https://github.com/anatolykoptev/vaelor/issues/1082)) ([d477484](https://github.com/anatolykoptev/vaelor/commit/d477484192fe8cab1f7050474b30dc08610bac44))
+
 ## [1.79.1](https://github.com/anatolykoptev/go-code/compare/v1.79.0...v1.79.1) (2026-12-04)
 
 
