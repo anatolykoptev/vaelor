@@ -22,9 +22,12 @@ import (
 )
 
 // goCacheSubdirPattern matches the two-lowercase-hex-character subdirectories
-// the go tool scatters cache entries into ($GOCACHE/xx/<entry>) — the same
-// boundary cmd/go's cache.Trim uses. Root files (README, trim.txt, locked,
-// lastverify) and anything deeper than xx/<file> are never eligible.
+// the go tool scatters cache entries into ($GOCACHE/xx/<entry>, xx being the
+// first hash byte). cmd/go's cache.Trim walks the same 256 subdirectories,
+// but its per-entry rule is broader (any "-a"/"-d" suffix, directories
+// removed recursively) — the trimmer here is deliberately narrower; see
+// goCacheEntryPattern and trimGoCacheDir. Root files (README, trim.txt,
+// locked, lastverify) and anything deeper than xx/<file> are never eligible.
 var goCacheSubdirPattern = regexp.MustCompile(`^[0-9a-f]{2}$`)
 
 // goCacheEntryPattern is the shape of a cache entry file: a 64-hex-char key
@@ -62,7 +65,7 @@ const (
 var (
 	goCacheTrimFilesTotal = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "vaelor_gocache_trim_files_total",
-		Help: "GOCACHE entries deleted by the background trimmer (regular files inside two-hex subdirs older than VAELOR_GOCACHE_MAX_AGE).",
+		Help: "GOCACHE entries deleted by the background trimmer (regular files matching the cache-entry pattern — 64 hex chars plus -a/-d — inside two-hex subdirs, older than VAELOR_GOCACHE_MAX_AGE).",
 	})
 	goCacheTrimBytesTotal = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "vaelor_gocache_trim_bytes_total",

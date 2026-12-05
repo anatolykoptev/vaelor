@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.81.1](https://github.com/anatolykoptev/vaelor/compare/v1.81.0...v1.81.1) (2026-12-05)
+
+
+### Fixed
+
+* **observability:** classify failed tool calls in logs ([#990](https://github.com/anatolykoptev/vaelor/issues/990)) ([#1089](https://github.com/anatolykoptev/vaelor/issues/1089)) ([603ed08](https://github.com/anatolykoptev/vaelor/commit/603ed082757e4197c3af9f254b270650053d0ed3))
+
 ## [1.81.0](https://github.com/anatolykoptev/vaelor/compare/v1.80.0...v1.81.0) (2026-12-05)
 
 
