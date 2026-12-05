@@ -28,12 +28,14 @@ func federatedCoChangeCacheSizeValue(t *testing.T) float64 {
 	return 0
 }
 
-// TestTouchesCacheSizeGauge_MovesOnMutation confirms the
-// gocode_federated_cochange_cache_size gauge tracks the live entry count of the
-// process-global touchesCache: +1 on set, -1 on TTL-expiry eviction. Drives the
-// REAL production cache (globalTouchesCache) via its production methods.
-// Falsification: remove the onMutate call in set/get and the gauge stays flat.
-func TestTouchesCacheSizeGauge_MovesOnMutation(t *testing.T) {
+// TestTouchesCacheSizeGauge_CountsLiveEntries confirms the
+// gocode_federated_cochange_cache_size gauge counts only non-expired entries
+// in the process-global touchesCache. An expired entry must leave the gauge as
+// soon as its TTL passes, even when no get happens to evict it.
+// Falsification: revert the GaugeFunc/liveLen computation to mutation-time Set
+// calls and the direct expired-timestamp overwrite below leaves the gauge high
+// until a later get, so afterExpire stays above before.
+func TestTouchesCacheSizeGauge_CountsLiveEntries(t *testing.T) {
 	// Not parallel: mutates the process-global touchesCache + gauge.
 	key := "touches::gauge_test_unique_" + time.Now().Format("150405.000000")
 
@@ -41,11 +43,6 @@ func TestTouchesCacheSizeGauge_MovesOnMutation(t *testing.T) {
 	globalTouchesCache.mu.Lock()
 	globalTouchesCache.lru.Delete(key)
 	globalTouchesCache.mu.Unlock()
-	if globalTouchesCache.onMutate != nil {
-		globalTouchesCache.mu.Lock()
-		globalTouchesCache.onMutate(globalTouchesCache.lru.Len())
-		globalTouchesCache.mu.Unlock()
-	}
 	before := federatedCoChangeCacheSizeValue(t)
 
 	// set → gauge must increase by 1.
@@ -55,28 +52,22 @@ func TestTouchesCacheSizeGauge_MovesOnMutation(t *testing.T) {
 		t.Errorf("gauge delta after set = %v, want 1", afterSet-before)
 	}
 
-	// get within TTL → no eviction, gauge unchanged.
-	globalTouchesCache.get(key)
-	afterGet := federatedCoChangeCacheSizeValue(t)
-	if afterGet != afterSet {
-		t.Errorf("gauge changed on TTL-hit get: %v -> %v, want unchanged", afterSet, afterGet)
-	}
-
-	// Force TTL expiry: overwrite the entry with an expired timestamp, then get
-	// → eviction → gauge must decrease by 1.
+	// Force TTL expiry without a get. The lazy gauge must exclude the entry
+	// immediately even though it is still physically present in the LRU.
 	globalTouchesCache.mu.Lock()
 	globalTouchesCache.lru.Set(key, touchesCacheEntry{
 		data: []RepoTouch{},
 		at:   time.Now().Add(-touchesCacheTTL - time.Second),
 	})
-	if globalTouchesCache.onMutate != nil {
-		globalTouchesCache.onMutate(globalTouchesCache.lru.Len())
-	}
 	globalTouchesCache.mu.Unlock()
 
-	globalTouchesCache.get(key) // TTL-expired → delete + onMutate
 	afterExpire := federatedCoChangeCacheSizeValue(t)
-	if afterSet-afterExpire != 1 {
-		t.Errorf("gauge delta after TTL-eviction = %v, want 1 (decrease)", afterSet-afterExpire)
+	if afterExpire != before {
+		t.Errorf("gauge after TTL expiry without get = %v, want baseline %v", afterExpire, before)
+	}
+
+	// The expired entry is still physically evicted on the next get.
+	if _, ok := globalTouchesCache.get(key); ok {
+		t.Error("expired entry returned as a cache hit")
 	}
 }
