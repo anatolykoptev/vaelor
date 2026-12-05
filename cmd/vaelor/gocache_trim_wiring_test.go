@@ -35,23 +35,22 @@ func TestRunMCPServe_StartsGoCacheTrimLoop(t *testing.T) {
 		t.Fatal("runMCPServe not found in main.go")
 	}
 
+	// The launch must be a top-level statement of runMCPServe's body: a GoStmt
+	// nested inside a closure or a dead branch never executes on the startup
+	// path, yet a whole-body AST walk would match it and stay green.
 	var launch *ast.GoStmt
-	ast.Inspect(body, func(n ast.Node) bool {
-		if launch != nil {
-			return false
-		}
-		gs, ok := n.(*ast.GoStmt)
+	for _, stmt := range body.List {
+		gs, ok := stmt.(*ast.GoStmt)
 		if !ok {
-			return true
+			continue
 		}
 		if fn, ok := gs.Call.Fun.(*ast.Ident); ok && fn.Name == "startGoCacheTrimLoop" {
 			launch = gs
-			return false
+			break
 		}
-		return true
-	})
+	}
 	if launch == nil {
-		t.Fatal("runMCPServe must launch startGoCacheTrimLoop as a goroutine")
+		t.Fatal("runMCPServe must launch startGoCacheTrimLoop as a goroutine (top-level statement, not inside a closure or branch)")
 	}
 	if len(launch.Call.Args) != 1 {
 		t.Fatalf("startGoCacheTrimLoop launched with %d args; want 1 (the server signal context)", len(launch.Call.Args))
