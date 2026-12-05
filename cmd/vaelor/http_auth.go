@@ -91,10 +91,15 @@ const (
 )
 
 // httpAuthExempt lists the only paths that bypass the gate, compared with
-// ==, against r.URL.EscapedPath(). These are exactly the non-/mcp, non-/api
-// routes the server registers: go-mcpserver health probes and /metrics, plus
-// vaelor's own /resolve (host allowlist + rate limit) and /webhook/github
-// (HMAC). Anything not listed here, including unknown paths, is gated.
+// ==, against r.URL.EscapedPath(). These are the non-/mcp, non-/api routes:
+// go-mcpserver health probes, plus vaelor's own /resolve (host allowlist +
+// rate limit) and /webhook/github (HMAC). /metrics is exempt as well even
+// though the MCP listener does not serve it — vaelor never sets
+// mcpserver.Config.Metrics, so /metrics answers 404 here; the real handler is
+// kitmetrics.MetricsHandler on the separate Prometheus listener (PROM_PORT,
+// see buildPromMux in main.go). Keeping it exempt costs nothing and stays
+// correct if go-mcpserver ever registers it. Anything not listed here,
+// including unknown paths, is gated.
 var httpAuthExempt = map[string]struct{}{
 	pathHealth:        {},
 	pathHealthLive:    {},
