@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/anatolykoptev/vaelor/internal/codegraph"
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -28,8 +29,9 @@ const (
 // Pre-touched at 0 so /metrics exports both series from a cold start.
 var codeGraphBuildFailures = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_code_graph_build_failures_total",
-		Help: "Background code_graph IndexRepo builds that failed, by reason (ctx_timeout, index_error).",
+		Namespace: metricsns.Namespace,
+		Name:      "code_graph_build_failures_total",
+		Help:      "Background code_graph IndexRepo builds that failed, by reason (ctx_timeout, index_error).",
 	},
 	[]string{"reason"},
 )
@@ -39,11 +41,12 @@ var codeGraphBuildFailures = promauto.NewCounterVec(
 // A stale graph (age > threshold) is now observable without reading tool text.
 //
 // Cardinality: one series per distinct repo key queried (same as existing
-// gocode_index_embeddings_coverage_rows{repo} gauge).
+// vaelor_index_embeddings_coverage_rows{repo} gauge).
 var codeGraphAgeSeconds = promauto.NewGaugeVec(
 	prometheus.GaugeOpts{
-		Name: "gocode_code_graph_age_seconds",
-		Help: "Seconds since the code_graph for a repo was last successfully built (staleness indicator).",
+		Namespace: metricsns.Namespace,
+		Name:      "code_graph_age_seconds",
+		Help:      "Seconds since the code_graph for a repo was last successfully built (staleness indicator).",
 	},
 	[]string{"repo"},
 )
@@ -74,7 +77,7 @@ func recordCodeGraphAge(repoKey string, builtAt time.Time) {
 }
 
 // publishCodeGraphAgeGauge lists every known repo snapshot (code_graph_meta)
-// and (re)sets gocode_code_graph_age_seconds{repo} from its real BuiltAt
+// and (re)sets vaelor_code_graph_age_seconds{repo} from its real BuiltAt
 // timestamp. Called at boot and on a periodic ticker (register.go, mirroring
 // the existing 5-min orphan-gauge pattern) so the gauge:
 //

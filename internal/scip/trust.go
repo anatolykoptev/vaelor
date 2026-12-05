@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -29,8 +30,9 @@ const (
 //   - reason: untrusted_repo_executes_code | symlink_outside_root
 var scipSkippedTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "vaelor_scip_skipped_total",
-		Help: "SCIP indexing steps skipped for safety, by language and reason (untrusted_repo_executes_code, symlink_outside_root).",
+		Namespace: metricsns.Namespace,
+		Name:      "scip_skipped_total",
+		Help:      "SCIP indexing steps skipped for safety, by language and reason (untrusted_repo_executes_code, symlink_outside_root).",
 	},
 	[]string{"lang", "reason"},
 )

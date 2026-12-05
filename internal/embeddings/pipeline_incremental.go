@@ -73,7 +73,7 @@ type IncrementalSyncResult struct {
 // in Result.Errors, not returned — caller decides retry policy.
 func (p *Pipeline) IncrementalSync(ctx context.Context, repoKey, root string) (*IncrementalSyncResult, error) {
 	// Register the (repo key → path) mapping for metric resolution.
-	// Called here so the info gauge is populated before any other gocode_*
+	// Called here so the info gauge is populated before any other vaelor_*
 	// metric for this repo is emitted. Idempotent on repeated calls.
 	SetRepoInfoGauge(repoKey, root)
 
@@ -286,7 +286,7 @@ func maxEmbeddedFilesFrom(ctx context.Context) int {
 }
 
 // Reasons LoopSkipReason returns; also the label values of
-// gocode_autoindex_loop_skipped_total.
+// vaelor_autoindex_loop_skipped_total.
 const (
 	loopSkipNoGit        = "no_git"
 	loopSkipBootstrap    = "bootstrap"

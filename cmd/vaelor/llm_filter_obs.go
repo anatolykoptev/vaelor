@@ -8,9 +8,9 @@ import (
 )
 
 // newModelFilterObserver returns a ModelFilterObserver that:
-//   - increments gocode_llm_models_dropped_total per dropped model id
+//   - increments vaelor_llm_models_dropped_total per dropped model id
 //     (label: model — the id removed from the chain)
-//   - increments gocode_llm_chain_degraded_total{reason} when filtering was
+//   - increments vaelor_llm_chain_degraded_total{reason} when filtering was
 //     skipped entirely (Degraded=true; reason is the machine-stable token from
 //     the kit: no_registry / fetch_failed / empty_set / all_filtered)
 //   - emits a slog.Warn for each dropped model so ops can cross-reference logs

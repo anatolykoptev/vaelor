@@ -1,6 +1,7 @@
 package explore
 
 import (
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -18,8 +19,9 @@ import (
 // Cardinality: 5 series.
 var exploreFilesChangedMethodTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_explore_files_changed_method_total",
-		Help: "countDiffTreeFiles invocations by the git code path used (diff_tree, root_fallback, empty_repo, shallow_boundary, error).",
+		Namespace: metricsns.Namespace,
+		Name:      "explore_files_changed_method_total",
+		Help:      "countDiffTreeFiles invocations by the git code path used (diff_tree, root_fallback, empty_repo, shallow_boundary, error).",
 	},
 	[]string{"method"},
 )

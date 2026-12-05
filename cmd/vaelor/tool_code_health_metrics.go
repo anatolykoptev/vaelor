@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -27,8 +28,9 @@ const (
 // actionable. Cardinality: 2 series.
 var healthSnapshotFilesDropped = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_codehealth_snapshot_files_dropped_total",
-		Help: "Source files dropped from a code_health snapshot, by observed reason (read_error, ctx_cancel).",
+		Namespace: metricsns.Namespace,
+		Name:      "codehealth_snapshot_files_dropped_total",
+		Help:      "Source files dropped from a code_health snapshot, by observed reason (read_error, ctx_cancel).",
 	},
 	[]string{"reason"},
 )
@@ -42,8 +44,9 @@ var healthSnapshotFilesDropped = promauto.NewCounterVec(
 // truncated tree.
 var healthCloneMissing = promauto.NewCounter(
 	prometheus.CounterOpts{
-		Name: "gocode_codehealth_clone_missing_total",
-		Help: "code_health computations where the snapshot file count fell materially below the enumerated count (clone vanished mid-build).",
+		Namespace: metricsns.Namespace,
+		Name:      "codehealth_clone_missing_total",
+		Help:      "code_health computations where the snapshot file count fell materially below the enumerated count (clone vanished mid-build).",
 	},
 )
 

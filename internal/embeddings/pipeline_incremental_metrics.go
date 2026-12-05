@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -18,7 +19,7 @@ type repoStateGetter interface {
 	GetRepoState(ctx context.Context, repoKey string) (string, error)
 }
 
-// embed_incremental_sync_total counts Pipeline.IncrementalSync invocations by
+// vaelor_embed_incremental_sync_total counts Pipeline.IncrementalSync invocations by
 // mode (the IncrementalSyncMode code path taken) and outcome.
 //
 // outcome values: success | partial | error
@@ -29,13 +30,14 @@ type repoStateGetter interface {
 // Cardinality: 5 modes × 3 outcomes = 15 series max.
 var incrementalSyncTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "embed_incremental_sync_total",
-		Help: "Pipeline.IncrementalSync invocations by mode and outcome.",
+		Namespace: metricsns.Namespace,
+		Name:      "embed_incremental_sync_total",
+		Help:      "Pipeline.IncrementalSync invocations by mode and outcome.",
 	},
 	[]string{"mode", "outcome"},
 )
 
-// embed_incremental_files_total counts files processed by Pipeline.IndexFile
+// vaelor_embed_incremental_files_total counts files processed by Pipeline.IndexFile
 // by change kind (embedded | skipped | deleted).
 //
 // Counter increments BEFORE the SHA-advance gate, so partial-success runs
@@ -45,27 +47,29 @@ var incrementalSyncTotal = promauto.NewCounterVec(
 // Cardinality: 3 series.
 var incrementalFilesTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "embed_incremental_files_total",
-		Help: "Files processed by Pipeline.IndexFile by change kind. Includes files from partial-success runs (where some other file later failed); only excludes files where the parent IncrementalSync hit a top-level error before reaching the per-file loop.",
+		Namespace: metricsns.Namespace,
+		Name:      "embed_incremental_files_total",
+		Help:      "Files processed by Pipeline.IndexFile by change kind. Includes files from partial-success runs (where some other file later failed); only excludes files where the parent IncrementalSync hit a top-level error before reaching the per-file loop.",
 	},
 	[]string{"kind"},
 )
 
-// embed_index_file_duration_seconds measures Pipeline.IndexFile wall-time per
+// vaelor_embed_index_file_duration_seconds measures Pipeline.IndexFile wall-time per
 // invocation, labelled by outcome (success | error).
 //
 // Buckets cover the observed range from 10ms (cache hit) to ~40s (large file embed).
 // Cardinality: 2 series.
 var indexFileDuration = promauto.NewHistogramVec(
 	prometheus.HistogramOpts{
-		Name:    "embed_index_file_duration_seconds",
-		Help:    "Pipeline.IndexFile wall-time per file by outcome (success | error).",
-		Buckets: prometheus.ExponentialBuckets(0.01, 2, 12), // 10ms → ~40s
+		Namespace: metricsns.Namespace,
+		Name:      "embed_index_file_duration_seconds",
+		Help:      "Pipeline.IndexFile wall-time per file by outcome (success | error).",
+		Buckets:   prometheus.ExponentialBuckets(0.01, 2, 12), // 10ms → ~40s
 	},
 	[]string{"outcome"},
 )
 
-// embed_incremental_unsupported_files_total counts files in incremental diffs
+// vaelor_embed_incremental_unsupported_files_total counts files in incremental diffs
 // that were permanently skipped due to a non-source-code reason, labelled by
 // reason:
 //
@@ -78,20 +82,21 @@ var indexFileDuration = promauto.NewHistogramVec(
 // Cardinality: 2 series.
 var incrementalFilesUnsupportedTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "embed_incremental_unsupported_files_total",
-		Help: "Files in incremental diffs permanently skipped by reason (unsupported_ext | read_error).",
+		Namespace: metricsns.Namespace,
+		Name:      "embed_incremental_unsupported_files_total",
+		Help:      "Files in incremental diffs permanently skipped by reason (unsupported_ext | read_error).",
 	},
 	[]string{"reason"},
 )
 
-// gocode_index_commits_behind is a per-repo gauge recording how many commits the
+// vaelor_index_commits_behind is a per-repo gauge recording how many commits the
 // persisted indexed_sha is behind the repo's main branch tip after each
 // IncrementalSync run.
 //
 //   - 0: indexed_sha is at main-tip (fully up-to-date)
 //   - N>0: indexed_sha is N commits behind main-tip (lag detected)
 //
-// Unlike the old gocode_index_freshness_lag (which read an in-memory error flag),
+// Unlike the old vaelor_index_freshness_lag (which read an in-memory error flag),
 // this gauge is computed from the PERSISTED state stored in code_repo_state
 // against the live git branch tip. It correctly detects staleness even when
 // SetRepoState failed silently (Errors==0 but write missed) or when a frozen
@@ -101,13 +106,14 @@ var incrementalFilesUnsupportedTotal = promauto.NewCounterVec(
 // bounded by the number of indexed repos (typically 10-100).
 var indexCommitsBehind = promauto.NewGaugeVec(
 	prometheus.GaugeOpts{
-		Name: "gocode_index_commits_behind",
-		Help: "Commits the persisted indexed_sha is behind the repo's main branch; 0 = current.",
+		Namespace: metricsns.Namespace,
+		Name:      "index_commits_behind",
+		Help:      "Commits the persisted indexed_sha is behind the repo's main branch; 0 = current.",
 	},
 	[]string{"repo"},
 )
 
-// embed_repo_state_write_failures_total counts SetRepoState write failures.
+// vaelor_embed_repo_state_write_failures_total counts SetRepoState write failures.
 // Any non-zero rate means indexed_sha is silently not advancing — the next run
 // will redo all work for affected files (cheap due to hash-skip, but the lag
 // gauge will stay elevated until a write succeeds).
@@ -115,13 +121,14 @@ var indexCommitsBehind = promauto.NewGaugeVec(
 // Cardinality: 1 series.
 var repoStateWriteFailuresTotal = promauto.NewCounter(
 	prometheus.CounterOpts{
-		Name: "embed_repo_state_write_failures_total",
-		Help: "SetRepoState write failures; non-zero rate means indexed_sha is not persisting.",
+		Namespace: metricsns.Namespace,
+		Name:      "embed_repo_state_write_failures_total",
+		Help:      "SetRepoState write failures; non-zero rate means indexed_sha is not persisting.",
 	},
 )
 
-// embed_index_commits_behind_compute_errors_total counts errors that prevented
-// gocode_index_commits_behind from being updated (git rev-list failure or
+// vaelor_embed_index_commits_behind_compute_errors_total counts errors that prevented
+// vaelor_index_commits_behind from being updated (git rev-list failure or
 // Sscanf parse error). A non-zero rate means the gauge may be stale/missing
 // for a repo — operators cannot distinguish "genuinely current" from
 // "git errored" without this counter.
@@ -129,14 +136,15 @@ var repoStateWriteFailuresTotal = promauto.NewCounter(
 // Cardinality: 1 series (label "reason": "git_error" | "parse_error").
 var indexCommitsBehindComputeErrors = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "embed_index_commits_behind_compute_errors_total",
-		Help: "Errors preventing gocode_index_commits_behind update, by reason (git_error | parse_error).",
+		Namespace: metricsns.Namespace,
+		Name:      "embed_index_commits_behind_compute_errors_total",
+		Help:      "Errors preventing vaelor_index_commits_behind update, by reason (git_error | parse_error).",
 	},
 	[]string{"reason"},
 )
 
 // recordRepoStateWriteFailure is the canonical handler for a SetRepoState
-// failure: bumps embed_repo_state_write_failures_total and logs at Warn.
+// failure: bumps vaelor_embed_repo_state_write_failures_total and logs at Warn.
 // All 5 SetRepoState call-sites (2 in IncrementalSync, 3 in indexRepo) call
 // this instead of duplicating the counter-increment + log pattern.
 func recordRepoStateWriteFailure(repoKey, context string, err error) {
@@ -147,7 +155,7 @@ func recordRepoStateWriteFailure(repoKey, context string, err error) {
 		slog.Any("error", err))
 }
 
-// recordCommitsBehind sets gocode_index_commits_behind{repo} to the number of
+// recordCommitsBehind sets vaelor_index_commits_behind{repo} to the number of
 // commits the PERSISTED indexed_sha is behind the repo's main-branch tip.
 //
 // It reads the persisted state from the store (the value the app actually serves)
@@ -201,7 +209,7 @@ func recordCommitsBehind(ctx context.Context, repoKey, root string, store repoSt
 	indexCommitsBehind.WithLabelValues(repoKey).Set(behind)
 }
 
-// recordIncrementalSync increments embed_incremental_sync_total for the given
+// recordIncrementalSync increments vaelor_embed_incremental_sync_total for the given
 // result. Called at every return point of IncrementalSync.
 // When err is non-nil (catastrophic failure), outcome = "error".
 // When result.Errors is non-empty, outcome = "partial".

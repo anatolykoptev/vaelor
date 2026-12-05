@@ -58,11 +58,11 @@ The load is decoupled from any caller context: the shared closure uses its own `
 - `EnrichWithTypedResolution` uses a 10-second warm path (`repo.go:168`). If the `go/packages` load is not in cache (cold GOCACHE), it returns the tree-sitter graph and starts a background warm (`repo.go:254-299`). The next call against the same repo gets the enhanced graph.
 - `extractGoImplements` uses a 30-second synchronous bound (`codegraph/satisfaction.go:29`) because IMPLEMENTS is already a best-effort filter; it also degrades to the heuristic.
 
-Both non-fatal failures are metrics: `gocode_callgraph_gotypes_fallback_total{reason="deadline|load_error"}` (`callgraph/metrics.go:37-62`) and `gocode_implement_load_total{result="error"}` (`codegraph/implements_metrics.go`).
+Both non-fatal failures are metrics: `vaelor_callgraph_gotypes_fallback_total{reason="deadline|load_error"}` (`callgraph/metrics.go:37-62`) and `vaelor_implement_load_total{result="error"}` (`codegraph/implements_metrics.go`).
 
 ### 6. AGE-graph landing counter
 
-`buildAGECallGraph` stamps `applied` or `degraded` on `gocode_agegraph_typed_enrich_total{result="applied|degraded"}` (`codegraph/index.go:280-293`). `applied` means the final graph's backend is `BackendGoTypes`; `degraded` means the go/types attempt did not land (including a SCIP fallback, which is not the targeted BUG A fix). This is the input to the SLO alert (see Consequences).
+`buildAGECallGraph` stamps `applied` or `degraded` on `vaelor_agegraph_typed_enrich_total{result="applied|degraded"}` (`codegraph/index.go:280-293`). `applied` means the final graph's backend is `BackendGoTypes`; `degraded` means the go/types attempt did not land (including a SCIP fallback, which is not the targeted BUG A fix). This is the input to the SLO alert (see Consequences).
 
 ### 7. Default-ON gate with runtime kill switch
 
@@ -72,11 +72,11 @@ Both non-fatal failures are metrics: `gocode_callgraph_gotypes_fallback_total{re
 
 - `call_trace` and `code_graph` now get the same typed edges for Go repos.
 - `dead_code` and `code_health` stop false-flagging the func-value alias and homonymous-method shapes.
-- The warm path is not free: the first `go/types` call against a cold repo can miss the 10s budget and return a `basic` graph, then upgrade in background. Operators watch `gocode_callgraph_gotypes_fallback_total` and `gocode_agegraph_typed_enrich_total`.
+- The warm path is not free: the first `go/types` call against a cold repo can miss the 10s budget and return a `basic` graph, then upgrade in background. Operators watch `vaelor_callgraph_gotypes_fallback_total` and `vaelor_agegraph_typed_enrich_total`.
 - Fitness functions are in place:
   - `internal/goanalysis/cached_loader_ctx_budget_test.go` proves cache reuse and per-caller deadline isolation.
   - `internal/goanalysis/resolver_hardred_test.go` (var-func-binding and method-value aliases) and `internal/codegraph/satisfaction_test.go` (AGE-graph typed enrichment) are permanent regression guards.
-  - The `gocode_agegraph_typed_enrich_total{result="applied"}` / `degraded` SLO alert is the live operational guard. It lives in `deploy/deploy-config/config/prometheus/` and will be added in a separate deploy-config PR.
+  - The `vaelor_agegraph_typed_enrich_total{result="applied"}` / `degraded` SLO alert is the live operational guard. It lives in `deploy/deploy-config/config/prometheus/` and will be added in a separate deploy-config PR.
 
 ## Alternatives considered and rejected
 

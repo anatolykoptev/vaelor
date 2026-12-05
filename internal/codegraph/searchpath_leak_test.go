@@ -105,7 +105,7 @@ func TestSearchPathLeak_MaxConns1_RowLandsInPublic(t *testing.T) {
 		_, _ = pool.Exec(bg, "DELETE FROM public.code_repo_state WHERE repo_key=$1", repoKey)
 		// ag_catalog.code_repo_state must NOT exist in steady state — it is purely a
 		// leak orphan / this test's fixture. DROP it (not just DELETE the row): a
-		// leftover empty table trips AssertSchemaDrift (gocode_schema_drift_total) on
+		// leftover empty table trips AssertSchemaDrift (vaelor_schema_drift_total) on
 		// the next boot when these tests run against the live gocode DB. Matches the
 		// cleanup in TestSchemaDriftAssertion_CounterBumped.
 		_, _ = pool.Exec(bg, "DROP TABLE IF EXISTS ag_catalog.code_repo_state")
@@ -216,7 +216,7 @@ func TestPreparedStmtSurvivesRelease_MaxConns1(t *testing.T) {
 
 // TestSchemaDriftAssertion_CounterBumped verifies the SR-OBS drift guard:
 // seeding a row in ag_catalog.code_repo_state (simulated via a direct INSERT
-// into a fixture table) causes AssertSchemaDrift to bump gocode_schema_drift_total.
+// into a fixture table) causes AssertSchemaDrift to bump vaelor_schema_drift_total.
 //
 // The test drives the assertion through the real AssertSchemaDrift function
 // (not a manual counter.Inc()), so it fails if AssertSchemaDrift stops looking
@@ -272,7 +272,7 @@ func TestSchemaDriftAssertion_CounterBumped(t *testing.T) {
 
 	after := readCounterValue(t, c)
 	if after-before < 1 {
-		t.Errorf("gocode_schema_drift_total{table=code_repo_state}: want +1, got +%.0f", after-before)
+		t.Errorf("vaelor_schema_drift_total{table=code_repo_state}: want +1, got +%.0f", after-before)
 	}
 }
 

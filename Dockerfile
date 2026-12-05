@@ -18,7 +18,7 @@ ARG VERSION=dev
 
 # OXPULSE_GIT_SHA is injected by dozor on every compose build
 # (internal/deploy/queue_steps.go, unconditional). Without this ARG Docker
-# discards the provenance at the image boundary and gocode_build_info reports
+# discards the provenance at the image boundary and vaelor_build_info reports
 # git_sha="unknown". The "OXPULSE_" prefix is the legacy fleet-wide name for
 # any dozor-built service — renaming would break every existing consumer.
 # Routed into a dedicated main.buildSHA var (NOT main.version, which means the

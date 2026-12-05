@@ -321,7 +321,7 @@ func ResetCache() {
 // node_modules/vendor/target/etc. are skipped so vendored files neither drive
 // source-graph freshness nor get opened+read on every AGE tool call. We check
 // defaultIgnoreDirs directly rather than shouldIgnoreDir to avoid inflating
-// the gocode_ingest_skipped_dirs_total counter on every freshness walk — that
+// the vaelor_ingest_skipped_dirs_total counter on every freshness walk — that
 // metric tracks the ingest indexer, not the cache-freshness path.
 func RepoContentHash(root string) string {
 	type entry struct {

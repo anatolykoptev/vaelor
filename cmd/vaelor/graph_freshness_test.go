@@ -372,7 +372,7 @@ func TestDropStaleGraphArms_Renormalises(t *testing.T) {
 // Anti-tautology: if the build-failure path in triggerBackgroundGraphBuild
 // panicked without recovery, the background goroutine would crash the test
 // process. The recordCodeGraphBuildFailure call is verified via the
-// gocode_code_graph_build_failures_total counter.
+// vaelor_code_graph_build_failures_total counter.
 func TestGraphFreshness_RebuildFailure_SearchStillAnswers(t *testing.T) {
 	stub := &graphAgeStub{age: 2 * time.Hour, fresh: false}
 	withGraphAgeSeam(t, stub)

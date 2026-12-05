@@ -255,7 +255,7 @@ func TestBug1_CountEmbeddings_Returns0ForUnknownRepo(t *testing.T) {
 }
 
 // TestBug2_IndexCancelledCounter_Increments asserts that when the embed context is
-// cancelled mid-chunk, RecordIndexCancelled bumps gocode_index_cancelled_total.
+// cancelled mid-chunk, RecordIndexCancelled bumps vaelor_index_cancelled_total.
 //
 // RED: without the RecordIndexCancelled call in embedChunks, the counter stays at
 // its pre-test value and assert.Greater fails.
@@ -266,7 +266,7 @@ func TestBug1_CountEmbeddings_Returns0ForUnknownRepo(t *testing.T) {
 // fires before ingest/embedChunks is reached.
 func TestBug2_IndexCancelledCounter_Increments(t *testing.T) {
 	// Gather baseline counter value before the test.
-	before := sumCounter(t, "gocode_index_cancelled_total")
+	before := sumCounter(t, "vaelor_index_cancelled_total")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -329,9 +329,9 @@ func TestBug2_IndexCancelledCounter_Increments(t *testing.T) {
 		t.Fatal("IndexRepo did not return after context cancel")
 	}
 
-	after := sumCounter(t, "gocode_index_cancelled_total")
+	after := sumCounter(t, "vaelor_index_cancelled_total")
 	assert.Greater(t, after, before,
-		"gocode_index_cancelled_total must increment when embedChunks observes ctx cancellation")
+		"vaelor_index_cancelled_total must increment when embedChunks observes ctx cancellation")
 }
 
 // TestF3_IndexRepoAsync_OnlyOneGoroutine_UnderConcurrency asserts that two
@@ -482,7 +482,7 @@ func sumCounter(t *testing.T, name string) float64 {
 
 // TestDocsOnlyRepo_ZeroEmbeddingsCounter_NoFalsePositive asserts that a docs-only
 // repo (no code files, only Markdown) does NOT increment the
-// gocode_repo_state_advanced_with_zero_embeddings_total counter.
+// vaelor_repo_state_advanced_with_zero_embeddings_total counter.
 //
 // This is the false-positive regression guard for investigation 2026-06-12 (ITEM 1):
 // repos like /host/src/wiki and /host/src/acme-notes are 100% .md files and
@@ -503,7 +503,7 @@ func TestDocsOnlyRepo_ZeroEmbeddingsCounter_NoFalsePositive(t *testing.T) {
 		"guide.md":  "# Guide\n\nSome guide text.\n",
 	})
 
-	before := sumCounter(t, "gocode_repo_state_advanced_with_zero_embeddings_total")
+	before := sumCounter(t, "vaelor_repo_state_advanced_with_zero_embeddings_total")
 
 	// First call: 0 symbols, SHA advances (intended behaviour for docs-only repos).
 	_, err := p.IndexRepo(ctx, repo, root)
@@ -518,14 +518,14 @@ func TestDocsOnlyRepo_ZeroEmbeddingsCounter_NoFalsePositive(t *testing.T) {
 	_, err = p.IncrementalSync(ctx, repo, root)
 	require.NoError(t, err)
 
-	after := sumCounter(t, "gocode_repo_state_advanced_with_zero_embeddings_total")
+	after := sumCounter(t, "vaelor_repo_state_advanced_with_zero_embeddings_total")
 	assert.Equal(t, before, after,
 		"docs-only repo must not increment zero-embeddings counter (false positive on every boot)")
 }
 
 // TestCodeRepo_ZeroEmbeddingsCounter_Fires asserts that a code repo with 0 stored
 // embeddings (real desync: the store was emptied after the SHA was advanced) DOES
-// increment the gocode_repo_state_advanced_with_zero_embeddings_total counter.
+// increment the vaelor_repo_state_advanced_with_zero_embeddings_total counter.
 //
 // This preserves the real desync detection — the gate must only suppress docs-only repos.
 //
@@ -555,13 +555,13 @@ func TestCodeRepo_ZeroEmbeddingsCounter_Fires(t *testing.T) {
 	count2, _ := store.CountEmbeddings(ctx, repo)
 	require.Equal(t, 0, count2, "setup: must have 0 embeddings after delete")
 
-	before := sumCounter(t, "gocode_repo_state_advanced_with_zero_embeddings_total")
+	before := sumCounter(t, "vaelor_repo_state_advanced_with_zero_embeddings_total")
 
 	// Second call: same SHA + 0 embeddings + code files present → counter MUST fire.
 	_, err = p.IndexRepo(ctx, repo, root)
 	require.NoError(t, err)
 
-	after := sumCounter(t, "gocode_repo_state_advanced_with_zero_embeddings_total")
+	after := sumCounter(t, "vaelor_repo_state_advanced_with_zero_embeddings_total")
 	assert.Greater(t, after, before,
 		"code repo with 0 embeddings (real desync) must increment the desync counter")
 }
@@ -593,7 +593,7 @@ func seriesExists(t *testing.T, family, repoLabel string) bool {
 // TestWarmRepoStateAdvancedZeroEmbeddings_CreatesSeriesAtZero is the
 // DB-independent regression guard for the boot pre-touch fix (2026-07-01
 // metrics audit): before the warm call, a never-seen repo_key has no
-// gocode_repo_state_advanced_with_zero_embeddings_total series at all —
+// vaelor_repo_state_advanced_with_zero_embeddings_total series at all —
 // Prometheus increase() over a series's very first sample is 0 regardless
 // of the sample's value, so a repo's first desync in a fresh process would
 // be invisible to GocodeRepoStateAdvancedZeroEmbeddings without this.
@@ -604,12 +604,12 @@ func seriesExists(t *testing.T, family, repoLabel string) bool {
 func TestWarmRepoStateAdvancedZeroEmbeddings_CreatesSeriesAtZero(t *testing.T) {
 	const repo = "test/warm-zero-embeddings-fresh-label"
 
-	require.False(t, seriesExists(t, "gocode_repo_state_advanced_with_zero_embeddings_total", repo),
+	require.False(t, seriesExists(t, "vaelor_repo_state_advanced_with_zero_embeddings_total", repo),
 		"precondition: series must not exist yet for a never-touched repo_key")
 
 	WarmRepoStateAdvancedZeroEmbeddings([]string{repo})
 
-	require.True(t, seriesExists(t, "gocode_repo_state_advanced_with_zero_embeddings_total", repo),
+	require.True(t, seriesExists(t, "vaelor_repo_state_advanced_with_zero_embeddings_total", repo),
 		"WarmRepoStateAdvancedZeroEmbeddings must create the series")
 	got := testutil.ToFloat64(repoStateAdvancedWithZeroEmbeddingsTotal.WithLabelValues(repo))
 	assert.Equal(t, float64(0), got, "warm must not fake a real event — value must stay 0")

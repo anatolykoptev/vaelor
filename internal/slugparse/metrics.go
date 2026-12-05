@@ -1,6 +1,7 @@
 package slugparse
 
 import (
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -18,8 +19,9 @@ const formInvalid = "invalid"
 // Cardinality: 6 × 2 = 12 series.
 var slugNormalizeTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_slug_normalize_total",
-		Help: "Slug normalization invocations by recognized input form and outcome (accept/reject).",
+		Namespace: metricsns.Namespace,
+		Name:      "slug_normalize_total",
+		Help:      "Slug normalization invocations by recognized input form and outcome (accept/reject).",
 	},
 	[]string{"form", "kind"},
 )

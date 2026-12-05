@@ -1,11 +1,12 @@
 package embeddings
 
 import (
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
-// gocode_repo_state_advanced_with_zero_embeddings_total is a defense-in-depth
+// vaelor_repo_state_advanced_with_zero_embeddings_total is a defense-in-depth
 // counter that bumps whenever SetRepoState would advance head_sha while the
 // repo has 0 embedding rows. After Bug #1 is fixed this counter must stay 0.
 // A non-zero value means the recovery path was bypassed — operator investigation
@@ -19,14 +20,15 @@ import (
 // why increase() needs the series to already exist before the first event.
 var repoStateAdvancedWithZeroEmbeddingsTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_repo_state_advanced_with_zero_embeddings_total",
-		Help: "Times head_sha was about to advance while code_embeddings was empty; post-fix must be 0.",
+		Namespace: metricsns.Namespace,
+		Name:      "repo_state_advanced_with_zero_embeddings_total",
+		Help:      "Times head_sha was about to advance while code_embeddings was empty; post-fix must be 0.",
 	},
 	[]string{"repo"},
 )
 
-// gocode_repo_embeddings_present is a gauge (0/1) per repo indicating whether
-// the embedding store has ≥1 row. The existing gocode_index_commits_behind
+// vaelor_repo_embeddings_present is a gauge (0/1) per repo indicating whether
+// the embedding store has ≥1 row. The existing vaelor_index_commits_behind
 // reads 0=healthy for EMPTY repos (commits_behind==0 AND empty is the frozen
 // state). This gauge is the direct desync detector: 0 + commits_behind==0 is
 // the alert condition.
@@ -37,27 +39,29 @@ var repoStateAdvancedWithZeroEmbeddingsTotal = promauto.NewCounterVec(
 // Cardinality: 1 label (repo) — bounded by indexed repo count (~100).
 var repoEmbeddingsPresent = promauto.NewGaugeVec(
 	prometheus.GaugeOpts{
-		Name: "gocode_repo_embeddings_present",
+		Namespace: metricsns.Namespace,
+		Name:      "repo_embeddings_present",
 		Help: "1 if repo has ≥1 embedding row, 0 if empty. " +
 			"commits_behind==0 AND embeddings_present==0 is the frozen-empty alert condition.",
 	},
 	[]string{"repo"},
 )
 
-// gocode_index_cancelled_total counts index operations that were aborted because
+// vaelor_index_cancelled_total counts index operations that were aborted because
 // the context was cancelled. Labelled by tool (the MCP tool that triggered the
 // index) and phase (embed | db_write | chunk_loop). A non-zero rate indicates
 // clients are disconnecting mid-index — expected behavior, but useful for
 // confirming Bug #2 fix is holding.
 var indexCancelledTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_index_cancelled_total",
-		Help: "Index operations aborted due to context cancellation, by tool and phase.",
+		Namespace: metricsns.Namespace,
+		Name:      "index_cancelled_total",
+		Help:      "Index operations aborted due to context cancellation, by tool and phase.",
 	},
 	[]string{"tool", "phase"},
 )
 
-// gocode_index_partial_abort_total counts background index runs that committed ≥1
+// vaelor_index_partial_abort_total counts background index runs that committed ≥1
 // chunk then aborted before writing all chunks AND without advancing repo_state SHA.
 // This is the exact "0→100→0→100" churn signature: rows are in the DB but SHA is
 // frozen, so every re-trigger re-deletes and re-writes chunk 1.
@@ -69,14 +73,15 @@ var indexCancelledTotal = promauto.NewCounterVec(
 // Cardinality: 1 label (repo) — bounded by indexed repo count (~100).
 var indexPartialAbortTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_index_partial_abort_total",
+		Namespace: metricsns.Namespace,
+		Name:      "index_partial_abort_total",
 		Help: "Background index runs that committed ≥1 chunk then aborted before SHA advance. " +
 			"Post-fix must approach 0; persistent non-zero means EmbedHTTPTimeout is still too short.",
 	},
 	[]string{"repo"},
 )
 
-// SetEmbeddingsPresentGauge sets gocode_repo_embeddings_present{repo} to 1 when
+// SetEmbeddingsPresentGauge sets vaelor_repo_embeddings_present{repo} to 1 when
 // count > 0, and to 0 otherwise. Called after each successful IndexRepo or
 // IncrementalSync pass to keep the gauge current.
 func SetEmbeddingsPresentGauge(repo string, count int) {
@@ -87,14 +92,14 @@ func SetEmbeddingsPresentGauge(repo string, count int) {
 	}
 }
 
-// RecordIndexCancelled increments the gocode_index_cancelled_total counter
+// RecordIndexCancelled increments the vaelor_index_cancelled_total counter
 // for the given tool and phase. Call at any point where ctx.Err() != nil
 // aborts an index write path.
 func RecordIndexCancelled(tool, phase string) {
 	indexCancelledTotal.WithLabelValues(tool, phase).Inc()
 }
 
-// RecordIndexPartialAbort increments gocode_index_partial_abort_total{repo}
+// RecordIndexPartialAbort increments vaelor_index_partial_abort_total{repo}
 // when a background index run has committed ≥1 chunk (rowsWritten > 0) but is
 // aborting before writing all chunks and before advancing the repo_state SHA.
 // This is the "0→100→0→100" churn signature: partial rows survive but SHA stays frozen.
@@ -131,7 +136,7 @@ func init() {
 }
 
 // WarmRepoStateAdvancedZeroEmbeddings pre-touches
-// gocode_repo_state_advanced_with_zero_embeddings_total{repo} for every
+// vaelor_repo_state_advanced_with_zero_embeddings_total{repo} for every
 // repoKey supplied, so the series exists before the first real event.
 //
 // Why this matters: Prometheus increase() treats a counter series's first

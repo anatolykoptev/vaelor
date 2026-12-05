@@ -51,16 +51,16 @@ func gatherCounterSum(t *testing.T, metricName string, matchLabels map[string]st
 // RED guarantee: change isDeadlineErr to always return false, and this test
 // fails because recordGotypesFallback writes "load_error" for DeadlineExceeded.
 func TestGotypesFallbackCounter_DeadlineReason(t *testing.T) {
-	before := gatherCounterSum(t, "gocode_callgraph_gotypes_fallback_total",
+	before := gatherCounterSum(t, "vaelor_callgraph_gotypes_fallback_total",
 		map[string]string{"reason": "deadline"})
 
 	// Call the helper directly with a deadline error.
 	recordGotypesFallback(context.DeadlineExceeded)
 
-	after := gatherCounterSum(t, "gocode_callgraph_gotypes_fallback_total",
+	after := gatherCounterSum(t, "vaelor_callgraph_gotypes_fallback_total",
 		map[string]string{"reason": "deadline"})
 	assert.Equal(t, before+1, after,
-		"context.DeadlineExceeded must record reason=deadline on gocode_callgraph_gotypes_fallback_total")
+		"context.DeadlineExceeded must record reason=deadline on vaelor_callgraph_gotypes_fallback_total")
 }
 
 // TestGotypesFallbackCounter_LoadErrorReason verifies that a plain load failure
@@ -71,7 +71,7 @@ func TestGotypesFallbackCounter_DeadlineReason(t *testing.T) {
 // out of tryGoTypesResolution in issue #747: the load moved up to the
 // composition seam, so the fallback counter is bumped there now.)
 func TestGotypesFallbackCounter_LoadErrorReason(t *testing.T) {
-	before := gatherCounterSum(t, "gocode_callgraph_gotypes_fallback_total",
+	before := gatherCounterSum(t, "vaelor_callgraph_gotypes_fallback_total",
 		map[string]string{"reason": "load_error"})
 
 	// A go.mod with a syntax error: HasGoModule is true (the file exists) so
@@ -90,14 +90,14 @@ func TestGotypesFallbackCounter_LoadErrorReason(t *testing.T) {
 	EnrichWithTypedResolution(context.Background(), dir,
 		&CallGraph{Tier: "basic", Backend: BackendTreeSitter}, nil, nil)
 
-	after := gatherCounterSum(t, "gocode_callgraph_gotypes_fallback_total",
+	after := gatherCounterSum(t, "vaelor_callgraph_gotypes_fallback_total",
 		map[string]string{"reason": "load_error"})
 	assert.Greater(t, after, before,
-		"non-deadline load failure must record reason=load_error on gocode_callgraph_gotypes_fallback_total")
+		"non-deadline load failure must record reason=load_error on vaelor_callgraph_gotypes_fallback_total")
 }
 
 // TestSCIPFallbackCounter_Increments verifies that recordSCIPFallback bumps
-// gocode_scip_fallback_total with the given indexer and reason labels.
+// vaelor_scip_fallback_total with the given indexer and reason labels.
 //
 // RED guarantee: remove the recordSCIPFallback calls from trySCIPResolution,
 // and the counter stays flat — this test fails.
@@ -113,10 +113,10 @@ func TestSCIPFallbackCounter_Increments(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.indexer+"/"+tt.reason, func(t *testing.T) {
-			before := gatherCounterSum(t, "gocode_scip_fallback_total",
+			before := gatherCounterSum(t, "vaelor_scip_fallback_total",
 				map[string]string{"indexer": tt.indexer, "reason": tt.reason})
 			recordSCIPFallback(tt.indexer, tt.reason)
-			after := gatherCounterSum(t, "gocode_scip_fallback_total",
+			after := gatherCounterSum(t, "vaelor_scip_fallback_total",
 				map[string]string{"indexer": tt.indexer, "reason": tt.reason})
 			assert.Equal(t, before+1, after,
 				"recordSCIPFallback must increment counter for %s/%s", tt.indexer, tt.reason)

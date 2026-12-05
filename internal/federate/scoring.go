@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/anatolykoptev/go-kit/env"
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -23,12 +24,13 @@ const (
 	defaultUbiquityPct = 85
 )
 
-// gocode_federated_cochange_ubiquity_pct publishes the effective stop-word
+// vaelor_federated_cochange_ubiquity_pct publishes the effective stop-word
 // threshold so operators can confirm the deployed env tuning from /metrics.
 var federatedCoChangeUbiquityPct = promauto.NewGauge(
 	prometheus.GaugeOpts{
-		Name: "gocode_federated_cochange_ubiquity_pct",
-		Help: "Effective ubiquity threshold (percent of windows) used by federated co-change stop-word filtering.",
+		Namespace: metricsns.Namespace,
+		Name:      "federated_cochange_ubiquity_pct",
+		Help:      "Effective ubiquity threshold (percent of windows) used by federated co-change stop-word filtering.",
 	},
 )
 

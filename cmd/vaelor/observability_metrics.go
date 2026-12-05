@@ -5,6 +5,7 @@ import (
 
 	"github.com/anatolykoptev/go-kit/sparse"
 	"github.com/anatolykoptev/vaelor/internal/embeddings"
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -16,15 +17,16 @@ import (
 // operator cannot tell whether learnings are on a dedicated store, falling back
 // to the main DB, or disabled entirely. This gauge makes the state visible.
 
-// gocode_learnings_db_fallback:
+// vaelor_learnings_db_fallback:
 //
 //	0 = dedicated (LEARNINGS_DATABASE_URL explicitly set)
 //	1 = fallback  (LEARNINGS_DATABASE_URL unset, falls back to DATABASE_URL)
 //	2 = disabled  (neither set → learnings store nil)
 var learningsDBFallbackGauge = promauto.NewGauge(
 	prometheus.GaugeOpts{
-		Name: "gocode_learnings_db_fallback",
-		Help: "Learnings DB state: 0=dedicated (LEARNINGS_DATABASE_URL set), 1=fallback to DATABASE_URL, 2=disabled (#594).",
+		Namespace: metricsns.Namespace,
+		Name:      "learnings_db_fallback",
+		Help:      "Learnings DB state: 0=dedicated (LEARNINGS_DATABASE_URL set), 1=fallback to DATABASE_URL, 2=disabled (#594).",
 	},
 )
 
@@ -55,8 +57,9 @@ func publishLearningsDBFallback(learningsURL, databaseURL string) {
 // when a sparse embedder is wired into the pipeline, 0 when nil.
 var sparseEmbedderActiveGauge = promauto.NewGauge(
 	prometheus.GaugeOpts{
-		Name: "gocode_sparse_embedder_active",
-		Help: "1 when the SPLADE sparse embedder is wired into the indexing pipeline, 0 when disabled (SPARSE_EMBED_URL empty or misconfigured, #602).",
+		Namespace: metricsns.Namespace,
+		Name:      "sparse_embedder_active",
+		Help:      "1 when the SPLADE sparse embedder is wired into the indexing pipeline, 0 when disabled (SPARSE_EMBED_URL empty or misconfigured, #602).",
 	},
 )
 

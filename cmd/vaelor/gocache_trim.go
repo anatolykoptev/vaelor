@@ -17,6 +17,7 @@ import (
 
 	"github.com/anatolykoptev/go-kit/env"
 	"github.com/anatolykoptev/vaelor/internal/goanalysis"
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -64,20 +65,24 @@ const (
 
 var (
 	goCacheTrimFilesTotal = promauto.NewCounter(prometheus.CounterOpts{
-		Name: "vaelor_gocache_trim_files_total",
-		Help: "GOCACHE entries deleted by the background trimmer (regular files matching the cache-entry pattern — 64 hex chars plus -a/-d — inside two-hex subdirs, older than VAELOR_GOCACHE_MAX_AGE).",
+		Namespace: metricsns.Namespace,
+		Name:      "gocache_trim_files_total",
+		Help:      "GOCACHE entries deleted by the background trimmer (regular files matching the cache-entry pattern — 64 hex chars plus -a/-d — inside two-hex subdirs, older than VAELOR_GOCACHE_MAX_AGE).",
 	})
 	goCacheTrimBytesTotal = promauto.NewCounter(prometheus.CounterOpts{
-		Name: "vaelor_gocache_trim_bytes_total",
-		Help: "Bytes freed by the background GOCACHE trimmer.",
+		Namespace: metricsns.Namespace,
+		Name:      "gocache_trim_bytes_total",
+		Help:      "Bytes freed by the background GOCACHE trimmer.",
 	})
 	goCacheTrimErrorsTotal = promauto.NewCounter(prometheus.CounterOpts{
-		Name: "vaelor_gocache_trim_errors_total",
-		Help: "Read/stat/delete errors hit by the background GOCACHE trimmer.",
+		Namespace: metricsns.Namespace,
+		Name:      "gocache_trim_errors_total",
+		Help:      "Read/stat/delete errors hit by the background GOCACHE trimmer.",
 	})
 	goCacheTrimSkippedRootsTotal = promauto.NewCounter(prometheus.CounterOpts{
-		Name: "vaelor_gocache_trim_skipped_roots_total",
-		Help: "GOCACHE roots the background trimmer refused (not a Go build cache: README check or unsafe root). Counted on every run, unlike the once-per-process WARN.",
+		Namespace: metricsns.Namespace,
+		Name:      "gocache_trim_skipped_roots_total",
+		Help:      "GOCACHE roots the background trimmer refused (not a Go build cache: README check or unsafe root). Counted on every run, unlike the once-per-process WARN.",
 	})
 )
 

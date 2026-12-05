@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/anatolykoptev/vaelor/internal/fsutil"
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -27,8 +28,9 @@ type aliasMap map[string]string
 // malformed tsconfig files.
 var tsconfigParseErrorsTotal = promauto.NewCounter(
 	prometheus.CounterOpts{
-		Name: "gocode_tsconfig_parse_errors_total",
-		Help: "tsconfig.json files that failed JSON unmarshalling after comment-stripping (aliases silently dropped).",
+		Namespace: metricsns.Namespace,
+		Name:      "tsconfig_parse_errors_total",
+		Help:      "tsconfig.json files that failed JSON unmarshalling after comment-stripping (aliases silently dropped).",
 	},
 )
 

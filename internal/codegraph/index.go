@@ -9,6 +9,7 @@ import (
 	"github.com/anatolykoptev/go-kit/env"
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
 	"github.com/anatolykoptev/vaelor/internal/ingest"
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/anatolykoptev/vaelor/internal/parser"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -317,12 +318,13 @@ func IndexRepo(ctx context.Context, store *Store, root string, isRemote bool, cf
 // code_health are still seeing BUG A on the repos where it matters most —
 // the signal the P4 applied-ratio SLO alert watches.
 //
-//	gocode_agegraph_typed_enrich_total{result="applied"} 4
-//	gocode_agegraph_typed_enrich_total{result="degraded"} 1
+//	vaelor_agegraph_typed_enrich_total{result="applied"} 4
+//	vaelor_agegraph_typed_enrich_total{result="degraded"} 1
 var agegraphTypedEnrichTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_agegraph_typed_enrich_total",
-		Help: "Count of CODEGRAPH_TYPED_ENRICH attempts on the AGE-graph indexing path, labelled by result (applied|degraded).",
+		Namespace: metricsns.Namespace,
+		Name:      "agegraph_typed_enrich_total",
+		Help:      "Count of CODEGRAPH_TYPED_ENRICH attempts on the AGE-graph indexing path, labelled by result (applied|degraded).",
 	},
 	[]string{"result"},
 )

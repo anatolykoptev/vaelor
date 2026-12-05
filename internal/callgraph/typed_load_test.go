@@ -178,7 +178,7 @@ func TestLoadTypedShared_DegradesWhenBudgetExhausted(t *testing.T) {
 	_, relHolder, err := loadTypedShared(context.Background(), holder, goanalysis.LoadOpts{})
 	require.NoError(t, err)
 
-	before := gatherCounterSum(t, "gocode_callgraph_gotypes_load_degraded_total", map[string]string{"reason": "budget_wait"})
+	before := gatherCounterSum(t, "vaelor_callgraph_gotypes_load_degraded_total", map[string]string{"reason": "budget_wait"})
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	_, rel, err := loadTypedShared(ctx, other, goanalysis.LoadOpts{})
@@ -186,7 +186,7 @@ func TestLoadTypedShared_DegradesWhenBudgetExhausted(t *testing.T) {
 	assert.Nil(t, rel)
 	assert.True(t, errors.Is(err, errTypedBudget), "queued for budget: %v", err)
 	assert.True(t, errors.Is(err, context.DeadlineExceeded), "must still wrap the deadline: %v", err)
-	after := gatherCounterSum(t, "gocode_callgraph_gotypes_load_degraded_total", map[string]string{"reason": "budget_wait"})
+	after := gatherCounterSum(t, "vaelor_callgraph_gotypes_load_degraded_total", map[string]string{"reason": "budget_wait"})
 	assert.EqualValues(t, before+1, after, "degrade must be counted")
 	assert.EqualValues(t, 1, started.Load(), "the queued load must not run while the budget is held")
 
@@ -216,7 +216,7 @@ func TestLoadTypedShared_PrimeWait_SaysPrimingNotBudget(t *testing.T) {
 	dir := goModDir(t)
 
 	reason := func(r string) float64 {
-		return gatherCounterSum(t, "gocode_callgraph_gotypes_load_degraded_total", map[string]string{"reason": r})
+		return gatherCounterSum(t, "vaelor_callgraph_gotypes_load_degraded_total", map[string]string{"reason": r})
 	}
 	p0, b0 := reason("prime_wait"), reason("budget_wait")
 
@@ -256,7 +256,7 @@ func TestLoadTypedShared_BudgetWait_SaysBudgetNotPriming(t *testing.T) {
 	defer relHolder()
 
 	reason := func(r string) float64 {
-		return gatherCounterSum(t, "gocode_callgraph_gotypes_load_degraded_total", map[string]string{"reason": r})
+		return gatherCounterSum(t, "vaelor_callgraph_gotypes_load_degraded_total", map[string]string{"reason": r})
 	}
 	b0, p0 := reason("budget_wait"), reason("prime_wait")
 
@@ -519,7 +519,7 @@ func TestTypedLoad_ObservesPeakHeap(t *testing.T) {
 		mfs, err := prometheus.DefaultGatherer.Gather()
 		require.NoError(t, err)
 		for _, mf := range mfs {
-			if mf.GetName() == "gocode_callgraph_gotypes_load_peak_heap_bytes" {
+			if mf.GetName() == "vaelor_callgraph_gotypes_load_peak_heap_bytes" {
 				return mf.GetMetric()[0].GetHistogram().GetSampleCount()
 			}
 		}

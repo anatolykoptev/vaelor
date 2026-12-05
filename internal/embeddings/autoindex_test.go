@@ -399,7 +399,7 @@ func TestAutoIndex_InFlightGaugeZeroAfterCompletion(t *testing.T) {
 }
 
 // TestAutoIndex_DeferredCounterWaitersOnly verifies that
-// gocode_autoindex_deferred_total counts only repos that had to BLOCK on the
+// vaelor_autoindex_deferred_total counts only repos that had to BLOCK on the
 // semaphore (true queue pressure), not every entrant.
 //
 // With concurrency=1 and N repos, exactly N-1 repos must wait: the first

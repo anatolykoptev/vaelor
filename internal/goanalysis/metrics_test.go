@@ -10,7 +10,7 @@ import (
 // family where all provided label key→value pairs match. A nil/empty
 // matchLabels matches every sample of the family — the right shape for a
 // plain (unlabelled) prometheus.Counter like
-// gocode_goanalysis_func_value_alias_edges_total.
+// vaelor_goanalysis_func_value_alias_edges_total.
 //
 // Mirrors internal/callgraph/metrics_test.go's gatherCounterSum (same-shape
 // helper, duplicated per test package because the metric it targets here —

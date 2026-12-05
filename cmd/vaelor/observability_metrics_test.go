@@ -32,7 +32,7 @@ func mainGaugeValue(t *testing.T, metricName string) float64 {
 //
 // LEARNINGS_DATABASE_URL silently falls back to DATABASE_URL when unset
 // (config.go), co-locating review learnings with the main DB without an operator
-// signal. gocode_learnings_db_fallback must publish: 0=dedicated, 1=fallback,
+// signal. vaelor_learnings_db_fallback must publish: 0=dedicated, 1=fallback,
 // 2=disabled. Falsification: break learningsFallbackState or remove the publish
 // and the gauge value goes wrong (RED).
 
@@ -59,7 +59,7 @@ func TestLearningsFallbackState(t *testing.T) {
 
 func TestPublishLearningsDBFallback_SetsGauge(t *testing.T) {
 	// Not parallel: process-global gauge, last-writer-wins must be sequential.
-	const metric = "gocode_learnings_db_fallback"
+	const metric = "vaelor_learnings_db_fallback"
 	cases := []struct {
 		name         string
 		learningsURL string
@@ -84,7 +84,7 @@ func TestPublishLearningsDBFallback_SetsGauge(t *testing.T) {
 // path (loadConfig) and asserts the gauge reflects the env. Falsification: remove
 // the publishLearningsDBFallback call in loadConfig and the gauge stays stale.
 func TestLoadConfig_PublishesLearningsFallback(t *testing.T) {
-	const metric = "gocode_learnings_db_fallback"
+	const metric = "vaelor_learnings_db_fallback"
 
 	t.Run("fallback when only DATABASE_URL set", func(t *testing.T) {
 		t.Setenv("LEARNINGS_DATABASE_URL", "")
@@ -93,7 +93,7 @@ func TestLoadConfig_PublishesLearningsFallback(t *testing.T) {
 			t.Fatalf("loadConfig: %v", err)
 		}
 		if got := mainGaugeValue(t, metric); got != 1 {
-			t.Errorf("gocode_learnings_db_fallback = %v, want 1 (fallback)", got)
+			t.Errorf("vaelor_learnings_db_fallback = %v, want 1 (fallback)", got)
 		}
 	})
 
@@ -104,7 +104,7 @@ func TestLoadConfig_PublishesLearningsFallback(t *testing.T) {
 			t.Fatalf("loadConfig: %v", err)
 		}
 		if got := mainGaugeValue(t, metric); got != 0 {
-			t.Errorf("gocode_learnings_db_fallback = %v, want 0 (dedicated)", got)
+			t.Errorf("vaelor_learnings_db_fallback = %v, want 0 (dedicated)", got)
 		}
 	})
 
@@ -115,7 +115,7 @@ func TestLoadConfig_PublishesLearningsFallback(t *testing.T) {
 			t.Fatalf("loadConfig: %v", err)
 		}
 		if got := mainGaugeValue(t, metric); got != 2 {
-			t.Errorf("gocode_learnings_db_fallback = %v, want 2 (disabled)", got)
+			t.Errorf("vaelor_learnings_db_fallback = %v, want 2 (disabled)", got)
 		}
 	})
 }
@@ -124,13 +124,13 @@ func TestLoadConfig_PublishesLearningsFallback(t *testing.T) {
 //
 // SPARSE_EMBED_URL misconfiguration (or vocab-size mismatch) silently disables
 // the sparse retrieval arm — the pipeline stays dense-only with no signal.
-// gocode_sparse_embedder_active must publish 1 when the sparse embedder is
+// vaelor_sparse_embedder_active must publish 1 when the sparse embedder is
 // wired into the pipeline, 0 when nil. Drives the REAL production wiring path
 // (wireSparse, called by newSemanticDeps). Falsification: remove the publish in
 // wireSparse and the gauge stays 0 (RED for the enabled case).
 func TestWireSparse_PublishesActiveGauge(t *testing.T) {
 	// Not parallel: process-global gauge, last-writer-wins must be sequential.
-	const metric = "gocode_sparse_embedder_active"
+	const metric = "vaelor_sparse_embedder_active"
 
 	t.Run("disabled when SPARSE_EMBED_URL empty", func(t *testing.T) {
 		cfg := Config{SparseEmbedURL: "", SparseEmbedModel: "splade-v3-distilbert", SparseEmbedMaxArray: 32}
@@ -139,7 +139,7 @@ func TestWireSparse_PublishesActiveGauge(t *testing.T) {
 			t.Fatal("wireSparse with empty URL should return nil embedder")
 		}
 		if got := mainGaugeValue(t, metric); got != 0 {
-			t.Errorf("gocode_sparse_embedder_active = %v, want 0 (disabled)", got)
+			t.Errorf("vaelor_sparse_embedder_active = %v, want 0 (disabled)", got)
 		}
 	})
 
@@ -150,7 +150,7 @@ func TestWireSparse_PublishesActiveGauge(t *testing.T) {
 			t.Fatal("wireSparse with set URL should return non-nil embedder")
 		}
 		if got := mainGaugeValue(t, metric); got != 1 {
-			t.Errorf("gocode_sparse_embedder_active = %v, want 1 (enabled)", got)
+			t.Errorf("vaelor_sparse_embedder_active = %v, want 1 (enabled)", got)
 		}
 	})
 }

@@ -260,9 +260,9 @@ func main() {
 	if err != nil {
 		t.Fatalf("LoadPackages: %v", err)
 	}
-	before := gatherCounterSum(t, "gocode_goanalysis_func_value_alias_edges_total", nil)
+	before := gatherCounterSum(t, "vaelor_goanalysis_func_value_alias_edges_total", nil)
 	edges := goanalysis.Resolve(lr.Packages)
-	after := gatherCounterSum(t, "gocode_goanalysis_func_value_alias_edges_total", nil)
+	after := gatherCounterSum(t, "vaelor_goanalysis_func_value_alias_edges_total", nil)
 
 	found := false
 	for _, e := range edges {
@@ -275,7 +275,7 @@ func main() {
 		t.Errorf("expected UseWorkFn -> realWork edge via the workFn var-func-binding alias; got edges: %v", summarizeTyped(edges))
 	}
 	if after != before+1 {
-		t.Errorf("expected gocode_goanalysis_func_value_alias_edges_total to increment by exactly 1 for the single workFn() call site; before=%v after=%v", before, after)
+		t.Errorf("expected vaelor_goanalysis_func_value_alias_edges_total to increment by exactly 1 for the single workFn() call site; before=%v after=%v", before, after)
 	}
 }
 
@@ -310,11 +310,11 @@ func main() {
 	if err != nil {
 		t.Fatalf("LoadPackages: %v", err)
 	}
-	before := gatherCounterSum(t, "gocode_goanalysis_func_value_alias_edges_total", nil)
+	before := gatherCounterSum(t, "vaelor_goanalysis_func_value_alias_edges_total", nil)
 	edges := goanalysis.Resolve(lr.Packages)
-	after := gatherCounterSum(t, "gocode_goanalysis_func_value_alias_edges_total", nil)
+	after := gatherCounterSum(t, "vaelor_goanalysis_func_value_alias_edges_total", nil)
 	if after != before+1 {
-		t.Errorf("expected gocode_goanalysis_func_value_alias_edges_total to increment by exactly 1 for the single greetFn() call site; before=%v after=%v", before, after)
+		t.Errorf("expected vaelor_goanalysis_func_value_alias_edges_total to increment by exactly 1 for the single greetFn() call site; before=%v after=%v", before, after)
 	}
 
 	found := false

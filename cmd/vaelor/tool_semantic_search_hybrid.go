@@ -10,13 +10,14 @@ import (
 
 	"github.com/anatolykoptev/vaelor/internal/codesearch"
 	"github.com/anatolykoptev/vaelor/internal/embeddings"
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/anatolykoptev/vaelor/internal/oxcodes"
 )
 
 // Keyword-arm observability (BM25F P4).
 //
-// gocode_keyword_arm_active{arm} — gauge published at startup by publishKeywordArm.
-// gocode_keyword_arm_total{arm}  — counter incremented per query by the arm that served it.
+// vaelor_keyword_arm_active{arm} — gauge published at startup by publishKeywordArm.
+// vaelor_keyword_arm_total{arm}  — counter incremented per query by the arm that served it.
 //
 // arm label values:
 //   - "grep"           — scoped or full-file grep served the keyword slot.
@@ -25,15 +26,17 @@ import (
 var (
 	keywordArmActive = promauto.NewGaugeVec(
 		prometheus.GaugeOpts{
-			Name: "gocode_keyword_arm_active",
-			Help: "Active keyword retrieval arm (1 = active arm). Published at startup.",
+			Namespace: metricsns.Namespace,
+			Name:      "keyword_arm_active",
+			Help:      "Active keyword retrieval arm (1 = active arm). Published at startup.",
 		},
 		[]string{"arm"},
 	)
 	keywordArmTotal = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "gocode_keyword_arm_total",
-			Help: "Total semantic_search queries served by keyword arm (grep|bm25f|bm25f_fallback).",
+			Namespace: metricsns.Namespace,
+			Name:      "keyword_arm_total",
+			Help:      "Total semantic_search queries served by keyword arm (grep|bm25f|bm25f_fallback).",
 		},
 		[]string{"arm"},
 	)
@@ -49,7 +52,7 @@ func init() {
 	keywordArmActive.WithLabelValues("bm25f_fallback").Set(0)
 }
 
-// publishKeywordArm sets the gocode_keyword_arm_active gauge at startup so ops
+// publishKeywordArm sets the vaelor_keyword_arm_active gauge at startup so ops
 // can see which arm is live without issuing a query. Mirrors PublishRRFWeights.
 func publishKeywordArm(arm string) {
 	keywordArmActive.WithLabelValues("grep").Set(0)
@@ -75,7 +78,7 @@ func publishKeywordArm(arm string) {
 //	                     Byte-identical to pre-P4 behavior (dark-launch invariant).
 //	"bm25f"           → BM25F over trigram-prefiltered candidates.
 //	                     On error or empty result → falls back to grep, bumps
-//	                     gocode_keyword_arm_total{arm="bm25f_fallback"}.
+//	                     vaelor_keyword_arm_total{arm="bm25f_fallback"}.
 func runKeywordArm(
 	ctx context.Context,
 	deps SemanticDeps,

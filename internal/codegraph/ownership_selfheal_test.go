@@ -158,7 +158,7 @@ func TestEnsureGraph_CreatesMetadataTablesInPublicOwnedByApp(t *testing.T) {
 // TestEnsureGraph_OwnershipSweep_IdempotentNoOp verifies the belt-and-suspenders
 // ownership sweep is a pure no-op on an already-correct DB: running EnsureGraph
 // twice changes no table owner, raises no error, and does NOT bump
-// gocode_table_ownership_transfer_failed_total (the 42501 path is never hit
+// vaelor_table_ownership_transfer_failed_total (the 42501 path is never hit
 // because the app already owns the tables).
 //
 // Falsification (red-on-revert): remove the ownership pre-check guard from
@@ -257,7 +257,7 @@ func TestEnsureGraph_OwnershipSweep_IdempotentNoOp(t *testing.T) {
 	}
 	metricAfter := testutil.ToFloat64(pgutil.OwnershipTransferFailedTotalForTest("public.code_graph_meta"))
 	if delta := metricAfter - metricBefore; delta != 0 {
-		t.Errorf("gocode_table_ownership_transfer_failed_total{code_graph_meta}: want +0 across no-op sweep, got +%v", delta)
+		t.Errorf("vaelor_table_ownership_transfer_failed_total{code_graph_meta}: want +0 across no-op sweep, got +%v", delta)
 	}
 }
 
@@ -304,7 +304,7 @@ func TestOwnershipSweep_GuardSkipsGracefullyWhenNotOwner(t *testing.T) {
 	}
 
 	const (
-		appRoleName = "gocode_520_test_nosuper"
+		appRoleName = "vaelor_520_test_nosuper"
 		appRolePwd  = "test"
 	)
 	adminPool, err := pgxpool.New(ctx, dbURL)
@@ -394,7 +394,7 @@ func TestOwnershipSweep_GuardSkipsGracefullyWhenNotOwner(t *testing.T) {
 	// pgutil.TestTransferOwnership_LogLevels.
 	metricAfter := testutil.ToFloat64(pgutil.OwnershipTransferFailedTotalForTest("public.code_graph_meta"))
 	if delta := metricAfter - metricBefore; delta != 1 {
-		t.Errorf("gocode_table_ownership_transfer_failed_total{code_graph_meta}: want +1 on graceful 42501 skip, got +%v", delta)
+		t.Errorf("vaelor_table_ownership_transfer_failed_total{code_graph_meta}: want +1 on graceful 42501 skip, got +%v", delta)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -23,8 +24,9 @@ import (
 // | trust_unset (no predicate installed: every root is untrusted, a wiring bug
 // in production).
 var untrustedEnvTotal = promauto.NewCounterVec(prometheus.CounterOpts{
-	Name: "vaelor_goanalysis_untrusted_env_total",
-	Help: "go commands run with the hardened env (allowlisted vars, CGO_ENABLED=0, GOPROXY without direct) because the repo root is not trusted, by reason (untrusted_root, trust_unset).",
+	Namespace: metricsns.Namespace,
+	Name:      "goanalysis_untrusted_env_total",
+	Help:      "go commands run with the hardened env (allowlisted vars, CGO_ENABLED=0, GOPROXY without direct) because the repo root is not trusted, by reason (untrusted_root, trust_unset).",
 }, []string{"reason"})
 
 // Reasons for untrustedEnvTotal.

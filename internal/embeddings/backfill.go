@@ -13,6 +13,7 @@ import (
 	"github.com/anatolykoptev/go-kit/sparse"
 
 	"github.com/anatolykoptev/vaelor/internal/fsutil"
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/anatolykoptev/vaelor/internal/parser"
 	"github.com/anatolykoptev/vaelor/internal/strutil"
 )
@@ -20,7 +21,7 @@ import (
 // Backfill metrics — pre-touched at 0 so /metrics always exposes them regardless
 // of whether any backfill has run (project metrics-first rule: no silent absences).
 //
-// gocode_sparse_backfill_total{outcome} tracks per-symbol outcomes:
+// vaelor_sparse_backfill_total{outcome} tracks per-symbol outcomes:
 //   - "backfilled"       — sparse vector written successfully
 //   - "skipped_drift"    — body_hash mismatch (disk drifted from index); row stays NULL
 //   - "skipped_missing"  — repo or file not found on disk; row stays NULL
@@ -31,20 +32,22 @@ import (
 //     Distinguishable from embed_failed on /metrics so alert
 //     rules can identify DB write pressure vs embed-server issues.
 //
-// gocode_sparse_backfill_remaining is a per-call gauge set to the NULL row count
+// vaelor_sparse_backfill_remaining is a per-call gauge set to the NULL row count
 // BEFORE each page — useful for progress monitoring via /metrics.
 var (
 	sparseBackfillTotal = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "gocode_sparse_backfill_total",
-			Help: "Sparse-embedding backfill outcomes by result (backfilled, skipped_drift, skipped_missing, embed_failed).",
+			Namespace: metricsns.Namespace,
+			Name:      "sparse_backfill_total",
+			Help:      "Sparse-embedding backfill outcomes by result (backfilled, skipped_drift, skipped_missing, embed_failed).",
 		},
 		[]string{"outcome"},
 	)
 	sparseBackfillRemaining = promauto.NewGauge(
 		prometheus.GaugeOpts{
-			Name: "gocode_sparse_backfill_remaining",
-			Help: "Number of code_embeddings rows with sparse_embedding IS NULL, sampled at the start of each backfill page.",
+			Namespace: metricsns.Namespace,
+			Name:      "sparse_backfill_remaining",
+			Help:      "Number of code_embeddings rows with sparse_embedding IS NULL, sampled at the start of each backfill page.",
 		},
 	)
 )
@@ -485,7 +488,7 @@ func (s *Store) fetchNullSparseRows(ctx context.Context, repoKey string, limit i
 }
 
 // countNullSparse returns the count of rows where sparse_embedding IS NULL,
-// optionally scoped to a repo. Used for the gocode_sparse_backfill_remaining gauge.
+// optionally scoped to a repo. Used for the vaelor_sparse_backfill_remaining gauge.
 func (s *Store) countNullSparse(ctx context.Context, repoKey string) (int64, error) {
 	q := "SELECT COUNT(*) FROM public.code_embeddings WHERE sparse_embedding IS NULL"
 	args := []any{}
