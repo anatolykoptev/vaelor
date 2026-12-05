@@ -81,6 +81,18 @@ func TestLRU_Delete(t *testing.T) {
 	c.Delete("nonexistent")
 }
 
+func TestLRU_CountIf(t *testing.T) {
+	t.Parallel()
+	c := NewLRU[string, int](5)
+	c.Set("a", 1)
+	c.Set("b", 2)
+	c.Set("c", 3)
+
+	got := c.CountIf(func(v int) bool { return v%2 == 1 })
+	assert.Equal(t, 2, got)
+	assert.Equal(t, 3, c.Len(), "CountIf must not evict or mutate entries")
+}
+
 func TestLRU_CapacityOne(t *testing.T) {
 	t.Parallel()
 	c := NewLRU[int, string](1)
