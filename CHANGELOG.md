@@ -2,6 +2,18 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.81.2](https://github.com/anatolykoptev/go-code/compare/v1.81.1...v1.81.2) (2026-12-05)
+
+
+### Fixed
+
+* **codegraph:** namespace remaining Prometheus metrics ([#1094](https://github.com/anatolykoptev/go-code/issues/1094)) ([606d1d7](https://github.com/anatolykoptev/go-code/commit/606d1d7e4ed49d8958019fdd663281fadb0a8d8f))
+
+
+### Documentation
+
+* **vaelor:** correct stale httpAuthExempt comment about /metrics ([#1095](https://github.com/anatolykoptev/go-code/issues/1095)) ([5a78827](https://github.com/anatolykoptev/go-code/commit/5a788276ebbe306c5df37af1deee25ff5349fd28))
+
 ## [1.81.1](https://github.com/anatolykoptev/vaelor/compare/v1.81.0...v1.81.1) (2026-12-05)
 
 
