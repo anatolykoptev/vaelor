@@ -421,6 +421,7 @@ func receivingMiddleware(reg *kitmetrics.Registry, hooks mcpserver.MCPHooks) []m
 		scrubErrorsMiddleware(),               // outermost: masks credentials in everything leaving a tool call
 		argnorm.Middleware(argnorm.Default()), // normalize args + tool names before metrics/tracing observe
 		tracemcpmw.Middleware(serviceName),
+		toolErrorLogMiddleware(),
 		hooks.Middleware(),
 		mcpmw.Middleware(reg, "tool"),
 	}
