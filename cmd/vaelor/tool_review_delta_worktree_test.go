@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/anatolykoptev/vaelor/internal/analyze"
 )
 
 // deltaTestGitRepo builds a temp git repo with a main branch and a feature
@@ -131,5 +133,31 @@ func TestTryHeadWorktree_UnknownRef_FallbackWithNote(t *testing.T) {
 	}
 	if !strings.Contains(note, "working tree") {
 		t.Fatalf("fallback note should mention working-tree fallback; got %q", note)
+	}
+}
+
+// TestHandleReviewDelta_RejectsOptionLikeHeadRef feeds a caller-supplied ref
+// that begins with '-' through the review_delta tool path. The request must be
+// rejected before any git command can parse it as an option.
+func TestHandleReviewDelta_RejectsOptionLikeHeadRef(t *testing.T) {
+	t.Parallel()
+	dir := deltaTestGitRepo(t)
+
+	res, err := handleReviewDelta(context.Background(), ReviewDeltaInput{
+		Repo: dir,
+		Base: "HEAD~1",
+		Head: "--upload-pack=evil",
+	}, analyze.Deps{}, nil)
+	if err != nil {
+		t.Fatalf("handleReviewDelta returned transport error: %v", err)
+	}
+	if res == nil {
+		t.Fatal("nil result")
+	}
+	if !res.IsError {
+		t.Fatalf("option-like head ref must be rejected, got non-error result: %s", textContentOf(t, res))
+	}
+	if got := textContentOf(t, res); !strings.Contains(got, "git ref must not start with '-'") {
+		t.Fatalf("rejection must name the git-ref guard, got: %s", got)
 	}
 }

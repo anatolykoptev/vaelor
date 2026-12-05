@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/anatolykoptev/vaelor/internal/gitutil"
 )
 
 // FileDiff describes changes to a single file.
@@ -49,13 +51,16 @@ func ChangedFilesRewrite(ctx context.Context, repoRoot string, pathRewrite func(
 }
 
 func diffBaseRewrite(ctx context.Context, root string, pathRewrite func(string) string, base, head string) ([]FileDiff, error) {
-	out, err := GitExecRewrite(ctx, root, pathRewrite, "diff", "--numstat", base, head)
+	if err := gitutil.ValidateRefs(base, head); err != nil {
+		return nil, fmt.Errorf("git diff refs: %w", err)
+	}
+	out, err := GitExecRewrite(ctx, root, pathRewrite, "diff", "--numstat", "--end-of-options", base, head)
 	if err != nil {
 		return nil, fmt.Errorf("git diff: %w", err)
 	}
 	files := parseNumstat(out)
 
-	uniOut, err := GitExecRewrite(ctx, root, pathRewrite, "diff", "--unified=0", base, head)
+	uniOut, err := GitExecRewrite(ctx, root, pathRewrite, "diff", "--unified=0", "--end-of-options", base, head)
 	if err != nil {
 		return nil, fmt.Errorf("git diff unified: %w", err)
 	}

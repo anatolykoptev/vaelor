@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/anatolykoptev/vaelor/internal/credscrub"
+	"github.com/anatolykoptev/vaelor/internal/gitutil"
 	"github.com/anatolykoptev/vaelor/internal/slugparse"
 	"golang.org/x/sync/singleflight"
 )
@@ -309,8 +310,11 @@ func refreshClone(ctx context.Context, localPath, ref, remoteURL, user, issuerHo
 	if branch == "" {
 		branch = "HEAD"
 	}
+	if err := gitutil.ValidateRefs(branch); err != nil {
+		return fmt.Errorf("git fetch ref: %w", err)
+	}
 	fetch := exec.CommandContext(ctx, "git", "-C", localPath,
-		"fetch", "--depth=2", "origin", branch)
+		"fetch", "--depth=2", "--end-of-options", "origin", branch)
 	var authEnv []string
 	if tokenFunc != nil {
 		tok, err := tokenFunc(ctx)

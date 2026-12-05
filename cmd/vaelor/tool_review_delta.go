@@ -10,6 +10,7 @@ import (
 	"github.com/anatolykoptev/vaelor/internal/analyze"
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
 	"github.com/anatolykoptev/vaelor/internal/codegraph"
+	"github.com/anatolykoptev/vaelor/internal/gitutil"
 	"github.com/anatolykoptev/vaelor/internal/review"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -138,6 +139,9 @@ type xmlSnippet struct {
 func handleReviewDelta(ctx context.Context, input ReviewDeltaInput, deps analyze.Deps, graphStore *codegraph.Store) (*mcp.CallToolResult, error) {
 	if input.Repo == "" {
 		return errResult("repo is required"), nil
+	}
+	if err := gitutil.ValidateRefs(input.Base, input.Head); err != nil {
+		return errResult(fmt.Sprintf("invalid git ref: %s", err)), nil
 	}
 
 	root, cleanup, err := resolveRoot(ctx, input.Repo, "", deps)
@@ -299,15 +303,18 @@ func tryHeadWorktree(ctx context.Context, root, headRef string) (wt *review.PRWo
 // resolveRef resolves a git ref to a SHA, fetching it from origin first if it
 // is unknown locally (e.g. a remote branch that has not been fetched yet).
 func resolveRef(ctx context.Context, root, ref string) (string, error) {
-	out, err := review.GitExec(ctx, root, "rev-parse", ref)
+	if err := gitutil.ValidateRefs(ref); err != nil {
+		return "", fmt.Errorf("invalid git ref: %w", err)
+	}
+	out, err := review.GitExec(ctx, root, "rev-parse", "--verify", "--end-of-options", ref)
 	if err == nil {
 		return out, nil
 	}
 	// Ref unknown locally — try fetching it from origin, then resolve again.
-	if _, ferr := review.GitExec(ctx, root, "fetch", "origin", ref); ferr != nil {
+	if _, ferr := review.GitExec(ctx, root, "fetch", "--end-of-options", "origin", ref); ferr != nil {
 		return "", fmt.Errorf("rev-parse %q: %w (fetch: %v)", ref, err, ferr)
 	}
-	out, err = review.GitExec(ctx, root, "rev-parse", ref)
+	out, err = review.GitExec(ctx, root, "rev-parse", "--verify", "--end-of-options", ref)
 	if err != nil {
 		return "", fmt.Errorf("rev-parse %q after fetch: %w", ref, err)
 	}
