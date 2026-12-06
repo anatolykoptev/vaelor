@@ -94,6 +94,7 @@ func TestPreflightRunsBuildInfoLdflagsGuard(t *testing.T) {
 		t.Fatalf("repo Makefile: %v", err)
 	}
 
+	//nolint:noctx // `make -n` only prints the recipe, executes nothing; bounded by the go test binary timeout
 	cmd := exec.Command("make", "-n", "-C", root, "preflight")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
