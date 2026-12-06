@@ -13,11 +13,16 @@ import (
 // TestMetricOpts_AllSetSharedNamespace walks every non-test Go file and
 // requires each prometheus *Opts literal to take its namespace from
 // metricsns.Namespace with a bare Name. Gather cannot see a *Vec that has no
-// series yet, so this closes that gap from the real source.
+// series yet, so this closes that gap from the real source. The same walk
+// also flags prometheus.NewDesc calls whose first argument is a bare string
+// literal instead of prometheus.BuildFQName(metricsns.Namespace, ...) —
+// NewDesc takes a fully-qualified name string, so it bypasses the Opts
+// fields entirely (oxcodes_metrics.go).
 func TestMetricOpts_AllSetSharedNamespace(t *testing.T) {
 	root := filepath.Join("..", "..")
 	fset := token.NewFileSet()
 	checked := 0
+	descChecked := 0
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -37,6 +42,16 @@ func TestMetricOpts_AllSetSharedNamespace(t *testing.T) {
 			return perr
 		}
 		ast.Inspect(f, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				if sel, ok := call.Fun.(*ast.SelectorExpr); ok &&
+					sel.Sel.Name == "NewDesc" && isIdent(sel.X, "prometheus") && len(call.Args) > 0 {
+					descChecked++
+					if lit, ok := call.Args[0].(*ast.BasicLit); ok {
+						t.Errorf("%s: prometheus.NewDesc(%s, ...) uses a bare string literal; use prometheus.BuildFQName(metricsns.Namespace, ...) as the first argument", fset.Position(call.Pos()), lit.Value)
+					}
+				}
+				return true
+			}
 			cl, ok := n.(*ast.CompositeLit)
 			if !ok {
 				return true
@@ -86,6 +101,9 @@ func TestMetricOpts_AllSetSharedNamespace(t *testing.T) {
 	}
 	if checked < 50 {
 		t.Fatalf("only %d metric opts found; walk is broken or the test is vacuous", checked)
+	}
+	if descChecked < 7 {
+		t.Fatalf("only %d prometheus.NewDesc calls found; walk is broken or the test is vacuous", descChecked)
 	}
 }
 
