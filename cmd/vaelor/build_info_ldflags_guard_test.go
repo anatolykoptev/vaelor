@@ -4,6 +4,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -77,5 +79,40 @@ exit "${FAKE_GO_EXIT:-0}"
 	out, err = runTarget("pass", "7")
 	if err == nil {
 		t.Fatalf("guard ignored a failing go test exit status:\n%s", out)
+	}
+}
+
+// TestPreflightRunsBuildInfoLdflagsGuard closes the wiring gap the direct
+// guard test leaves open: it runs `make test-build-info-ldflags` itself, so a
+// Makefile edit that drops the $(MAKE) call from the `preflight` recipe would
+// keep it green while the CI gate (`make preflight`) silently stops running
+// the linker-to-metric check. The dry run (`make -n preflight`) prints the
+// recipe without executing anything, so the full gate is never run here.
+func TestPreflightRunsBuildInfoLdflagsGuard(t *testing.T) {
+	root := filepath.Clean(filepath.Join("..", ".."))
+	if _, err := os.Stat(filepath.Join(root, "Makefile")); err != nil {
+		t.Fatalf("repo Makefile: %v", err)
+	}
+
+	cmd := exec.Command("make", "-n", "-C", root, "preflight")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("make -n preflight dry run: %v\n%s", err, out)
+	}
+	text := string(out)
+
+	// The recursive $(MAKE) line is unindented; make prints its own binary
+	// path (e.g. /Applications/Xcode.app/.../make on the Mac, plain `make`
+	// on Linux), so accept any leading path ending in `make`. Recipe echo
+	// text inside the target is tab-indented and does not match this shape.
+	callRe := regexp.MustCompile(`(?m)^\S*make\S* test-build-info-ldflags$`)
+	if !callRe.MatchString(text) {
+		t.Fatalf("preflight does not invoke test-build-info-ldflags:\n%s", text)
+	}
+
+	// The dry run must also carry the guard's real command, so preflight
+	// reaching the target actually means running the named-test check.
+	if !strings.Contains(text, `-run '^TestBuildInfoMetricCarriesInjectedSHA$'`) {
+		t.Fatalf("preflight does not invoke test-build-info-ldflags (guarded -run selector missing from dry run):\n%s", text)
 	}
 }
