@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -52,6 +53,83 @@ func TestProductionMiddlewareChain_LogsToolErrorClass(t *testing.T) {
 	}
 	if strings.Contains(attrs["error_message"].String(), "missing") {
 		t.Errorf("error_message carries caller input: %q", attrs["error_message"].String())
+	}
+}
+
+// Unknown tool names are arbitrary client input: the tool_error log must
+// carry the fixed "unknown" label, never the raw name. A registered failing
+// tool keeps its real name.
+func TestToolErrorLogMiddleware_MasksUnknownToolName(t *testing.T) {
+	old := slog.Default()
+	th := &testHandler{}
+	slog.SetDefault(slog.New(th))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	srv := mcpserver.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, mcpserver.Config{SchemaCache: mcp.NewSchemaCache()})
+	srv.AddReceivingMiddleware(receivingMiddleware(kitmetrics.NewPrometheusRegistry("errorlogtest"), mcpserver.MCPHooks{})...)
+	addTool(srv, &mcp.Tool{Name: "errorlogprobe"}, func(context.Context, *mcp.CallToolRequest, errorLogIn) (*mcp.CallToolResult, error) {
+		return errResult(`symbol "missing" not found in repository`), nil
+	})
+
+	callTool(t, srv, "errorlogprobe")
+	callTool(t, srv, strings.Repeat("x", 500))
+
+	// In the production chain, argnorm.Middleware short-circuits unregistered
+	// names before next (issue #1091 item 3), so toolErrorLogMiddleware never
+	// observes them end-to-end. Exercise it directly with the SDK's unknown-tool
+	// diagnostic and an unbounded-length client-supplied name.
+	big := strings.Repeat("x", 500)
+	handler := toolErrorLogMiddleware()(func(context.Context, string, mcp.Request) (mcp.Result, error) {
+		return nil, fmt.Errorf("unknown tool %q", big)
+	})
+	if _, err := handler(context.Background(), "tools/call", &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: big}}); err == nil {
+		t.Fatal("expected the unknown-tool error to propagate")
+	}
+
+	type toolErrorLog struct{ tool, class string }
+	var logs []toolErrorLog
+	for _, record := range th.records {
+		if record.Message != "tool_error" {
+			continue
+		}
+		var le toolErrorLog
+		record.Attrs(func(attr slog.Attr) bool {
+			switch attr.Key {
+			case "tool":
+				le.tool = attr.Value.String()
+			case "error_class":
+				le.class = attr.Value.String()
+			}
+			return true
+		})
+		logs = append(logs, le)
+	}
+
+	var registered, unknown *toolErrorLog
+	for i := range logs {
+		switch logs[i].tool {
+		case "errorlogprobe":
+			registered = &logs[i]
+		case "unknown":
+			unknown = &logs[i]
+		}
+	}
+	if registered == nil {
+		t.Errorf("registered failing tool did not log its own name; logs: %+v", logs)
+	} else if registered.class != "bad_request" {
+		t.Errorf("registered tool error_class = %q, want bad_request", registered.class)
+	}
+	if unknown == nil {
+		t.Errorf("unknown tool not logged under %q; logs: %+v", unknownToolName, logs)
+		return
+	}
+	if unknown.class != "bad_request" {
+		t.Errorf("unknown tool error_class = %q, want bad_request", unknown.class)
+	}
+	for _, log := range logs {
+		if strings.Contains(log.tool, strings.Repeat("x", 16)) {
+			t.Errorf("tool_error carries raw client-supplied name: %q", log.tool)
+		}
 	}
 }
 
