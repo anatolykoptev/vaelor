@@ -466,3 +466,31 @@ func TestLoadConfig_AutoIndexBudgetAndCapStrict(t *testing.T) {
 		})
 	}
 }
+
+// Search and fleet convenience defaults are fail-closed when their env vars
+// are unset: no implicit repository search scope, no implicit fleet target,
+// and no SSH probing. Real targets are operational data and must never become
+// compiled-in defaults.
+//
+// Falsification: restore a non-empty fallback in the GITHUB_SEARCH_REPOS or
+// GOCODE_FLEET_DEFAULT_HOST env.Str/env.List call, or flip the
+// GOCODE_FLEET_SSH_ENABLE fallback to true, and this test goes RED.
+func TestLoadConfig_SearchAndFleetDefaultsFailClosed(t *testing.T) {
+	t.Setenv("GITHUB_SEARCH_REPOS", "")
+	t.Setenv("GOCODE_FLEET_DEFAULT_HOST", "")
+	t.Setenv("GOCODE_FLEET_SSH_ENABLE", "")
+
+	cfg, err := loadConfig()
+	if err != nil {
+		t.Fatalf("loadConfig: %v", err)
+	}
+	if len(cfg.GithubSearchRepos) != 0 {
+		t.Errorf("GithubSearchRepos default = %v, want no default search repos", cfg.GithubSearchRepos)
+	}
+	if cfg.FleetDefaultHost != "" {
+		t.Errorf("FleetDefaultHost default = %q, want no default target", cfg.FleetDefaultHost)
+	}
+	if cfg.FleetSSHEnable {
+		t.Error("FleetSSHEnable default = true, want false")
+	}
+}
