@@ -93,3 +93,46 @@ func TestParseGraphAdjacencyRowsTreatsStringifiedSQLNullAsNoCallee(t *testing.T)
 		t.Fatalf("leaf node was not retained: %+v", adj.nodes)
 	}
 }
+
+func TestGraphCandidatesMergedOutputIncludesPPRNeighbors(t *testing.T) {
+	t.Parallel()
+
+	row := func(name, file, calleeName, calleeFile, pagerank string) []string {
+		return []string{name, file, "function", calleeName, calleeFile, pagerank}
+	}
+	rows := [][]string{
+		row("handlerA", "handler_a.go", "helperA", "helper_a.go", "0.1"),
+		row("helperA", "helper_a.go", "null", "null", "0.1"),
+		row("unrelatedFoo", "unrelated.go", "null", "null", "0.1"),
+	}
+
+	exp := &Expander{execCypherFn: func(_ context.Context, _, cypher, colDefs string) [][]string {
+		if !strings.Contains(cypher, "OPTIONAL MATCH") || !strings.Contains(colDefs, "callee_name") {
+			return nil
+		}
+		return rows
+	}}
+
+	seeds := []SearchResult{{
+		FilePath:   "unrelated.go",
+		SymbolName: "unrelatedFoo",
+		SymbolKind: "function",
+	}}
+
+	contains := func(hits []GraphHit, symbol string) bool {
+		for _, hit := range hits {
+			if hit.SymbolName == symbol {
+				return true
+			}
+		}
+		return false
+	}
+
+	merged := exp.GraphCandidates(context.Background(), "g", []string{"handlera"}, seeds, nil, nil)
+	if !contains(merged, "helperA") {
+		t.Fatalf("helperA (callee of the query-matched seed handlerA) missing from merged output: %+v", merged)
+	}
+	if contains(merged, "unrelatedFoo") {
+		t.Fatalf("unrelated dense seed must not appear in merged output: %+v", merged)
+	}
+}
