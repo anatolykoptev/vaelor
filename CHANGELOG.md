@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.81.7](https://github.com/anatolykoptev/go-code/compare/v1.81.6...v1.81.7) (2026-12-07)
+
+
+### Fixed
+
+* **ingest:** clone a commit-SHA ref by fetching it ([#927](https://github.com/anatolykoptev/go-code/issues/927)) ([#1120](https://github.com/anatolykoptev/go-code/issues/1120)) ([54bfd55](https://github.com/anatolykoptev/go-code/commit/54bfd552997cd75bb032b52a477c5a4c6c6d0d5e))
+
 ## [1.81.6](https://github.com/anatolykoptev/vaelor/compare/v1.81.5...v1.81.6) (2026-12-07)
 
 
