@@ -53,7 +53,7 @@ exit "${FAKE_GO_EXIT:-0}"
 	path := bin + string(os.PathListSeparator) + os.Getenv("PATH")
 
 	runTarget := func(mode, exitCode string) (string, error) {
-		cmd := exec.Command("make", "-C", root, "test-build-info-ldflags")
+		cmd := exec.CommandContext(t.Context(), "make", "-C", root, "test-build-info-ldflags")
 		cmd.Env = append(os.Environ(),
 			"PATH="+path,
 			"FAKE_GO_MODE="+mode,
@@ -94,8 +94,7 @@ func TestPreflightRunsBuildInfoLdflagsGuard(t *testing.T) {
 		t.Fatalf("repo Makefile: %v", err)
 	}
 
-	//nolint:noctx // `make -n` only prints the recipe, executes nothing; bounded by the go test binary timeout
-	cmd := exec.Command("make", "-n", "-C", root, "preflight")
+	cmd := exec.CommandContext(t.Context(), "make", "-n", "-C", root, "preflight")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("make -n preflight dry run: %v\n%s", err, out)
