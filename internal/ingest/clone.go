@@ -277,10 +277,20 @@ func refreshTokenFunc(opts CloneOpts) func(ctx context.Context) (string, error) 
 	return nil
 }
 
+// bloblessFilter is the partial-clone filter used by every fetch/clone in
+// this file: objects are fetched without blobs until checked out.
+const bloblessFilter = "--filter=blob:none"
+
 // runClone executes the git clone command into dest. authEnv is the
 // credential environment from gitAuthEnv (nil for anonymous clones).
+//
+// `git clone --branch` accepts only a branch or tag name, so when ref is a
+// commit SHA the clone fails with "Remote branch <sha> not found". In that
+// case (and only then — the --branch attempt always goes first, so a branch
+// named like hex keeps working) a commit-SHA ref falls back to the pinned-
+// commit path (see cloneCommitRef).
 func runClone(ctx context.Context, cloneURL, ref, dest string, authEnv []string) error {
-	args := []string{"clone", "--depth=2", "--single-branch", "--filter=blob:none"}
+	args := []string{"clone", "--depth=2", "--single-branch", bloblessFilter}
 	if ref != "" {
 		args = append(args, "--branch", ref)
 	}
@@ -291,9 +301,100 @@ func runClone(ctx context.Context, cloneURL, ref, dest string, authEnv []string)
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		if isHexCommitRef(ref) {
+			if ferr := cloneCommitRef(ctx, cloneURL, ref, dest, authEnv); ferr != nil {
+				return fmt.Errorf("%w\ncommit-id fallback: %w", err, ferr)
+			}
+			return nil
+		}
 		return fmt.Errorf("%w\n%s", err, sanitizeGitOutput(string(out)))
 	}
 	return nil
+}
+
+// Minimum and maximum lengths of an accepted (possibly abbreviated) hex
+// commit id, and the full lengths of SHA-1 / SHA-256 object ids.
+const (
+	minCommitIDLen = 7
+	maxCommitIDLen = 64
+	sha1IDLen      = 40
+	sha256IDLen    = 64
+)
+
+// isHexCommitRef reports whether ref looks like a full or abbreviated hex
+// commit id: 7 to 64 lowercase hex characters.
+func isHexCommitRef(ref string) bool {
+	if len(ref) < minCommitIDLen || len(ref) > maxCommitIDLen {
+		return false
+	}
+	for i := 0; i < len(ref); i++ {
+		c := ref[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// cloneCommitRef checks out a pinned commit id into dest via git init +
+// fetch + detached checkout — the path used when `git clone --branch` fails
+// on a commit-SHA ref. A full-length id is fetched directly with a depth-1
+// blobless fetch of that id; an abbreviated id cannot be fetched by name
+// (git refuses "couldn't find remote ref"), so the remote heads are fetched
+// blobless with no depth limit and the abbreviation is resolved locally.
+// A failed fallback removes dest so the caller's retry never meets a
+// half-built directory. An id the origin does not have returns an error —
+// it never falls back to the default branch.
+func cloneCommitRef(ctx context.Context, cloneURL, ref, dest string, authEnv []string) error {
+	if err := os.RemoveAll(dest); err != nil {
+		return fmt.Errorf("clone commit %s: remove partial clone dir: %w", ref, err)
+	}
+	if err := os.MkdirAll(dest, dirPerm); err != nil {
+		return fmt.Errorf("clone commit %s: create clone dir: %w", ref, err)
+	}
+	if err := runCommitRefSteps(ctx, cloneURL, ref, dest, authEnv); err != nil {
+		_ = os.RemoveAll(dest)
+		return err
+	}
+	return nil
+}
+
+// runCommitRefSteps runs the git init / fetch / checkout sequence for
+// cloneCommitRef inside dest. dest must exist and be empty.
+func runCommitRefSteps(ctx context.Context, cloneURL, ref, dest string, authEnv []string) error {
+	runGit := func(args ...string) error {
+		// #nosec G204 -- git subcommand args come from runClone/cloneCommitRef
+		// internal callers; no shell involved, args are never user-controlled
+		// beyond the already-validated ref/cloneURL.
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = dest
+		cmd.Env = gitChildEnv(os.Environ(), authEnv)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("%w\n%s", err, sanitizeGitOutput(string(out)))
+		}
+		return nil
+	}
+	full := len(ref) == sha1IDLen || len(ref) == sha256IDLen
+
+	if err := runGit("init", "-q"); err != nil {
+		return err
+	}
+	if err := runGit("remote", "add", "origin", cloneURL); err != nil {
+		return err
+	}
+	fetch := []string{"fetch", bloblessFilter, "origin"}
+	if full {
+		fetch = []string{"fetch", "--depth=1", bloblessFilter, "origin", ref}
+	}
+	if err := runGit(fetch...); err != nil {
+		return err
+	}
+	checkout := ref
+	if full {
+		checkout = "FETCH_HEAD"
+	}
+	return runGit("checkout", "--detach", "--quiet", checkout)
 }
 
 // refreshClone updates an existing shallow clone at localPath to match
