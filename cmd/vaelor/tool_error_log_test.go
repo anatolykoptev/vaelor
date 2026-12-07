@@ -133,6 +133,59 @@ func TestToolErrorLogMiddleware_MasksUnknownToolName(t *testing.T) {
 	}
 }
 
+// Mutation: restoring `message == unknownToolMessage` in the middleware -> RED on the timeout and status-building rows.
+func TestToolErrorLogMiddleware_MasksUnknownToolNameWhateverItClassifiesAs(t *testing.T) {
+	old := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	tests := []struct {
+		label string
+		name  string
+	}{
+		{"timeout-classified", "timeout_" + strings.Repeat("x", 500)},
+		{"index-not-ready-classified", "status-building-" + strings.Repeat("x", 500)},
+		{"unknown-tool-classified", strings.Repeat("x", 500)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.label, func(t *testing.T) {
+			th := &testHandler{}
+			slog.SetDefault(slog.New(th))
+
+			handler := toolErrorLogMiddleware()(func(context.Context, string, mcp.Request) (mcp.Result, error) {
+				return nil, fmt.Errorf("unknown tool %q", tt.name)
+			})
+			if _, err := handler(context.Background(), "tools/call", &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: tt.name}}); err == nil {
+				t.Fatal("expected the unknown-tool error to propagate")
+			}
+
+			var toolErrors []map[string]string
+			for _, record := range th.records {
+				if record.Message != "tool_error" {
+					continue
+				}
+				attrs := map[string]string{}
+				record.Attrs(func(attr slog.Attr) bool {
+					attrs[attr.Key] = attr.Value.String()
+					return true
+				})
+				toolErrors = append(toolErrors, attrs)
+			}
+			if len(toolErrors) != 1 {
+				t.Fatalf("want exactly 1 tool_error record, got %d: %+v", len(toolErrors), th.records)
+			}
+			attrs := toolErrors[0]
+			if got := attrs["tool"]; got != unknownToolName {
+				t.Errorf("tool attr = %q, want %q", got, unknownToolName)
+			}
+			for key, value := range attrs {
+				if strings.Contains(key, tt.name) || strings.Contains(value, tt.name) {
+					t.Errorf("raw client-supplied tool name appears in attr %q=%q", key, value)
+				}
+			}
+		})
+	}
+}
+
 func TestClassifyToolError(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

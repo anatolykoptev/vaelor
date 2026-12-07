@@ -24,12 +24,12 @@ func toolErrorLogMiddleware() mcp.Middleware {
 			if params, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok && params != nil {
 				toolName = params.Name
 			}
-			class, message := classifyToolError(diagnostic)
 			// An unregistered tool name is arbitrary client input: mask it so
 			// the tool_error log cannot carry unbounded-cardinality labels.
-			if message == unknownToolMessage {
+			if isUnknownToolDiagnostic(strings.ToLower(diagnostic)) {
 				toolName = unknownToolName
 			}
+			class, message := classifyToolError(diagnostic)
 			level := slog.LevelError
 			if class == classBadRequest || class == "timeout" {
 				level = slog.LevelWarn
@@ -64,10 +64,14 @@ func toolErrorDiagnostic(result mcp.Result, err error) (string, bool) {
 const (
 	unknownToolName = "unknown"
 	// unknownToolMessage is the fixed message of the unknown-tool rule in
-	// toolErrorRules; the single place deciding to mask the tool label.
+	// toolErrorRules.
 	unknownToolMessage = "unknown tool"
 	classBadRequest    = "bad_request"
 )
+
+func isUnknownToolDiagnostic(lower string) bool {
+	return strings.HasPrefix(lower, "unknown tool ")
+}
 
 // toolErrorRule maps a lower-cased diagnostic to a class and a fixed,
 // value-free message. Rules are checked in order; the first match wins.
@@ -82,7 +86,7 @@ var toolErrorRules = []toolErrorRule{
 	{func(l string) bool { return strings.Contains(l, "status") && strings.Contains(l, "building") }, classBadRequest, "index not ready"},
 	{func(l string) bool { return strings.HasPrefix(l, "symbol ") && strings.Contains(l, "not found") }, classBadRequest, "symbol not found"},
 	{func(l string) bool { return strings.Contains(l, "ambiguous") }, classBadRequest, "ambiguous input"},
-	{func(l string) bool { return strings.HasPrefix(l, "unknown tool ") }, classBadRequest, "unknown tool"},
+	{isUnknownToolDiagnostic, classBadRequest, unknownToolMessage},
 	{func(l string) bool {
 		return strings.Contains(l, "is required") ||
 			strings.HasPrefix(l, "invalid arguments:") ||
