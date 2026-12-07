@@ -2,6 +2,15 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.81.9](https://github.com/anatolykoptev/vaelor/compare/v1.81.8...v1.81.9) (2026-12-07)
+
+
+### Fixed
+
+* **ingest:** a cold clone is published by rename, so localPath is never half-written ([#832](https://github.com/anatolykoptev/vaelor/issues/832)) ([#1126](https://github.com/anatolykoptev/vaelor/issues/1126)) ([e063081](https://github.com/anatolykoptev/vaelor/commit/e0630816270b64e5c7a6e5d7323ac4e26e1f5e62))
+* **vaelor:** log tool calls that argnorm rejects before the handler ([#1091](https://github.com/anatolykoptev/vaelor/issues/1091)) ([#1127](https://github.com/anatolykoptev/vaelor/issues/1127)) ([e5f2afc](https://github.com/anatolykoptev/vaelor/commit/e5f2afcdb032aa1a2113dc32e7a5ad7a565df88b))
+* **watcher:** debounce window comes from Config, not a second env read ([#1128](https://github.com/anatolykoptev/vaelor/issues/1128)) ([0dec8e4](https://github.com/anatolykoptev/vaelor/commit/0dec8e4b92d988de0eb442150d9de32483818831))
+
 ## [1.81.8](https://github.com/anatolykoptev/vaelor/compare/v1.81.7...v1.81.8) (2026-12-07)
 
 
