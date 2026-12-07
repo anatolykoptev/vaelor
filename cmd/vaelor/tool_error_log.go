@@ -25,6 +25,11 @@ func toolErrorLogMiddleware() mcp.Middleware {
 				toolName = params.Name
 			}
 			class, message := classifyToolError(diagnostic)
+			// An unregistered tool name is arbitrary client input: mask it so
+			// the tool_error log cannot carry unbounded-cardinality labels.
+			if message == unknownToolMessage {
+				toolName = unknownToolName
+			}
 			level := slog.LevelError
 			if class == classBadRequest || class == "timeout" {
 				level = slog.LevelWarn
@@ -58,7 +63,10 @@ func toolErrorDiagnostic(result mcp.Result, err error) (string, bool) {
 
 const (
 	unknownToolName = "unknown"
-	classBadRequest = "bad_request"
+	// unknownToolMessage is the fixed message of the unknown-tool rule in
+	// toolErrorRules; the single place deciding to mask the tool label.
+	unknownToolMessage = "unknown tool"
+	classBadRequest    = "bad_request"
 )
 
 // toolErrorRule maps a lower-cased diagnostic to a class and a fixed,
