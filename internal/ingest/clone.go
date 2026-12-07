@@ -289,6 +289,10 @@ const bloblessFilter = "--filter=blob:none"
 // case (and only then — the --branch attempt always goes first, so a branch
 // named like hex keeps working) a commit-SHA ref falls back to the pinned-
 // commit path (see cloneCommitRef).
+//
+// dest is a fresh path the caller owns: the fallback deletes whatever is
+// there before building (see cloneCommitRef). The two current callers —
+// CloneRepo's cold path and atomicReclone — both pass a fresh path.
 func runClone(ctx context.Context, cloneURL, ref, dest string, authEnv []string) error {
 	args := []string{"clone", "--depth=2", "--single-branch", bloblessFilter}
 	if ref != "" {
@@ -303,7 +307,7 @@ func runClone(ctx context.Context, cloneURL, ref, dest string, authEnv []string)
 	if err != nil {
 		if isHexCommitRef(ref) {
 			if ferr := cloneCommitRef(ctx, cloneURL, ref, dest, authEnv); ferr != nil {
-				return fmt.Errorf("%w\ncommit-id fallback: %w", err, ferr)
+				return fmt.Errorf("%w\n%s\ncommit-id fallback: %w", err, sanitizeGitOutput(string(out)), ferr)
 			}
 			return nil
 		}
@@ -345,6 +349,10 @@ func isHexCommitRef(ref string) bool {
 // A failed fallback removes dest so the caller's retry never meets a
 // half-built directory. An id the origin does not have returns an error —
 // it never falls back to the default branch.
+//
+// dest is a fresh path the caller owns: anything already there is deleted
+// (the os.RemoveAll below). The two current callers — CloneRepo's cold path
+// and atomicReclone — both pass a fresh path.
 func cloneCommitRef(ctx context.Context, cloneURL, ref, dest string, authEnv []string) error {
 	if err := os.RemoveAll(dest); err != nil {
 		return fmt.Errorf("clone commit %s: remove partial clone dir: %w", ref, err)
@@ -364,8 +372,9 @@ func cloneCommitRef(ctx context.Context, cloneURL, ref, dest string, authEnv []s
 func runCommitRefSteps(ctx context.Context, cloneURL, ref, dest string, authEnv []string) error {
 	runGit := func(args ...string) error {
 		// #nosec G204 -- git subcommand args come from runClone/cloneCommitRef
-		// internal callers; no shell involved, args are never user-controlled
-		// beyond the already-validated ref/cloneURL.
+		// internal callers; no shell involved. Only ref is validated upstream
+		// (isHexCommitRef in runClone); cloneURL comes from the caller and is
+		// passed to git as a plain argument, never through a shell.
 		cmd := exec.CommandContext(ctx, "git", args...)
 		cmd.Dir = dest
 		cmd.Env = gitChildEnv(os.Environ(), authEnv)

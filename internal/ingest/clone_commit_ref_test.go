@@ -113,6 +113,73 @@ func TestRunClone_BranchAndTagRefsStillClone(t *testing.T) {
 	}
 }
 
+// TestRunClone_CommitOnlyOnNonDefaultBranch asserts the "fetch all heads"
+// claim in cloneCommitRef's doc: an abbreviated id of a commit that exists
+// only on a non-default branch is resolved locally after fetching every
+// head, and the checkout lands on that commit.
+//
+// Mutation: fetch only the default branch's heads in the abbreviated path
+// (e.g. "fetch origin main" instead of "fetch origin") -> the abbreviation
+// is unresolvable, checkout fails and this test goes RED by assertion.
+func TestRunClone_CommitOnlyOnNonDefaultBranch(t *testing.T) {
+	t.Parallel()
+	origin, _, _ := commitRefOrigin(t)
+	mustRun(t, origin, "git", "checkout", "-q", "-b", "side")
+	if err := os.WriteFile(filepath.Join(origin, "side.md"), []byte("side\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustRun(t, origin, "git", "add", ".")
+	mustRun(t, origin, "git", "commit", "-q", "-m", "side-commit")
+	sideSHA := gitOut(t, origin, "rev-parse", "HEAD")
+	mustRun(t, origin, "git", "checkout", "-q", "main")
+
+	dest := filepath.Join(t.TempDir(), "clone")
+	short := sideSHA[:10]
+
+	if err := runClone(context.Background(), "file://"+origin, short, dest, nil); err != nil {
+		t.Fatalf("runClone at abbreviated SHA %s on a non-default branch: %v", short, err)
+	}
+	if got := gitOut(t, dest, "rev-parse", "HEAD"); got != sideSHA {
+		t.Fatalf("HEAD = %s, want %s (abbreviation %s, side branch only)", got, sideSHA, short)
+	}
+}
+
+// TestRunClone_HexCloneFailureCarriesFirstAttemptOutput asserts that when a
+// hex-looking ref fails both the --branch clone and the pinned-commit
+// fallback, the returned error carries git's own sentence from the first
+// attempt (sanitized), not only the fallback's report. Full and abbreviated
+// ids are covered.
+//
+// Mutation: drop sanitizeGitOutput(string(out)) from the hex-branch Errorf
+// in runClone -> the error keeps only the "commit-id fallback:" report,
+// and this test goes RED by assertion.
+func TestRunClone_HexCloneFailureCarriesFirstAttemptOutput(t *testing.T) {
+	t.Parallel()
+	origin, _, _ := commitRefOrigin(t)
+
+	cases := []struct{ name, ref string }{
+		{"full", strings.Repeat("cd", 20)},
+		{"abbreviated", strings.Repeat("cd", 5)},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dest := filepath.Join(t.TempDir(), "clone-"+tc.name)
+			err := runClone(context.Background(), "file://"+origin, tc.ref, dest, nil)
+			if err == nil {
+				t.Fatalf("runClone at unknown hex ref %s: expected error, got nil", tc.ref)
+			}
+			if !strings.Contains(err.Error(), "Remote branch") {
+				t.Errorf("error missing the first attempt's git output:\n%s", err)
+			}
+			if !strings.Contains(err.Error(), "commit-id fallback:") {
+				t.Errorf("error missing the fallback report:\n%s", err)
+			}
+		})
+	}
+}
+
 // TestRunClone_UnknownCommitSHARefErrors is a plain control: a full-length id
 // the origin does not have returns an error (no fallback to the default
 // branch) and leaves no half-built dest behind for the caller's retry.
