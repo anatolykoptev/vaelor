@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/anatolykoptev/go-kit/env"
 	kitmetrics "github.com/anatolykoptev/go-kit/metrics"
 	"github.com/anatolykoptev/go-kit/watcher"
 	"github.com/anatolykoptev/vaelor/internal/codegraph"
@@ -25,8 +24,18 @@ import (
 const watchEventBufferSize = 100
 
 // defaultWatchDebounce is the per-path debounce window. Rapid bursts of saves
-// to the same file are coalesced into one IndexFile call (ADR-11).
-const defaultWatchDebounce = 500 * time.Millisecond
+// to the same file are coalesced into one IndexFile call (ADR-11). Derived
+// from defaultWatchDebounceMS (config.go) so the 500ms default exists once.
+const defaultWatchDebounce = defaultWatchDebounceMS * time.Millisecond
+
+// watchDebounce resolves the effective debounce window from Config — the
+// single source of truth (#595). Values <= 0 fall back to the default.
+func watchDebounce(cfg Config) time.Duration {
+	if cfg.WatchDebounceMS > 0 {
+		return time.Duration(cfg.WatchDebounceMS) * time.Millisecond
+	}
+	return defaultWatchDebounce
+}
 
 // repoEntry maps a discovered repo root to its repoKey for IndexFile dispatch.
 type repoEntry struct {
@@ -69,10 +78,7 @@ func startFileWatcher(ctx context.Context, cfg Config, pipeline *embeddings.Pipe
 		slog.Int("count", len(repoRoots)),
 		slog.String("repos", strings.Join(repoRoots, ", ")))
 
-	debounce := time.Duration(env.Int("WATCH_DEBOUNCE_MS", int(defaultWatchDebounce/time.Millisecond))) * time.Millisecond
-	if debounce <= 0 {
-		debounce = defaultWatchDebounce
-	}
+	debounce := watchDebounce(cfg)
 
 	w, err := watcher.New(repoRoots, buildWatcherOptions(debounce)...)
 	if err != nil {
