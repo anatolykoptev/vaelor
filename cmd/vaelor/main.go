@@ -419,10 +419,13 @@ func runIndexDesigns(cfg Config, dir string) {
 // the chain main installs.
 func receivingMiddleware(reg *kitmetrics.Registry, hooks mcpserver.MCPHooks) []mcp.Middleware {
 	return []mcp.Middleware{
-		scrubErrorsMiddleware(),               // outermost: masks credentials in everything leaving a tool call
+		scrubErrorsMiddleware(), // outermost: masks credentials in everything leaving a tool call
+		// Outside argnorm: also log the unregistered-tool rejections argnorm
+		// answers before calling next (issue #1091 item 3); the raw name is
+		// masked to "unknown" by the middleware itself.
+		toolErrorLogMiddleware(),
 		argnorm.Middleware(argnorm.Default()), // normalize args + tool names before metrics/tracing observe
 		tracemcpmw.Middleware(serviceName),
-		toolErrorLogMiddleware(),
 		hooks.Middleware(),
 		mcpmw.Middleware(reg, "tool"),
 	}

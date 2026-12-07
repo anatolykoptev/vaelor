@@ -58,7 +58,14 @@ func TestProductionMiddlewareChain_LogsToolErrorClass(t *testing.T) {
 
 // Unknown tool names are arbitrary client input: the tool_error log must
 // carry the fixed "unknown" label, never the raw name. A registered failing
-// tool keeps its real name.
+// tool keeps its real name. toolErrorLogMiddleware sits outside
+// argnorm.Middleware so it also observes the unregistered-tool rejections
+// argnorm answers before calling next (issue #1091 item 3).
+//
+// Mutation: move toolErrorLogMiddleware() back below argnorm.Middleware in
+// receivingMiddleware -> the unregistered call is answered by argnorm before
+// the logger runs, so RED hits by assertion (no "unknown" record), not by a
+// compile error.
 func TestToolErrorLogMiddleware_MasksUnknownToolName(t *testing.T) {
 	old := slog.Default()
 	th := &testHandler{}
@@ -72,19 +79,8 @@ func TestToolErrorLogMiddleware_MasksUnknownToolName(t *testing.T) {
 	})
 
 	callTool(t, srv, "errorlogprobe")
-	callTool(t, srv, strings.Repeat("x", 500))
-
-	// In the production chain, argnorm.Middleware short-circuits unregistered
-	// names before next (issue #1091 item 3), so toolErrorLogMiddleware never
-	// observes them end-to-end. Exercise it directly with the SDK's unknown-tool
-	// diagnostic and an unbounded-length client-supplied name.
 	big := strings.Repeat("x", 500)
-	handler := toolErrorLogMiddleware()(func(context.Context, string, mcp.Request) (mcp.Result, error) {
-		return nil, fmt.Errorf("unknown tool %q", big)
-	})
-	if _, err := handler(context.Background(), "tools/call", &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: big}}); err == nil {
-		t.Fatal("expected the unknown-tool error to propagate")
-	}
+	callTool(t, srv, big)
 
 	type toolErrorLog struct{ tool, class string }
 	var logs []toolErrorLog
@@ -106,12 +102,14 @@ func TestToolErrorLogMiddleware_MasksUnknownToolName(t *testing.T) {
 	}
 
 	var registered, unknown *toolErrorLog
+	unknownCount := 0
 	for i := range logs {
 		switch logs[i].tool {
 		case "errorlogprobe":
 			registered = &logs[i]
-		case "unknown":
+		case unknownToolName:
 			unknown = &logs[i]
+			unknownCount++
 		}
 	}
 	if registered == nil {
@@ -119,16 +117,21 @@ func TestToolErrorLogMiddleware_MasksUnknownToolName(t *testing.T) {
 	} else if registered.class != "bad_request" {
 		t.Errorf("registered tool error_class = %q, want bad_request", registered.class)
 	}
-	if unknown == nil {
-		t.Errorf("unknown tool not logged under %q; logs: %+v", unknownToolName, logs)
-		return
+	if unknownCount != 1 {
+		t.Fatalf("want exactly 1 tool_error record for the unregistered call, got %d; logs: %+v", unknownCount, logs)
 	}
 	if unknown.class != "bad_request" {
 		t.Errorf("unknown tool error_class = %q, want bad_request", unknown.class)
 	}
-	for _, log := range logs {
-		if strings.Contains(log.tool, strings.Repeat("x", 16)) {
-			t.Errorf("tool_error carries raw client-supplied name: %q", log.tool)
+	for _, record := range th.records {
+		record.Attrs(func(attr slog.Attr) bool {
+			if strings.Contains(attr.Key, big) || strings.Contains(attr.Value.String(), big) {
+				t.Errorf("raw 500-char client-supplied name appears in record attr %q", attr.Key)
+			}
+			return true
+		})
+		if strings.Contains(record.Message, big) {
+			t.Errorf("raw 500-char client-supplied name appears in record message")
 		}
 	}
 }
