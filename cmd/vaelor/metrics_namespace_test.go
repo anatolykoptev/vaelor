@@ -46,8 +46,23 @@ func TestMetricOpts_AllSetSharedNamespace(t *testing.T) {
 				if sel, ok := call.Fun.(*ast.SelectorExpr); ok &&
 					sel.Sel.Name == "NewDesc" && isIdent(sel.X, "prometheus") && len(call.Args) > 0 {
 					descChecked++
-					if lit, ok := call.Args[0].(*ast.BasicLit); ok {
-						t.Errorf("%s: prometheus.NewDesc(%s, ...) uses a bare string literal; use prometheus.BuildFQName(metricsns.Namespace, ...) as the first argument", fset.Position(call.Pos()), lit.Value)
+					fq, ok := call.Args[0].(*ast.CallExpr)
+					if !ok {
+						t.Errorf("%s: prometheus.NewDesc first argument is not a prometheus.BuildFQName(metricsns.Namespace, ...) call", fset.Position(call.Pos()))
+						return true
+					}
+					fqsel, ok := fq.Fun.(*ast.SelectorExpr)
+					if !ok || fqsel.Sel.Name != "BuildFQName" || !isIdent(fqsel.X, "prometheus") {
+						t.Errorf("%s: prometheus.NewDesc first argument is not a prometheus.BuildFQName(metricsns.Namespace, ...) call", fset.Position(call.Pos()))
+						return true
+					}
+					if len(fq.Args) == 0 {
+						t.Errorf("%s: prometheus.BuildFQName call has no arguments; first must be metricsns.Namespace", fset.Position(call.Pos()))
+						return true
+					}
+					nssel, ok := fq.Args[0].(*ast.SelectorExpr)
+					if !ok || nssel.Sel.Name != "Namespace" || !isIdent(nssel.X, "metricsns") {
+						t.Errorf("%s: prometheus.BuildFQName first argument is not metricsns.Namespace", fset.Position(call.Pos()))
 					}
 				}
 				return true
