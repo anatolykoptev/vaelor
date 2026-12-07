@@ -373,3 +373,25 @@ func TestTemplates_TestsOfAndUntestedPinSemantics(t *testing.T) {
 		}
 	}
 }
+
+// TestSharedCandidateRulesInDeadCodeAndUntested verifies dead_code and
+// untested both render the shared function-candidate predicate defined once
+// in functionCandidateRules (#1074 item 2). The expected fragment is the
+// constant itself — not a hand-typed copy — so the test pins sharing, not
+// spelling (the existing per-template tests pin the spelling).
+//
+// Mutation: hand-typing a differing fragment into the untested template in
+// templates.go (e.g. dropping `s.name <> 'main'` from its copy) must turn
+// this test RED by assertion; restoring the shared constant turns it green.
+func TestSharedCandidateRulesInDeadCodeAndUntested(t *testing.T) {
+	for _, id := range []string{"dead_code", "untested"} {
+		tmpl := GetTemplate(id)
+		if tmpl == nil {
+			t.Fatalf("template %q not found", id)
+		}
+		got := tmpl.Render(nil)
+		if !strings.Contains(got, functionCandidateRules) {
+			t.Errorf("%s Cypher does not contain the shared candidate rules:\n%s", id, got)
+		}
+	}
+}
