@@ -19,26 +19,39 @@ func TestBuildInfoLdflagsGuardRequiresNamedTestPass(t *testing.T) {
 	fakeGo := filepath.Join(bin, "go")
 	script := `#!/bin/sh
 has_json=0
+name=
+prev=
 for arg in "$@"; do
 	if [ "$arg" = "-json" ]; then
 		has_json=1
 	fi
+	if [ "$prev" = "-run" ]; then
+		sel="$arg"
+		sel="${sel#^}"
+		sel="${sel%$}"
+		name="$sel"
+	fi
+	prev="$arg"
 done
+if [ -z "$name" ]; then
+	echo "fake go: no -run selector" >&2
+	exit 97
+fi
 if [ "$has_json" -ne 1 ]; then
 	printf 'PASS\nok\tgithub.com/anatolykoptev/vaelor/cmd/vaelor\t0.001s\n'
 	exit "${FAKE_GO_EXIT:-0}"
 fi
 case "${FAKE_GO_MODE}" in
 pass)
-	printf '%s\n' '{"Time":"2026-01-01T00:00:00Z","Action":"pass","Package":"github.com/anatolykoptev/vaelor/cmd/vaelor","Test":"TestBuildInfoMetricCarriesInjectedSHA","Elapsed":0}'
+	printf '%s\n' '{"Time":"2026-01-01T00:00:00Z","Action":"pass","Package":"github.com/anatolykoptev/vaelor/cmd/vaelor","Test":"'"$name"'","Elapsed":0}'
 	printf '%s\n' '{"Time":"2026-01-01T00:00:00Z","Action":"pass","Package":"github.com/anatolykoptev/vaelor/cmd/vaelor","Elapsed":0}'
 	;;
 skip)
-	printf '%s\n' '{"Time":"2026-01-01T00:00:00Z","Action":"skip","Package":"github.com/anatolykoptev/vaelor/cmd/vaelor","Test":"TestBuildInfoMetricCarriesInjectedSHA","Elapsed":0}'
+	printf '%s\n' '{"Time":"2026-01-01T00:00:00Z","Action":"skip","Package":"github.com/anatolykoptev/vaelor/cmd/vaelor","Test":"'"$name"'","Elapsed":0}'
 	printf '%s\n' '{"Time":"2026-01-01T00:00:00Z","Action":"pass","Package":"github.com/anatolykoptev/vaelor/cmd/vaelor","Elapsed":0}'
 	;;
 otherpass)
-	printf '%s\n' '{"Time":"2026-01-01T00:00:00Z","Action":"pass","Package":"github.com/anatolykoptev/vaelor/cmd/vaelor","Test":"TestSomeOtherBuildInfoTest","Elapsed":0}'
+	printf '%s\n' '{"Time":"2026-01-01T00:00:00Z","Action":"pass","Package":"github.com/anatolykoptev/vaelor/cmd/vaelor","Test":"'"${name}Other"'","Elapsed":0}'
 	printf '%s\n' '{"Time":"2026-01-01T00:00:00Z","Action":"pass","Package":"github.com/anatolykoptev/vaelor/cmd/vaelor","Elapsed":0}'
 	;;
 none)
