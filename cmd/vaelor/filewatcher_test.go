@@ -201,3 +201,27 @@ func TestBuildWatcherOptions_IncludesAllRegisteredExtensions(t *testing.T) {
 	// hardcoded list. The behavioral test above proves the filter is wired.
 	assert.Equal(t, registered, sourceWatchExtensions())
 }
+
+// TestWatchDebounce_SingleSourceOfTruth guards #595: the debounce window comes
+// from Config.WatchDebounceMS (parsed once in config.go), never from a second
+// direct read of the WATCH_DEBOUNCE_MS env var inside the watcher.
+//
+// Mutation: put the env.Int("WATCH_DEBOUNCE_MS", ...) read back inside
+// watchDebounce (or call env.Int in startFileWatcher instead of the helper) —
+// the "env ignored" case REDS because 900ms would win over cfg's 250ms.
+func TestWatchDebounce_SingleSourceOfTruth(t *testing.T) {
+	t.Run("env ignored when cfg set", func(t *testing.T) {
+		t.Setenv("WATCH_DEBOUNCE_MS", "900")
+		assert.Equal(t, 250*time.Millisecond, watchDebounce(Config{WatchDebounceMS: 250}),
+			"cfg.WatchDebounceMS must win — the env var is read once in config.go, not again here (#595)")
+	})
+	t.Run("zero falls back to default", func(t *testing.T) {
+		assert.Equal(t, defaultWatchDebounce, watchDebounce(Config{}))
+	})
+	t.Run("negative falls back to default", func(t *testing.T) {
+		assert.Equal(t, defaultWatchDebounce, watchDebounce(Config{WatchDebounceMS: -5}))
+	})
+	t.Run("one millisecond honoured", func(t *testing.T) {
+		assert.Equal(t, 1*time.Millisecond, watchDebounce(Config{WatchDebounceMS: 1}))
+	})
+}
