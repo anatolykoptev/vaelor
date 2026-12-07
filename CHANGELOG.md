@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.81.5](https://github.com/anatolykoptev/vaelor/compare/v1.81.4...v1.81.5) (2026-12-07)
+
+
+### Fixed
+
+* **vaelor:** mask unknown tools before error classification ([#1114](https://github.com/anatolykoptev/vaelor/issues/1114)) ([000f7e5](https://github.com/anatolykoptev/vaelor/commit/000f7e5a4d4fd240d30b380e4990e26e60b848f4))
+
 ## [1.81.4](https://github.com/anatolykoptev/vaelor/compare/v1.81.3...v1.81.4) (2026-12-06)
 
 
