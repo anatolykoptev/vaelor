@@ -103,6 +103,15 @@ func NormalizeSlug(input string) (string, error) {
 // missing ref), a fresh clone is performed into a temporary sibling directory
 // which is then atomically swapped into place (see atomicDirectorySwap).
 //
+// A COLD clone is likewise built in a temporary sibling directory
+// (see tmpCloneSibling) and published onto localPath with a single
+// os.Rename once the clone completed, so localPath only ever exists as a
+// COMPLETE tree. The cache-hit os.Stat below is therefore a truthful signal:
+// a caller staggering into a running cold-clone flight misses the stat, joins
+// the in-flight flight (same key) and receives the finished tree — it never
+// observes a half-written repo or swaps one away under a running checkout
+// (#832).
+//
 // The atomic swap guarantees that concurrent readers (e.g. WalkDir +
 // indexParseParallel) always see either the old snapshot or the new one —
 // never a half-deleted intermediate state that causes ENOENT during file reads.
@@ -180,7 +189,29 @@ func CloneRepo(ctx context.Context, opts CloneOpts) (*CloneResult, error) {
 		if err := os.MkdirAll(opts.DestDir, dirPerm); err != nil {
 			return nil, fmt.Errorf("create dest dir: %w", err)
 		}
-		if err := runCloneFn(cloneCtx, cloneURL, opts.Ref, localPath, auth); err != nil {
+		// Publish-by-rename (#832): the clone is built in a tmp sibling and
+		// moved onto localPath with os.Rename only after runCloneFn returned
+		// nil, so localPath only ever exists as a COMPLETE tree. Pre-fix the
+		// flight cloned straight into localPath, which existed while git was
+		// still checking files out: a STAGGERED caller (arriving after the
+		// directory was created but before the checkout finished) took the
+		// cache-hit branch, refreshClone failed on the half-written repo and
+		// atomicReclone swapped a new clone under the still-running checkout
+		// (exit 128, "unable to create file ... No such file or directory").
+		tmpDest := tmpCloneSibling(localPath)
+		if err := runCloneFn(cloneCtx, cloneURL, opts.Ref, tmpDest, auth); err != nil {
+			_ = os.RemoveAll(tmpDest)
+			return nil, fmt.Errorf("git clone %s: %w", repoName, err)
+		}
+		// localPath appeared while this flight was cloning (another process
+		// published its own clone): do not overwrite it — drop the sibling
+		// and serve the existing tree.
+		if _, err := os.Stat(localPath); err == nil {
+			_ = os.RemoveAll(tmpDest)
+			return &CloneResult{LocalPath: localPath, Ref: opts.Ref}, nil
+		}
+		if err := os.Rename(tmpDest, localPath); err != nil {
+			_ = os.RemoveAll(tmpDest)
 			return nil, fmt.Errorf("git clone %s: %w", repoName, err)
 		}
 		return &CloneResult{LocalPath: localPath, Ref: opts.Ref}, nil
@@ -207,8 +238,7 @@ func CloneRepo(ctx context.Context, opts CloneOpts) (*CloneResult, error) {
 // where finalDest may be absent (see clone_swap_other.go).
 func atomicReclone(ctx context.Context, opts CloneOpts, finalDest, repoName string) error {
 	slug, _ := NormalizeSlug(opts.Slug) // already validated by caller
-	tmpDest := filepath.Join(opts.DestDir,
-		strings.ReplaceAll(slug, "/", "_")+".tmp."+strconv.FormatInt(time.Now().UnixNano(), 36))
+	tmpDest := tmpCloneSibling(finalDest)
 
 	cloneURL := buildCloneURL(opts, slug)
 	auth := gitAuthEnv(cloneURL, opts.AuthUser, opts.GithubToken, opts.authHost())
@@ -222,6 +252,16 @@ func atomicReclone(ctx context.Context, opts CloneOpts, finalDest, repoName stri
 		return fmt.Errorf("atomic re-clone swap: %w", err)
 	}
 	return nil
+}
+
+// tmpCloneSibling returns the temporary sibling directory a clone is built in
+// before being published into finalDest: <finalDest>.tmp.<ns>, where <ns> is
+// the current nanosecond timestamp in base36 — two clones of the same
+// destination never collide. ONE source of truth for the tmp-clone naming:
+// both atomicReclone (swap-into-place) and CloneRepo's cold-clone flight
+// (publish-by-rename, #832) stage through it.
+func tmpCloneSibling(finalDest string) string {
+	return finalDest + ".tmp." + strconv.FormatInt(time.Now().UnixNano(), 36)
 }
 
 // authHost returns the token issuer host, defaulting to github.com.
