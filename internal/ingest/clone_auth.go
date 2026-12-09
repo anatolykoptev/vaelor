@@ -79,15 +79,19 @@ func gitAuthEnv(remoteURL, user, token, issuerHost string) []string {
 // gitChildEnv builds the environment for a git child process: parent with every
 // trace knob removed (git enables GIT_CURL_VERBOSE and the GIT_TRACE* channels
 // on mere presence, even set to 0, and the traces land in the output we wrap
-// into errors), then non-interactive mode, redacted tracing, and authEnv.
+// into errors) and every locale knob dropped (git translates its messages by
+// locale, and both the tests and the error text a user reads assume the
+// untranslated C strings), then non-interactive mode, redacted tracing, a
+// pinned C locale, and authEnv.
 func gitChildEnv(parent, authEnv []string) []string {
-	env := make([]string, 0, len(parent)+len(authEnv)+2)
+	env := make([]string, 0, len(parent)+len(authEnv)+3)
 	for _, kv := range parent {
-		if strings.HasPrefix(kv, "GIT_TRACE") || strings.HasPrefix(kv, "GIT_CURL_VERBOSE=") {
+		if strings.HasPrefix(kv, "GIT_TRACE") || strings.HasPrefix(kv, "GIT_CURL_VERBOSE=") ||
+			strings.HasPrefix(kv, "LC_ALL=") || strings.HasPrefix(kv, "LC_MESSAGES=") || strings.HasPrefix(kv, "LANGUAGE=") {
 			continue
 		}
 		env = append(env, kv)
 	}
-	env = append(env, "GIT_TERMINAL_PROMPT=0", "GIT_TRACE_REDACT=1")
+	env = append(env, "GIT_TERMINAL_PROMPT=0", "GIT_TRACE_REDACT=1", "LC_ALL=C")
 	return append(env, authEnv...)
 }

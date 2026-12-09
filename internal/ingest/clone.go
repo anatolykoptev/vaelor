@@ -347,11 +347,11 @@ func runClone(ctx context.Context, cloneURL, ref, dest string, authEnv []string)
 	if err != nil {
 		if isHexCommitRef(ref) {
 			if ferr := cloneCommitRef(ctx, cloneURL, ref, dest, authEnv); ferr != nil {
-				return fmt.Errorf("%w\n%s\ncommit-id fallback: %w", err, sanitizeGitOutput(string(out)), ferr)
+				return fmt.Errorf("%w\ncommit-id fallback: %w", gitOutputError("", err, out), ferr)
 			}
 			return nil
 		}
-		return fmt.Errorf("%w\n%s", err, sanitizeGitOutput(string(out)))
+		return gitOutputError("", err, out)
 	}
 	return nil
 }
@@ -420,7 +420,7 @@ func runCommitRefSteps(ctx context.Context, cloneURL, ref, dest string, authEnv 
 		cmd.Env = gitChildEnv(os.Environ(), authEnv)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			return fmt.Errorf("%w\n%s", err, sanitizeGitOutput(string(out)))
+			return gitOutputError("", err, out)
 		}
 		return nil
 	}
@@ -471,14 +471,33 @@ func refreshClone(ctx context.Context, localPath, ref, remoteURL, user, issuerHo
 	}
 	fetch.Env = gitChildEnv(os.Environ(), authEnv)
 	if out, err := fetch.CombinedOutput(); err != nil {
-		return fmt.Errorf("git fetch: %w\n%s", err, sanitizeGitOutput(string(out)))
+		return gitOutputError("git fetch", err, out)
 	}
 	reset := exec.CommandContext(ctx, "git", "-C", localPath,
 		"reset", "--hard", "FETCH_HEAD")
 	if out, err := reset.CombinedOutput(); err != nil {
-		return fmt.Errorf("git reset: %w\n%s", err, sanitizeGitOutput(string(out)))
+		return gitOutputError("git reset", err, out)
 	}
 	return nil
+}
+
+// gitOutputError builds the error for a failed git child process: err (with
+// the "prefix: " lead-in when prefix is non-empty) followed by the sanitised
+// git output on a new line. When the child printed nothing the error is the
+// bare err text — no trailing blank line.
+// Mutation: put "%w\n%s" back (trailing blank line when output is empty).
+func gitOutputError(prefix string, err error, out []byte) error {
+	s := sanitizeGitOutput(string(out))
+	if s == "" {
+		if prefix != "" {
+			return fmt.Errorf("%s: %w", prefix, err)
+		}
+		return err
+	}
+	if prefix != "" {
+		return fmt.Errorf("%s: %w\n%s", prefix, err, s)
+	}
+	return fmt.Errorf("%w\n%s", err, s)
 }
 
 // sanitizeGitOutput removes credential material from git output before it is

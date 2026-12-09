@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -194,5 +195,31 @@ func TestRunClone_UnknownCommitSHARefErrors(t *testing.T) {
 	}
 	if _, err := os.Stat(dest); err == nil {
 		t.Fatalf("failed clone left a half-built dest at %s", dest)
+	}
+}
+
+// TestGitOutputError_EmptyOutputHasNoBlankLine asserts the error built from a
+// failed git child carries the sanitised output on a new line when there is
+// any, and is the bare err text — no trailing newline — when the child
+// printed nothing.
+// Mutation: put "%w\n%s" back (always appends the newline).
+func TestGitOutputError_EmptyOutputHasNoBlankLine(t *testing.T) {
+	t.Parallel()
+	base := errors.New("exit status 128")
+	withOut := gitOutputError("", base, []byte("fatal: boom"))
+	if withOut.Error() != "exit status 128\nfatal: boom" {
+		t.Errorf("non-empty output shape = %q", withOut.Error())
+	}
+	empty := gitOutputError("", base, nil)
+	if empty.Error() != "exit status 128" {
+		t.Errorf("empty output shape = %q, want bare err text", empty.Error())
+	}
+	prefixed := gitOutputError("git fetch", base, nil)
+	if prefixed.Error() != "git fetch: exit status 128" {
+		t.Errorf("prefixed empty shape = %q", prefixed.Error())
+	}
+	prefixedOut := gitOutputError("git fetch", base, []byte("fatal: boom"))
+	if prefixedOut.Error() != "git fetch: exit status 128\nfatal: boom" {
+		t.Errorf("prefixed non-empty shape = %q", prefixedOut.Error())
 	}
 }
