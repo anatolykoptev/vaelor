@@ -207,8 +207,11 @@ func TestBuildWatcherOptions_IncludesAllRegisteredExtensions(t *testing.T) {
 // direct read of the WATCH_DEBOUNCE_MS env var inside the watcher.
 //
 // Mutation: put the env.Int("WATCH_DEBOUNCE_MS", ...) read back inside
-// watchDebounce (or call env.Int in startFileWatcher instead of the helper) —
-// the "env ignored" case REDS because 900ms would win over cfg's 250ms.
+// watchDebounce — the "env ignored when cfg set" subtest REDS because 900ms
+// would win over cfg's 250ms. The call site in startFileWatcher
+// (`debounce := watchDebounce(cfg)`) is NOT covered here: exercising it needs
+// discovered repos, a pipeline and a live watcher, so a reviewer must keep
+// that line on the helper.
 func TestWatchDebounce_SingleSourceOfTruth(t *testing.T) {
 	t.Run("env ignored when cfg set", func(t *testing.T) {
 		t.Setenv("WATCH_DEBOUNCE_MS", "900")
