@@ -9,6 +9,7 @@ import (
 
 	kitmetrics "github.com/anatolykoptev/go-kit/metrics"
 	mcpserver "github.com/anatolykoptev/go-mcpserver"
+	"github.com/anatolykoptev/vaelor/internal/argnorm"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -56,6 +57,61 @@ func TestProductionMiddlewareChain_LogsToolErrorClass(t *testing.T) {
 	}
 }
 
+// A registered tool reached under an alias name must be logged under its
+// canonical name: argnorm.Middleware rewrites params.Name in place before
+// dispatch, and toolErrorLogMiddleware reads it only AFTER next returns, so
+// the record carries the canonical target, not the alias (issue #1131).
+// The alias pair is derived from argnorm.ResolveToolName rather than
+// hard-coded, so a change to the alias table fails the test loudly instead
+// of silently passing against a stale pair.
+//
+// Mutation: read params.Name in toolErrorLogMiddleware BEFORE calling next
+// -> RED by assertion (the record carries the alias, not the canonical name),
+// not by a compile error.
+func TestToolErrorLogMiddleware_LogsCanonicalNameForAliasedTool(t *testing.T) {
+	alias := "github_repo_search"
+	canonical, aliased := argnorm.ResolveToolName(alias)
+	if !aliased || canonical == alias {
+		t.Fatalf("%q is not an alias in the argnorm table; the test premise is broken", alias)
+	}
+
+	old := slog.Default()
+	th := &testHandler{}
+	slog.SetDefault(slog.New(th))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	srv := mcpserver.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, mcpserver.Config{SchemaCache: mcp.NewSchemaCache()})
+	srv.AddReceivingMiddleware(receivingMiddleware(kitmetrics.NewPrometheusRegistry("errorlogtest"), mcpserver.MCPHooks{})...)
+	addTool(srv, &mcp.Tool{Name: canonical}, func(context.Context, *mcp.CallToolRequest, errorLogIn) (*mcp.CallToolResult, error) {
+		return errResult(`symbol "missing" not found in repository`), nil
+	})
+
+	got := callTool(t, srv, alias)
+	if !strings.Contains(got, "missing") {
+		t.Fatalf("tool error did not reach the client: %q", got)
+	}
+
+	var attrs map[string]slog.Value
+	toolErrorCount := 0
+	for _, record := range th.records {
+		if record.Message != "tool_error" {
+			continue
+		}
+		toolErrorCount++
+		attrs = map[string]slog.Value{}
+		record.Attrs(func(attr slog.Attr) bool {
+			attrs[attr.Key] = attr.Value
+			return true
+		})
+	}
+	if toolErrorCount != 1 {
+		t.Fatalf("want exactly 1 tool_error record, got %d; records: %+v", toolErrorCount, th.records)
+	}
+	if got := attrs["tool"].String(); got != canonical {
+		t.Errorf("tool = %q, want the canonical name %q (not the alias %q, not %q)", got, canonical, alias, unknownToolName)
+	}
+}
+
 // Unknown tool names are arbitrary client input: the tool_error log must
 // carry the fixed "unknown" label, never the raw name. A registered failing
 // tool keeps its real name. toolErrorLogMiddleware sits outside
@@ -65,7 +121,10 @@ func TestProductionMiddlewareChain_LogsToolErrorClass(t *testing.T) {
 // Mutation: move toolErrorLogMiddleware() back below argnorm.Middleware in
 // receivingMiddleware -> the unregistered call is answered by argnorm before
 // the logger runs, so RED hits by assertion (no "unknown" record), not by a
-// compile error.
+// compile error. The test also pins that a registered failing tool logs its
+// own real name and that a raw client-supplied name never appears in any
+// record: removing the mask assignment (toolName = unknownToolName) -> RED
+// on the raw-name leak checks.
 func TestToolErrorLogMiddleware_MasksUnknownToolName(t *testing.T) {
 	old := slog.Default()
 	th := &testHandler{}
