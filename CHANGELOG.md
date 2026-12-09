@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.81.12](https://github.com/anatolykoptev/vaelor/compare/v1.81.11...v1.81.12) (2026-12-09)
+
+
+### Fixed
+
+* **ingest:** serve the existing clone when the publish rename loses a cross-process race ([#1137](https://github.com/anatolykoptev/vaelor/issues/1137)) ([3874289](https://github.com/anatolykoptev/vaelor/commit/3874289e1474c3cea57ef08817ba04fc54096c34))
+
 ## [1.81.11](https://github.com/anatolykoptev/vaelor/compare/v1.81.10...v1.81.11) (2026-12-09)
 
 
