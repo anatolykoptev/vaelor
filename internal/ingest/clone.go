@@ -203,14 +203,27 @@ func CloneRepo(ctx context.Context, opts CloneOpts) (*CloneResult, error) {
 			_ = os.RemoveAll(tmpDest)
 			return nil, fmt.Errorf("git clone %s: %w", repoName, err)
 		}
+		// serveExisting drops the tmp sibling and serves the tree another
+		// process published at localPath — the single shared exit for both
+		// cross-process publish races below so they cannot drift.
+		serveExisting := func() (any, error) {
+			_ = os.RemoveAll(tmpDest)
+			return &CloneResult{LocalPath: localPath, Ref: opts.Ref}, nil
+		}
 		// localPath appeared while this flight was cloning (another process
 		// published its own clone): do not overwrite it — drop the sibling
 		// and serve the existing tree.
 		if _, err := os.Stat(localPath); err == nil {
-			_ = os.RemoveAll(tmpDest)
-			return &CloneResult{LocalPath: localPath, Ref: opts.Ref}, nil
+			return serveExisting()
 		}
-		if err := os.Rename(tmpDest, localPath); err != nil {
+		if err := publishRenameFn(tmpDest, localPath); err != nil {
+			// The Stat above and this rename are not atomic: another process
+			// may have published localPath in between, failing the rename
+			// (ENOTEMPTY) although a complete clone now exists. Re-stat once
+			// and serve the existing tree instead of erroring out (#1130 N1).
+			if _, statErr := os.Stat(localPath); statErr == nil {
+				return serveExisting()
+			}
 			_ = os.RemoveAll(tmpDest)
 			return nil, fmt.Errorf("git clone %s: %w", repoName, err)
 		}
@@ -303,6 +316,12 @@ var cloneGroup singleflight.Group
 // exercise the per-localPath single-flight without shelling out to git — the
 // same seam shape as internal/goanalysis/cached_loader.go's loadPackagesFn.
 var runCloneFn = runClone
+
+// publishRenameFn is the indirection through which the cold-clone flight
+// publishes the finished tmp sibling onto localPath. Same test-only seam
+// shape as runCloneFn: white-box tests swap it to deterministically exercise
+// the cross-process publish race (#1130 N1). Production uses os.Rename.
+var publishRenameFn = os.Rename
 
 // refreshTokenFunc returns the token source for a cache-hit refresh: the
 // caller's TokenFunc, else a static func over GithubToken, else nil.
