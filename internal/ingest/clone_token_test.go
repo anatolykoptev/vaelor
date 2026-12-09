@@ -315,6 +315,40 @@ func TestGitChildEnv_StripsTraceAndForcesRedaction(t *testing.T) {
 	}
 }
 
+// TestGitChildEnv_PinsCLocale asserts git's locale is pinned to C so its
+// messages are the untranslated English text whatever the host locale is:
+// clone_commit_ref_test.go matches on git's "Remote branch" wording and the
+// error text a user sees must not depend on the host.
+// Mutation: drop the LC_ALL=C append in gitChildEnv.
+func TestGitChildEnv_PinsCLocale(t *testing.T) {
+	t.Parallel()
+	parent := []string{"PATH=/bin", "LC_ALL=de_DE.UTF-8", "LC_MESSAGES=de_DE", "LANGUAGE=de", "HOME=/h"}
+	got := gitChildEnv(parent, []string{"X=1"})
+	count := 0
+	joined := "\n" + strings.Join(got, "\n") + "\n"
+	for _, kv := range got {
+		if strings.HasPrefix(kv, "LC_ALL=") {
+			count++
+			if kv != "LC_ALL=C" {
+				t.Errorf("LC_ALL entry = %q, want LC_ALL=C", kv)
+			}
+		}
+	}
+	if count != 1 {
+		t.Errorf("expected exactly one LC_ALL= entry, got %d: %v", count, got)
+	}
+	for _, bad := range []string{"\nLC_MESSAGES=", "\nLANGUAGE="} {
+		if strings.Contains(joined, bad) {
+			t.Errorf("child env still carries %q: %v", bad, got)
+		}
+	}
+	for _, want := range []string{"\nPATH=/bin\n", "\nHOME=/h\n", "\nX=1\n", "\nGIT_TRACE_REDACT=1\n", "\nGIT_TERMINAL_PROMPT=0\n"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("child env missing %q: %v", want, got)
+		}
+	}
+}
+
 // TestCredentialHelper_AnswersOnlyItsHost runs the helper script itself: git's
 // URL-scoped config already keeps other hosts away from it, so the script's own
 // protocol/host check is defence in depth that only a direct run can gate.

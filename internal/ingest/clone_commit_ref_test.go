@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -195,4 +196,80 @@ func TestRunClone_UnknownCommitSHARefErrors(t *testing.T) {
 	if _, err := os.Stat(dest); err == nil {
 		t.Fatalf("failed clone left a half-built dest at %s", dest)
 	}
+}
+
+// TestGitOutputError_EmptyOutputHasNoBlankLine asserts the error built from a
+// failed git child carries the sanitised output on a new line when there is
+// any, and is the bare err text — no trailing newline — when the child
+// printed nothing.
+// Mutation: put "%w\n%s" back (always appends the newline).
+func TestGitOutputError_EmptyOutputHasNoBlankLine(t *testing.T) {
+	t.Parallel()
+	base := errors.New("exit status 128")
+	withOut := gitOutputError("", base, []byte("fatal: boom"))
+	if withOut.Error() != "exit status 128\nfatal: boom" {
+		t.Errorf("non-empty output shape = %q", withOut.Error())
+	}
+	empty := gitOutputError("", base, nil)
+	if empty.Error() != "exit status 128" {
+		t.Errorf("empty output shape = %q, want bare err text", empty.Error())
+	}
+	prefixed := gitOutputError("git fetch", base, nil)
+	if prefixed.Error() != "git fetch: exit status 128" {
+		t.Errorf("prefixed empty shape = %q", prefixed.Error())
+	}
+	prefixedOut := gitOutputError("git fetch", base, []byte("fatal: boom"))
+	if prefixedOut.Error() != "git fetch: exit status 128\nfatal: boom" {
+		t.Errorf("prefixed non-empty shape = %q", prefixedOut.Error())
+	}
+}
+
+// TestGitFailureWithoutOutput_NoTrailingNewline drives every production site
+// that wraps a failed git child (runClone, the commit-id fallback steps,
+// refreshClone's fetch and reset) with a git that exits 1 and prints nothing:
+// the error must be the bare text, with no blank line after it.
+// Mutation: put fmt.Errorf("%w\n%s", err, sanitizeGitOutput(string(out))) back at
+// any one of those call sites in clone.go and the matching case fails.
+func TestGitFailureWithoutOutput_NoTrailingNewline(t *testing.T) { // not parallel: PATH is process-wide
+	fakeGit := func(t *testing.T, script string) {
+		t.Helper()
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir)
+	}
+	ctx := context.Background()
+
+	t.Run("runClone", func(t *testing.T) {
+		fakeGit(t, "exit 1")
+		err := runClone(ctx, "file:///nowhere", "main", filepath.Join(t.TempDir(), "d"), nil)
+		if err == nil || err.Error() != "exit status 1" {
+			t.Fatalf("runClone error = %q, want %q", err, "exit status 1")
+		}
+	})
+	t.Run("commit-id fallback", func(t *testing.T) {
+		fakeGit(t, "exit 1")
+		err := runClone(ctx, "file:///nowhere", strings.Repeat("ab", 20), filepath.Join(t.TempDir(), "d"), nil)
+		if err == nil {
+			t.Fatal("runClone with a failing git: expected an error")
+		}
+		if strings.Contains(err.Error(), "\n\n") || strings.HasSuffix(err.Error(), "\n") {
+			t.Errorf("blank line in the error: %q", err)
+		}
+	})
+	t.Run("refresh fetch", func(t *testing.T) {
+		fakeGit(t, "exit 1")
+		err := refreshClone(ctx, t.TempDir(), "main", "file:///nowhere", "", "", nil)
+		if err == nil || err.Error() != "git fetch: exit status 1" {
+			t.Fatalf("refreshClone error = %q, want %q", err, "git fetch: exit status 1")
+		}
+	})
+	t.Run("refresh reset", func(t *testing.T) {
+		fakeGit(t, `case "$*" in *" reset --hard"*) exit 1;; esac`)
+		err := refreshClone(ctx, t.TempDir(), "main", "file:///nowhere", "", "", nil)
+		if err == nil || err.Error() != "git reset: exit status 1" {
+			t.Fatalf("refreshClone error = %q, want %q", err, "git reset: exit status 1")
+		}
+	})
 }
