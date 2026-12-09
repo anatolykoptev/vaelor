@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.81.11](https://github.com/anatolykoptev/vaelor/compare/v1.81.10...v1.81.11) (2026-12-09)
+
+
+### Fixed
+
+* **ingest:** pin git's locale to C and drop the blank line after empty clone output ([#1135](https://github.com/anatolykoptev/vaelor/issues/1135)) ([7937260](https://github.com/anatolykoptev/vaelor/commit/7937260a8e23d10b186ef739c22047fd53301f51))
+
 ## [1.81.10](https://github.com/anatolykoptev/vaelor/compare/v1.81.9...v1.81.10) (2026-12-07)
 
 
