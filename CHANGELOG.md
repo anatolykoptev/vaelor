@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.82.0](https://github.com/anatolykoptev/vaelor/compare/v1.81.12...v1.82.0) (2026-12-10)
+
+
+### Added
+
+* **mcp:** mark every tool's read-only/destructive/idempotent hints from one table ([#1141](https://github.com/anatolykoptev/vaelor/issues/1141)) ([f867a9e](https://github.com/anatolykoptev/vaelor/commit/f867a9eed6a6036d377604ada4134a2c90b18769))
+
 ## [1.81.12](https://github.com/anatolykoptev/vaelor/compare/v1.81.11...v1.81.12) (2026-12-09)
 
 
