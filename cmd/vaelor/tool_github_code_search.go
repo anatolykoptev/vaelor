@@ -72,7 +72,6 @@ func registerGithubCodeSearch(server *mcp.Server, _ Config, deps analyze.Deps) {
 			"Also prefer it over `web_url_read` when you have a GitHub search URL. " +
 			"Supports GitHub search syntax: 'func resize language:python', 'className path:src/'. " +
 			"Requires GITHUB_TOKEN for higher rate limits.",
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input GithubCodeSearchInput) (*mcp.CallToolResult, error) {
 		return handleGithubCodeSearch(ctx, input, deps)
 	})

@@ -5,8 +5,9 @@
 1. Create `cmd/vaelor/tool_<name>.go` with input type and `register<Name>` function
 2. Add `register<Name>(server, cfg)` call to `registerTools()` in `register.go`
 3. Increment `toolCount` constant in `main.go`
-4. Implement backing logic in the appropriate `internal/` package
-5. Update tool count and description in CLAUDE.md
+4. Add the tool to `toolEffects` in `cmd/vaelor/tool_annotations.go` (read-only, or a writer with destructive/idempotent) — `TestToolAnnotationsMatchTable` fails without it
+5. Implement backing logic in the appropriate `internal/` package
+6. Update tool count and description in CLAUDE.md
 
 ## Adding a New Language
 
