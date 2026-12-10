@@ -62,7 +62,7 @@ var toolEffects = map[string]toolEffect{
 	"repo_analyze":       {ReadOnly: true, Why: "analysis; an oversized answer spills to OUTPUT_DIR for read_output, never into the repo"},
 	"repo_search":        {ReadOnly: true, Why: "repo discovery across forges"},
 	"resolve_frame":      {ReadOnly: true, Why: "fetches a source map and resolves a frame"},
-	"review_delta":       {ReadOnly: true, Why: "differential impact between two refs; may fetch a ref and add a temporary git worktree in the server's checkout, no persistence"},
+	"review_delta":       {ReadOnly: true, Why: "differential impact between two refs; adds a temporary git worktree (removed after) and may leave fetched objects and FETCH_HEAD in the resolved checkout's git dir"},
 	"semantic_search":    {ReadOnly: true, Why: "vector search; indexing on demand, and a purge+rebuild after an embedding-model change, are derived state"},
 	"site_analyze":       {ReadOnly: true, Why: "fetches and fingerprints a site; mode=full caches extracted source maps under WORKSPACE_DIR/sites (derived from the public site)"},
 	"site_crawl":         {ReadOnly: true, Why: "BFS crawl of a site"},
