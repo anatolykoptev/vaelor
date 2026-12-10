@@ -59,6 +59,12 @@ func addTool[In any](
 	h func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, error),
 ) {
 	registeredToolInputs = append(registeredToolInputs, registeredToolInput{Name: t.Name, In: reflect.TypeFor[In]()})
+	// Annotations come only from toolEffects (tool_annotations.go), so no
+	// registerXxx carries its own copy. A tool missing from the table is left
+	// unannotated and fails TestToolAnnotationsMatchTable.
+	if a, ok := annotationsFor(t.Name); ok {
+		t.Annotations = a
+	}
 	argnorm.AddTool(s, t, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, error) {
 		// Seed the provenance slot so resolveRoot can record the (requested,
 		// resolved) root pair AND the path signals into the envelope, and the
