@@ -13,8 +13,11 @@ import "github.com/modelcontextprotocol/go-sdk/mcp"
 // What counts as "derived state" and does NOT make a tool a writer: caches and
 // indexes the server rebuilds from the source repo on demand (embeddings, the
 // code graph, parse/health caches, a cloned checkout, the OUTPUT_DIR spill file
-// of an oversized response read back through read_output). What DOES make a tool
-// a writer: the learnings store (review_learnings), files in the analysed repo,
+// of an oversized response read back through read_output, a site's extracted
+// source tree under WORKSPACE_DIR/sites). Some of these are reachable by an
+// argument (code_graph refresh=true, site_analyze mode=full) or by maintenance
+// (semantic_search / code_research after an embedding-model change): each is
+// named in its Why. What DOES make a tool a writer: the learnings store (review_learnings), files in the analysed repo,
 // rows deleted from the index, anything posted to a forge.
 //
 // TestToolAnnotationsMatchTable fails when a registered tool has no entry here
@@ -37,9 +40,9 @@ var toolEffects = map[string]toolEffect{
 	// --- readers: analysis, search, retrieval -------------------------------
 	"call_trace":         {ReadOnly: true, Why: "call-graph read"},
 	"code_compare":       {ReadOnly: true, Why: "structural diff of two repos"},
-	"code_graph":         {ReadOnly: true, Why: "read-only Cypher (lexical gate + read-only tx); lazy index build is derived state"},
+	"code_graph":         {ReadOnly: true, Why: "read-only Cypher (lexical gate + read-only tx); refresh=true drops and rebuilds the derived graph"},
 	"code_health":        {ReadOnly: true, Why: "scores a repo; the health cache is derived state"},
-	"code_research":      {ReadOnly: true, Why: "AST traversal + LLM narrative"},
+	"code_research":      {ReadOnly: true, Why: "AST traversal + LLM narrative; shares semantic_search's on-demand indexing (derived state)"},
 	"code_search":        {ReadOnly: true, Why: "grep-like search"},
 	"dataflow_analyze":   {ReadOnly: true, Why: "analysis via ox-codes; no apply path"},
 	"dead_code":          {ReadOnly: true, Why: "reports unused symbols, deletes nothing"},
@@ -59,9 +62,9 @@ var toolEffects = map[string]toolEffect{
 	"repo_analyze":       {ReadOnly: true, Why: "analysis; an oversized answer spills to OUTPUT_DIR for read_output, never into the repo"},
 	"repo_search":        {ReadOnly: true, Why: "repo discovery across forges"},
 	"resolve_frame":      {ReadOnly: true, Why: "fetches a source map and resolves a frame"},
-	"review_delta":       {ReadOnly: true, Why: "differential impact between two refs; no persistence"},
-	"semantic_search":    {ReadOnly: true, Why: "vector search; embedding the repo on demand is derived state"},
-	"site_analyze":       {ReadOnly: true, Why: "fetches and fingerprints a site"},
+	"review_delta":       {ReadOnly: true, Why: "differential impact between two refs; may fetch a ref and add a temporary git worktree in the server's checkout, no persistence"},
+	"semantic_search":    {ReadOnly: true, Why: "vector search; indexing on demand, and a purge+rebuild after an embedding-model change, are derived state"},
+	"site_analyze":       {ReadOnly: true, Why: "fetches and fingerprints a site; mode=full caches extracted source maps under WORKSPACE_DIR/sites (derived from the public site)"},
 	"site_crawl":         {ReadOnly: true, Why: "BFS crawl of a site"},
 	"suggest_reviewers":  {ReadOnly: true, Why: "git-history reviewer ranking"},
 	"symbol_search":      {ReadOnly: true, Why: "AST symbol lookup"},
