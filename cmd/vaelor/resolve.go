@@ -63,7 +63,7 @@ func resolveRoot(ctx context.Context, repo, ref string, deps analyze.Deps) (root
 		// Prefer a local checkout (e.g. /host/src/<name>) whose origin remote
 		// matches the slug — the autoindexer already maintains it, and cloning a
 		// private repo without a configured GitHub App yields an empty tree.
-		if local := localCheckoutFor(ctx, slug, deps.LocalRepoDirs); local != "" {
+		if local := localCheckoutFor(ctx, slug, deps.LocalRepoDirs, forge.DetectForge(repo)); local != "" {
 			src = workspace.LocalSource{Path: local, Mappings: deps.PathMappings}
 		} else {
 			src = workspace.RemoteSource{
@@ -148,10 +148,10 @@ func bareNameCheckoutFor(name string, dirs []string) string {
 
 // localCheckoutFor returns the path to a local git checkout of slug under one of
 // dirs (e.g. /host/src/<repo>) when one exists and its origin remote resolves to
-// the same slug. Returns "" when none matches, signalling the caller to clone.
+// the same slug or a managed GitHub transfer. Returns "" when none matches, signalling the caller to clone.
 // Preferring a local checkout avoids a redundant clone — which yields an empty
 // tree for private repos when no GitHub App is configured.
-func localCheckoutFor(ctx context.Context, slug string, dirs []string) string {
+func localCheckoutFor(ctx context.Context, slug string, dirs []string, kind forge.ForgeKind) string {
 	if len(dirs) == 0 {
 		return ""
 	}
@@ -162,6 +162,7 @@ func localCheckoutFor(ctx context.Context, slug string, dirs []string) string {
 	if name == "" {
 		return ""
 	}
+	var managed string
 	for _, dir := range dirs {
 		candidate := filepath.Join(dir, name)
 		if _, err := os.Stat(filepath.Join(candidate, ".git")); err != nil {
@@ -171,9 +172,37 @@ func localCheckoutFor(ctx context.Context, slug string, dirs []string) string {
 		if err != nil {
 			continue
 		}
-		if s, ok := forge.ExtractSlug(strings.TrimSpace(string(out))); ok && strings.EqualFold(s, slug) {
+		origin := strings.TrimSpace(string(out))
+		actual, ok := forge.ExtractSlug(origin)
+		if !ok {
+			continue
+		}
+		if strings.EqualFold(actual, slug) {
 			return candidate
 		}
+		// Prefer an exact origin across all roots. Only managed GitHub
+		// owners share a basename namespace across transfers.
+		if managed == "" && kind == forge.GitHub && forge.DetectForge(origin) == forge.GitHub && managedTransfer(dir, slug, actual) {
+			managed = candidate
+		}
 	}
-	return ""
+	return managed
+}
+
+func managedTransfer(dir, requested, actual string) bool {
+	from, name, ok := strings.Cut(requested, "/")
+	to, localName, valid := strings.Cut(actual, "/")
+	if !ok || !valid || !strings.EqualFold(name, localName) {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "utilities", "repo-owner", "owners"))
+	if err != nil {
+		return false
+	}
+	var source, target bool
+	for _, owner := range strings.Fields(string(data)) {
+		source = source || strings.EqualFold(owner, from)
+		target = target || strings.EqualFold(owner, to)
+	}
+	return source && target
 }
