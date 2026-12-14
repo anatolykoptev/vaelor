@@ -22,12 +22,16 @@ func TestProductionMiddlewareChain_LogsToolErrorClass(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(old) })
 
 	srv := mcpserver.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, mcpserver.Config{SchemaCache: mcp.NewSchemaCache()})
-	srv.AddReceivingMiddleware(receivingMiddleware(kitmetrics.NewPrometheusRegistry("errorlogtest"), mcpserver.MCPHooks{})...)
+	reg := kitmetrics.NewPrometheusRegistry("errorlogtest")
+	srv.AddReceivingMiddleware(receivingMiddleware(reg, mcpserver.MCPHooks{})...)
 	addTool(srv, &mcp.Tool{Name: "errorlogprobe"}, func(context.Context, *mcp.CallToolRequest, errorLogIn) (*mcp.CallToolResult, error) {
 		return errResult(`symbol "missing" not found in repository`), nil
 	})
 
 	got := callTool(t, srv, "errorlogprobe")
+	if count := reg.Snapshot()[kitmetrics.Label("tool_caller_errors_total", "tool", "errorlogprobe")]; count != 1 {
+		t.Errorf("caller errors = %d, want 1", count)
+	}
 	if !strings.Contains(got, "missing") {
 		t.Fatalf("tool error did not reach the client: %q", got)
 	}
@@ -213,7 +217,7 @@ func TestToolErrorLogMiddleware_MasksUnknownToolNameWhateverItClassifiesAs(t *te
 			th := &testHandler{}
 			slog.SetDefault(slog.New(th))
 
-			handler := toolErrorLogMiddleware()(func(context.Context, string, mcp.Request) (mcp.Result, error) {
+			handler := toolErrorLogMiddleware(nil)(func(context.Context, string, mcp.Request) (mcp.Result, error) {
 				return nil, fmt.Errorf("unknown tool %q", tt.name)
 			})
 			if _, err := handler(context.Background(), "tools/call", &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: tt.name}}); err == nil {
