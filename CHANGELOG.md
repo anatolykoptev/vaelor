@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.82.1](https://github.com/anatolykoptev/vaelor/compare/v1.82.0...v1.82.1) (2026-12-14)
+
+
+### Fixed
+
+* resolve transferred GitHub checkouts and distinguish caller errors ([#1144](https://github.com/anatolykoptev/vaelor/issues/1144)) ([18c8e89](https://github.com/anatolykoptev/vaelor/commit/18c8e89063421d0204c9a70dd84de31f48292568))
+
 ## [1.82.0](https://github.com/anatolykoptev/vaelor/compare/v1.81.12...v1.82.0) (2026-12-10)
 
 
