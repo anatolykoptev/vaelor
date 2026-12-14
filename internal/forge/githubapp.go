@@ -433,3 +433,53 @@ func boundedSegment(seg string) string {
 		return endpointOther
 	}
 }
+
+// SameRepository checks whether two GitHub slugs resolve to the same full name.
+// Either the checkout or the caller can still use the pre-transfer slug.
+func (g *GitHubForge) SameRepository(ctx context.Context, requested, origin string) bool {
+	if rt, ok := g.http.Transport.(*appRoundTripper); ok {
+		// The old slug can return 404 on the installation endpoint even
+		// though the metadata endpoint redirects with the new owner's token.
+		id := rt.src.repoInstallation(ctx, requested)
+		if id == 0 {
+			id = rt.src.repoInstallation(ctx, origin)
+		}
+		if id == 0 {
+			return false
+		}
+		if id != rt.src.cfg.InstallationID {
+			cfg := rt.src.cfg
+			g = newGitHubForgeWithBase("", AppConfig{AppID: cfg.AppID, InstallationID: id, KeyPEM: cfg.PrivateKeyPEM}, g.apiBase)
+		}
+	}
+	a, err := g.FetchRepoMeta(ctx, requested)
+	if err != nil || a.FullName == "" {
+		return false
+	}
+	b, err := g.FetchRepoMeta(ctx, origin)
+	return err == nil && strings.EqualFold(a.FullName, b.FullName)
+}
+
+func (a *AppTokenSource) repoInstallation(ctx context.Context, slug string) int64 {
+	jwt, err := a.signJWT()
+	if err != nil {
+		return 0
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.apiBase+"/repos/"+slug+"/installation", nil)
+	if err != nil {
+		return 0
+	}
+	req.Header.Set(ghHeaderAuth, "Bearer "+jwt)
+	resp, err := a.http.Do(req) //nolint:gosec // GitHub API base and parsed repository slug
+	if err != nil {
+		return 0
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var installation struct {
+		ID int64 `json:"id"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&installation) != nil {
+		return 0
+	}
+	return installation.ID
+}

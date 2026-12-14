@@ -27,13 +27,14 @@ func toolErrorLogMiddleware(reg *kitmetrics.Registry) mcp.Middleware {
 			}
 			// An unregistered tool name is arbitrary client input: mask it so
 			// the tool_error log cannot carry unbounded-cardinality labels.
-			if isUnknownToolDiagnostic(strings.ToLower(diagnostic)) {
+			unknown := isUnknownToolDiagnostic(strings.ToLower(diagnostic))
+			if unknown {
 				toolName = unknownToolName
 			}
 			class, message := classifyToolError(diagnostic)
 			// Resolution and index failures can be service faults even when
 			// classified as bad requests. Only discount definite caller errors.
-			if reg != nil && class == classBadRequest && (message == symbolMiss || message == invalidInput || message == ambiguousInput) {
+			if reg != nil && !unknown && class == classBadRequest && (message == symbolMiss || message == invalidInput || message == ambiguousInput) {
 				reg.Incr(kitmetrics.Label("tool_caller_errors_total", "tool", toolName))
 			}
 			level := slog.LevelError

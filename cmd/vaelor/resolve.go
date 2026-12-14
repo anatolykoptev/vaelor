@@ -63,7 +63,11 @@ func resolveRoot(ctx context.Context, repo, ref string, deps analyze.Deps) (root
 		// Prefer a local checkout (e.g. /host/src/<name>) whose origin remote
 		// matches the slug — the autoindexer already maintains it, and cloning a
 		// private repo without a configured GitHub App yields an empty tree.
-		if local := localCheckoutFor(ctx, slug, deps.LocalRepoDirs, forge.DetectForge(repo)); local != "" {
+		var github *forge.GitHubForge
+		if ref == "" && deps.Forges != nil && forge.DetectForge(repo) == forge.GitHub {
+			github, _ = deps.Forges.Get(forge.GitHub).(*forge.GitHubForge)
+		}
+		if local := localCheckoutFor(ctx, slug, deps.LocalRepoDirs, github); local != "" {
 			src = workspace.LocalSource{Path: local, Mappings: deps.PathMappings}
 		} else {
 			src = workspace.RemoteSource{
@@ -151,7 +155,7 @@ func bareNameCheckoutFor(name string, dirs []string) string {
 // the same slug or a managed GitHub transfer. Returns "" when none matches, signalling the caller to clone.
 // Preferring a local checkout avoids a redundant clone — which yields an empty
 // tree for private repos when no GitHub App is configured.
-func localCheckoutFor(ctx context.Context, slug string, dirs []string, kind forge.ForgeKind) string {
+func localCheckoutFor(ctx context.Context, slug string, dirs []string, github *forge.GitHubForge) string {
 	if len(dirs) == 0 {
 		return ""
 	}
@@ -162,7 +166,8 @@ func localCheckoutFor(ctx context.Context, slug string, dirs []string, kind forg
 	if name == "" {
 		return ""
 	}
-	var managed string
+	type checkout struct{ path, slug string }
+	var candidates []checkout
 	for _, dir := range dirs {
 		candidate := filepath.Join(dir, name)
 		if _, err := os.Stat(filepath.Join(candidate, ".git")); err != nil {
@@ -180,29 +185,24 @@ func localCheckoutFor(ctx context.Context, slug string, dirs []string, kind forg
 		if strings.EqualFold(actual, slug) {
 			return candidate
 		}
-		// Prefer an exact origin across all roots. Only managed GitHub
-		// owners share a basename namespace across transfers.
-		if managed == "" && kind == forge.GitHub && forge.DetectForge(origin) == forge.GitHub && managedTransfer(dir, slug, actual) {
-			managed = candidate
+		// Defer network lookups until every root has had an exact match check.
+		if github != nil && forge.DetectForge(origin) == forge.GitHub {
+			candidates = append(candidates, checkout{candidate, actual})
 		}
 	}
-	return managed
+	for _, c := range candidates {
+		if managedTransfer(ctx, github, slug, c.slug) {
+			return c.path
+		}
+	}
+	return ""
 }
 
-func managedTransfer(dir, requested, actual string) bool {
-	from, name, ok := strings.Cut(requested, "/")
-	to, localName, valid := strings.Cut(actual, "/")
+func managedTransfer(ctx context.Context, github *forge.GitHubForge, requested, actual string) bool {
+	_, name, ok := strings.Cut(requested, "/")
+	_, localName, valid := strings.Cut(actual, "/")
 	if !ok || !valid || !strings.EqualFold(name, localName) {
 		return false
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "utilities", "repo-owner", "owners"))
-	if err != nil {
-		return false
-	}
-	var source, target bool
-	for _, owner := range strings.Fields(string(data)) {
-		source = source || strings.EqualFold(owner, from)
-		target = target || strings.EqualFold(owner, to)
-	}
-	return source && target
+	return github.SameRepository(ctx, requested, actual)
 }

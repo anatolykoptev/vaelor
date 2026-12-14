@@ -208,6 +208,7 @@ func TestToolErrorLogMiddleware_MasksUnknownToolNameWhateverItClassifiesAs(t *te
 		label string
 		name  string
 	}{
+		{"ambiguous-classified", "ambiguous_search"},
 		{"timeout-classified", "timeout_" + strings.Repeat("x", 500)},
 		{"index-not-ready-classified", "status-building-" + strings.Repeat("x", 500)},
 		{"unknown-tool-classified", strings.Repeat("x", 500)},
@@ -217,13 +218,17 @@ func TestToolErrorLogMiddleware_MasksUnknownToolNameWhateverItClassifiesAs(t *te
 			th := &testHandler{}
 			slog.SetDefault(slog.New(th))
 
-			handler := toolErrorLogMiddleware(nil)(func(context.Context, string, mcp.Request) (mcp.Result, error) {
+			reg := kitmetrics.NewPrometheusRegistry("unknownprobe")
+			handler := toolErrorLogMiddleware(reg)(func(context.Context, string, mcp.Request) (mcp.Result, error) {
 				return nil, fmt.Errorf("unknown tool %q", tt.name)
 			})
 			if _, err := handler(context.Background(), "tools/call", &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: tt.name}}); err == nil {
 				t.Fatal("expected the unknown-tool error to propagate")
 			}
 
+			if count := reg.Snapshot()[kitmetrics.Label("tool_caller_errors_total", "tool", unknownToolName)]; count != 0 {
+				t.Errorf("unknown tool counted as caller error: %v", count)
+			}
 			var toolErrors []map[string]string
 			for _, record := range th.records {
 				if record.Message != "tool_error" {
