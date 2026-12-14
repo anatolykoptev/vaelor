@@ -423,7 +423,7 @@ func receivingMiddleware(reg *kitmetrics.Registry, hooks mcpserver.MCPHooks) []m
 		// Outside argnorm: also log the unregistered-tool rejections argnorm
 		// answers before calling next (issue #1091 item 3); the raw name is
 		// masked to "unknown" by the middleware itself.
-		toolErrorLogMiddleware(),
+		toolErrorLogMiddleware(reg),
 		argnorm.Middleware(argnorm.Default()), // normalize args + tool names before metrics/tracing observe
 		tracemcpmw.Middleware(serviceName),
 		hooks.Middleware(),

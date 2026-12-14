@@ -5,10 +5,11 @@ import (
 	"log/slog"
 	"strings"
 
+	kitmetrics "github.com/anatolykoptev/go-kit/metrics"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func toolErrorLogMiddleware() mcp.Middleware {
+func toolErrorLogMiddleware(reg *kitmetrics.Registry) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			result, err := next(ctx, method, req)
@@ -26,10 +27,16 @@ func toolErrorLogMiddleware() mcp.Middleware {
 			}
 			// An unregistered tool name is arbitrary client input: mask it so
 			// the tool_error log cannot carry unbounded-cardinality labels.
-			if isUnknownToolDiagnostic(strings.ToLower(diagnostic)) {
+			unknown := isUnknownToolDiagnostic(strings.ToLower(diagnostic))
+			if unknown {
 				toolName = unknownToolName
 			}
 			class, message := classifyToolError(diagnostic)
+			// Resolution and index failures can be service faults even when
+			// classified as bad requests. Only discount definite caller errors.
+			if reg != nil && !unknown && class == classBadRequest && (message == symbolMiss || message == invalidInput || message == ambiguousInput) {
+				reg.Incr(kitmetrics.Label("tool_caller_errors_total", "tool", toolName))
+			}
 			level := slog.LevelError
 			if class == classBadRequest || class == "timeout" {
 				level = slog.LevelWarn
@@ -62,6 +69,9 @@ func toolErrorDiagnostic(result mcp.Result, err error) (string, bool) {
 }
 
 const (
+	ambiguousInput  = "ambiguous input"
+	invalidInput    = "invalid or missing input"
+	symbolMiss      = "symbol not found"
 	unknownToolName = "unknown"
 	// unknownToolMessage is the fixed message of the unknown-tool rule in
 	// toolErrorRules.
@@ -84,15 +94,15 @@ type toolErrorRule struct {
 var toolErrorRules = []toolErrorRule{
 	{func(l string) bool { return strings.Contains(l, "deadline exceeded") || strings.Contains(l, "timeout") }, "timeout", "operation timed out"},
 	{func(l string) bool { return strings.Contains(l, "status") && strings.Contains(l, "building") }, classBadRequest, "index not ready"},
-	{func(l string) bool { return strings.HasPrefix(l, "symbol ") && strings.Contains(l, "not found") }, classBadRequest, "symbol not found"},
-	{func(l string) bool { return strings.Contains(l, "ambiguous") }, classBadRequest, "ambiguous input"},
+	{func(l string) bool { return strings.HasPrefix(l, "symbol ") && strings.Contains(l, "not found") }, classBadRequest, symbolMiss},
+	{func(l string) bool { return strings.Contains(l, "ambiguous") }, classBadRequest, ambiguousInput},
 	{isUnknownToolDiagnostic, classBadRequest, unknownToolMessage},
 	{func(l string) bool {
 		return strings.Contains(l, "is required") ||
 			strings.HasPrefix(l, "invalid arguments:") ||
 			strings.HasPrefix(l, "validating arguments:") ||
 			strings.HasPrefix(l, "unmarshal input:")
-	}, classBadRequest, "invalid or missing input"},
+	}, classBadRequest, invalidInput},
 	{func(l string) bool { return strings.Contains(l, "resolve repo") }, classBadRequest, "repository resolution failed"},
 	{func(l string) bool { return strings.Contains(l, "not found") }, classBadRequest, "resource not found"},
 	{func(l string) bool {
