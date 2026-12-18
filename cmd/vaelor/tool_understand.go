@@ -20,7 +20,7 @@ import (
 
 // UnderstandInput is the input schema for the understand tool.
 type UnderstandInput struct {
-	Repo           string `json:"repo" jsonschema:"Repository: GitHub slug (owner/repo), full GitHub URL, or absolute local host path"`
+	Repo           string `json:"repo" jsonschema:"Use owner/repo, GitHub URL, registered checkout name or absolute path visible to Vaelor. Client-only paths require local Vaelor"`
 	Symbol         string `json:"symbol" jsonschema:"Function or method name to analyze in depth"`
 	Focus          string `json:"focus,omitempty" jsonschema:"Subdirectory path to limit scope"`
 	Language       string `json:"language,omitempty" jsonschema:"Limit to files of this language"`

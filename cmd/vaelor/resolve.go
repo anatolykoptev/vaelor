@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -104,6 +105,9 @@ func resolveRoot(ctx context.Context, repo, ref string, deps analyze.Deps) (root
 	root, cleanup, err = src.Root(ctx)
 	if err != nil {
 		repoResolveTotal.WithLabelValues(resolveOutcomeMiss).Inc()
+		if filepath.IsAbs(repo) && errors.Is(err, os.ErrNotExist) {
+			err = missingCheckoutError(repo, deps.LocalRepoDirs, err)
+		}
 		return root, cleanup, err
 	}
 	// Record the (requested, resolved) pair into the provenance slot on the
@@ -205,4 +209,15 @@ func managedTransfer(ctx context.Context, github *forge.GitHubForge, requested, 
 		return false
 	}
 	return github.SameRepository(ctx, requested, actual)
+}
+
+// An unavailable client path can name a worktree with unpushed changes.
+// Never substitute a server checkout based on its basename alone.
+func missingCheckoutError(repo string, dirs []string, err error) error {
+	hint := "Use owner/repo for a remote revision or run Vaelor locally for client-only changes."
+	name := filepath.Base(repo)
+	if bareNameCheckoutFor(name, dirs) != "" {
+		hint = fmt.Sprintf("A same-named server checkout exists. Use repo=%q only if that revision is intended. %s", name, hint)
+	}
+	return fmt.Errorf("%w. Path unavailable on this Vaelor host. %s", err, hint)
 }

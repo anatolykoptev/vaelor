@@ -18,7 +18,7 @@ import (
 
 // CodeSearchInput is the input schema for the code_search tool.
 type CodeSearchInput struct {
-	Repo          string `json:"repo,omitempty" jsonschema:"Repository to search: GitHub slug (owner/repo), full GitHub URL, or absolute local host path (e.g. /host/src/<name>). Not schema-required: when omitted, the handler infers it from the path argument if it lies inside a known indexed checkout — otherwise the call fails with a short error naming recent repos."`
+	Repo          string `json:"repo,omitempty" jsonschema:"Use owner/repo, GitHub URL, registered checkout name or absolute path visible to Vaelor. Client-only paths require local Vaelor. Not schema-required: when omitted, the handler infers it from the path argument if it lies inside a known indexed checkout — otherwise the call fails with a short error naming recent repos."`
 	Pattern       string `json:"pattern,omitempty" jsonschema:"Primary search term — a literal string or regex (controlled by is_regex). This is what grep matches against; it is NOT a semantic query. If both pattern and query are supplied, pattern wins and query is silently ignored. At least one of pattern/query must be non-empty after normalization or the call errors with 'pattern is required'."`
 	Query         string `json:"query,omitempty" jsonschema:"Alias for pattern — used only when pattern is empty (normalizeCodeSearchInput copies query into pattern). Neither pattern nor query is semantic; semantic search is a FALLBACK that triggers automatically when the literal/regex grep returns zero matches, not a mode you select via this parameter."`
 	IsRegex       bool   `json:"is_regex,omitempty" jsonschema:"Treat pattern as regular expression (default: literal)"`
