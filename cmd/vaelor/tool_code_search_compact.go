@@ -107,7 +107,7 @@ func renderCodeSearchCompact(input CodeSearchInput, matches []codesearch.SearchM
 			}
 			return marshalCompact(&doc)
 		}},
-		{Name: "minimal", Render: func() string {
+		{Name: rungMinimal, Render: func() string {
 			doc := head()
 			doc.Pattern = clipJSONString(input.Pattern, compactPatternBytes)
 			doc.IsRegex = false

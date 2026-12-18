@@ -459,7 +459,7 @@ func handleCallTrace(ctx context.Context, input CallTraceInput, deps analyze.Dep
 			}
 			return marshalTraceXML(resp)
 		}},
-		{Name: "depth-1", Render: func() string {
+		{Name: rungDepthOne, Render: func() string {
 			// Rung 2: depth-1 — direct callers/callees only, deeper levels
 			// dropped. MUST state that deeper levels were dropped and how
 			// many were elided (a silently shallow tree is a wrong answer,
@@ -476,7 +476,7 @@ func handleCallTrace(ctx context.Context, input CallTraceInput, deps analyze.Dep
 					ResolvedRatio:         output.Stats.ResolvedRatio,
 					Tier:                  output.Tier,
 					ProductionCallerCount: output.ProductionCallerCount,
-					Condensed:             "depth-1",
+					Condensed:             rungDepthOne,
 					Elided:                elided,
 					Warming:               warmingAttr(output.Warm, output.WarmCause),
 					Nodes:                 convertTraceNodes(prunedTree),

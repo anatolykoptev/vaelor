@@ -253,7 +253,7 @@ func renderImpactCompact(output impactOutput, includeSnippets bool, root string,
 			doc.Notes, doc.NotesOmitted = clipNotes(output.Notes, compactCountsMaxNotes, compactCountsNoteRunes)
 			return marshalCompact(&doc)
 		}},
-		mcpmeta.Rung{Name: "minimal", Render: func() string {
+		mcpmeta.Rung{Name: rungMinimal, Render: func() string {
 			doc := head()
 			doc.Symbol = clipJSONString(res.Symbol, compactMinimalSymbol)
 			doc.CommunitiesCrossed, doc.HiddenCount = 0, 0

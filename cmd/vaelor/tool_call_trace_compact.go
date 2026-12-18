@@ -175,7 +175,7 @@ func renderCallTraceCompact(output callTraceOutput, root string, mappings []anal
 	}
 	ladder := mcpmeta.Ladder{
 		{Name: rungFull, Render: func() string { return tree(output.CallTree, 0) }},
-		{Name: "depth-1", Render: func() string {
+		{Name: rungDepthOne, Render: func() string {
 			pruned, elided := pruneTraceToDepth1(output.CallTree)
 			return tree(pruned, elided)
 		}},
@@ -189,7 +189,7 @@ func renderCallTraceCompact(output callTraceOutput, root string, mappings []anal
 			doc.Immediate, doc.ImmediateMore = capImmediate(immediate, compactTraceMaxImmediate)
 			return marshalCompact(&doc)
 		}},
-		{Name: "minimal", Render: func() string {
+		{Name: rungMinimal, Render: func() string {
 			total, files, _ := traceCountsBelowRoot(output.CallTree, root, mappings)
 			return marshalCompact(&compactTraceCounts{
 				Compact: true, Symbol: clipJSONString(output.Symbol, compactTraceMinimalName), Direction: output.Direction,

@@ -233,3 +233,8 @@ func injectJSONField(body, field string) string {
 	}
 	return trimmed[:len(trimmed)-1] + field + "}"
 }
+
+const (
+	rungMinimal  = "minimal"
+	rungDepthOne = "depth-1"
+)

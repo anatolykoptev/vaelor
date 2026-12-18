@@ -555,7 +555,8 @@ func TestCallTrace_CompactJSON_SmallerSameFacts(t *testing.T) {
 		}
 	}
 	var defResp xmlTraceResponse
-	if err := xml.Unmarshal([]byte(def[:strings.Index(def, "<!--")]), &defResp); err != nil {
+	xmlBody, _, _ := strings.Cut(def, "<!--")
+	if err := xml.Unmarshal([]byte(xmlBody), &defResp); err != nil {
 		t.Fatalf("parse default: %v", err)
 	}
 	walkXML(defResp.Trace.Nodes, 0)

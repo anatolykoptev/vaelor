@@ -139,7 +139,8 @@ func handleUnderstand(ctx context.Context, input UnderstandInput, deps analyze.D
 	// return the enhanced tier", failed → "retry cannot help". WarmNote
 	// returns "" when no warm state applies.
 	warmNote := callgraph.WarmNote(cg.Warm, cg.WarmCause)
-	if matches[0].Language == "python" {
+	const pythonLanguage = "python"
+	if matches[0].Language == pythonLanguage {
 		// The go/types warm-up concerns Go modules only: it is irrelevant to a
 		// Python answer even in a mixed repo. Say instead that Python calls are
 		// matched by name (#968). Leading, so every condensed rung keeps it.
@@ -227,7 +228,7 @@ func understandLadder(result *compound.UnderstandResult, warmNote string, warm c
 		{Name: rungCounts, Render: func() string {
 			return formatUnderstandCounts(result, shortenWarnings(result.Warnings, warmNote, warm))
 		}},
-		{Name: "minimal", Render: func() string {
+		{Name: rungMinimal, Render: func() string {
 			return formatUnderstandMinimal(result, shortenWarnings(result.Warnings, warmNote, warm), false)
 		}},
 	}

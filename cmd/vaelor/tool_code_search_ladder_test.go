@@ -713,7 +713,8 @@ func TestCodeSearch_Compact_SmallerSameFacts(t *testing.T) {
 		t.Fatalf("compact marker/pattern/totals wrong: %+v", doc)
 	}
 	var want xmlSearchResponse
-	if err := xml.Unmarshal([]byte(def[:strings.Index(def, "<!--")]), &want); err != nil {
+	xmlBody, _, _ := strings.Cut(def, "<!--")
+	if err := xml.Unmarshal([]byte(xmlBody), &want); err != nil {
 		t.Fatalf("parse default: %v", err)
 	}
 	wantRefs := map[string]bool{}

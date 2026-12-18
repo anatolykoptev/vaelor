@@ -180,7 +180,7 @@ func understandCompactLadder(result *compound.UnderstandResult, warmNote string,
 		{Name: rungCounts, Render: func() string {
 			return formatUnderstandCompactCounts(result, shortenWarnings(result.Warnings, warmNote, warm))
 		}},
-		{Name: "minimal", Render: func() string {
+		{Name: rungMinimal, Render: func() string {
 			return formatUnderstandMinimal(result, shortenWarnings(result.Warnings, warmNote, warm), true)
 		}},
 	}
