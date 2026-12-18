@@ -467,6 +467,92 @@ func TestEnrichWithTypedResolution_BudgetExhaustedDegradesToWarmPending(t *testi
 	assert.Equal(t, WarmPending, cg.Warm, "degraded request keeps the warming contract")
 }
 
+// BuildAndEnrich starts the typed load before it ingests anything, so the load
+// overlaps the tree-sitter side. A canceled context makes ingest fail at once:
+// the load must still have been started (that is what "before ingest" means)
+// and the reference the early start holds must be dropped on that exit path, or
+// its budget would be pinned for the life of the process.
+//
+// Mutations that must turn it RED: delete the startTypedLoadEarly block at the
+// top of BuildAndEnrich (pipeline.go) -> the load is never started; delete the
+// `defer release()` beside it -> the budget is never returned.
+func TestBuildAndEnrich_StartsTypedLoadEarlyAndReleasesOnIngestFailure(t *testing.T) {
+	var loads atomic.Int32
+	withBudget(t, 64*mib, func(context.Context, string, goanalysis.LoadOpts) (*goanalysis.LoadResult, error) {
+		loads.Add(1)
+		return &goanalysis.LoadResult{}, nil
+	})
+	dir := goModDir(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := BuildAndEnrich(ctx, PipelineOpts{Root: dir, MaxFileBytes: maxFileBytes, TypedEnrich: true})
+	require.Error(t, err, "a canceled context must still fail ingest")
+
+	eventually(t, func() bool { return loads.Load() == 1 }, "the typed load must start before ingest")
+	eventually(t, budgetFree, "the early reference must be released when ingest fails")
+	flightsMu.Lock()
+	defer flightsMu.Unlock()
+	assert.Empty(t, flights, "no flight may stay pinned by a request that never reached enrich")
+}
+
+// A load that finishes while ingest and parse are still running must not be
+// discarded: the early reference keeps it alive until enrich joins, so enrich
+// reads the finished result instead of starting a second load.
+//
+// Mutation that must turn it RED: in startTypedLoadEarly (typed_load.go) call
+// f.drop() right after joinTypedLoad -> the finished load is orphaned and
+// discarded, so enrich would have to start load number two.
+func TestStartTypedLoadEarly_FinishedLoadIsJoinedNotRepeated(t *testing.T) {
+	var loads atomic.Int32
+	withBudget(t, 64*mib, func(context.Context, string, goanalysis.LoadOpts) (*goanalysis.LoadResult, error) {
+		loads.Add(1)
+		return &goanalysis.LoadResult{}, nil
+	})
+	dir := goModDir(t)
+
+	_, release := startTypedLoadEarly(context.Background(), dir, goanalysis.LoadOpts{Tests: true})
+	defer release()
+	eventually(t, func() bool {
+		flightsMu.Lock()
+		defer flightsMu.Unlock()
+		for _, f := range flights {
+			select {
+			case <-f.done:
+				return true
+			default:
+			}
+		}
+		return false
+	}, "the early load must finish before enrich asks for it")
+
+	lr, rel, err := loadTypedShared(context.Background(), dir, goanalysis.LoadOpts{Tests: true})
+	require.NoError(t, err)
+	defer rel()
+	assert.NotNil(t, lr)
+	assert.EqualValues(t, 1, loads.Load(), "enrich must join the early load, not start another")
+}
+
+// enrich hands the early reference back once it holds the load itself, so the
+// arena is released when enrich's own release runs (before the SCIP leg), not
+// when BuildAndEnrich returns.
+//
+// Mutation that must turn it RED: delete releaseEarlyTypedLoad(ctx) in
+// enrichWithGoTypes (repo.go).
+func TestEnrichWithTypedResolution_DropsEarlyLoadReference(t *testing.T) {
+	withBudget(t, 64*mib, func(context.Context, string, goanalysis.LoadOpts) (*goanalysis.LoadResult, error) {
+		return &goanalysis.LoadResult{}, nil
+	})
+	dir := goModDir(t)
+
+	ctx, release := startTypedLoadEarly(context.Background(), dir, goanalysis.LoadOpts{Tests: true})
+	defer release()
+	cg := EnrichWithTypedResolution(ctx, dir, &CallGraph{Tier: "basic"}, nil, nil)
+	require.NotNil(t, cg)
+
+	eventually(t, budgetFree, "enrich must drop the early reference once it has joined the load")
+}
+
 func TestBudgetFrom(t *testing.T) {
 	limit := func(n int64) func() int64 { return func() int64 { return n } }
 	assert.Equal(t, 512*mib, budgetFrom("512", limit(8<<30)), "explicit env wins")

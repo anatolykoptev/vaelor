@@ -244,6 +244,9 @@ func enrichWithGoTypes(ctx context.Context, root string, cg *CallGraph, symbols 
 	warmCtx, warmCancel := context.WithTimeout(context.Background(), syncLoadBudget)
 	lr, release, loadErr := loadTypedShared(warmCtx, root, goanalysis.LoadOpts{Tests: true})
 	warmCancel()
+	// This call now holds its own reference to the load (or has given up on
+	// it): the one BuildAndEnrich took when it started the load early can go.
+	releaseEarlyTypedLoad(ctx)
 	if loadErr != nil {
 		// Cold cache: the go/packages LOAD failed. Stamp the graph
 		// WarmPending — BuildFromRepo reconciles it against the warm

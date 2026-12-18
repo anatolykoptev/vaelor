@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/anatolykoptev/vaelor/internal/goanalysis"
 	"github.com/anatolykoptev/vaelor/internal/ingest"
 	"github.com/anatolykoptev/vaelor/internal/parser"
 )
@@ -73,6 +74,17 @@ type PipelineOpts struct {
 //
 // See issue #463.
 func BuildAndEnrich(ctx context.Context, opts PipelineOpts) (*PipelineResult, error) {
+	// The typed Go load (export-data build + go/packages) does not depend on the
+	// tree-sitter side, so it starts now and runs while the files are ingested,
+	// parsed and resolved, instead of after them. The reference it holds is
+	// dropped by enrich once it has joined the load, and here on any path that
+	// never gets there.
+	if opts.TypedEnrich && goanalysis.HasGoModule(opts.Root) {
+		var release func()
+		ctx, release = startTypedLoadEarly(ctx, opts.Root, goanalysis.LoadOpts{Tests: true})
+		defer release()
+	}
+
 	var langs []string
 	if opts.Language != "" {
 		langs = []string{opts.Language}
@@ -115,6 +127,7 @@ func BuildAndEnrich(ctx context.Context, opts PipelineOpts) (*PipelineResult, er
 
 	cg := BuildCallGraphWithOpts(allSymbols, allCalls, BuildOpts{
 		IncludeFieldAccess: opts.IncludeFieldAccess,
+		Sources:            goSources(ir.Files, results),
 	})
 	cg.TypeRels = allRels
 	cg.Tier = "basic"
@@ -150,4 +163,22 @@ func BuildAndEnrich(ctx context.Context, opts PipelineOpts) (*PipelineResult, er
 		TemplateRefs: tplRefs,
 		HookRoutes:   hookRoutes,
 	}, nil
+}
+
+// goSources maps each ingested Go file's path to the bytes the parse step read,
+// so the Go resolver does not reopen every file for its header. results is
+// index-aligned with files; a file whose parse failed has no bytes and is left
+// out (the resolver reads it from disk, as before).
+func goSources(files []*ingest.File, results []parseResult) map[string][]byte {
+	var out map[string][]byte
+	for i, f := range files {
+		if f.Language != langGo || len(results[i].src) == 0 {
+			continue
+		}
+		if out == nil {
+			out = make(map[string][]byte)
+		}
+		out[f.Path] = results[i].src
+	}
+	return out
 }

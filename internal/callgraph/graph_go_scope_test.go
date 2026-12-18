@@ -2,11 +2,17 @@ package callgraph
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/anatolykoptev/vaelor/internal/ingest"
+	"github.com/anatolykoptev/vaelor/internal/parser"
 )
 
 // writeGoFixture materialises files (relative path -> source) under a fresh
@@ -669,4 +675,104 @@ func New(p *db.Postgres) *Embedder { return &Embedder{store: p} }
 	if got["Upsert@other"] {
 		t.Errorf("same-name wrong-signature other.Wrong.Upsert is not an implementer; edges=%v", got)
 	}
+}
+
+// countDiskReads makes the resolver's disk fallback count its calls (and, when
+// fail is set, refuse them) until the test ends.
+func countDiskReads(t *testing.T, fail bool) *atomic.Int64 {
+	t.Helper()
+	var n atomic.Int64
+	prev := readRepoFilePrefix.Load()
+	fn := func(root, rel string, limit int64) ([]byte, error) {
+		n.Add(1)
+		if fail {
+			return nil, errors.New("disk read refused by test")
+		}
+		return (*prev)(root, rel, limit)
+	}
+	readRepoFilePrefix.Store(&fn)
+	t.Cleanup(func() { readRepoFilePrefix.Store(prev) })
+	return &n
+}
+
+func edgeKeys(cg *CallGraph) []string {
+	var out []string
+	for _, e := range cg.Edges {
+		key := e.CalleeName + "@" + strconv.Itoa(int(e.Line))
+		if e.Caller != nil {
+			key = e.Caller.Name + ">" + key
+		}
+		if e.Callee != nil {
+			key += "->" + filepath.ToSlash(e.Callee.File) + ":" + strconv.Itoa(int(e.Callee.StartLine))
+		}
+		out = append(out, key)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// The Go resolver reads each file's header (and, for field-typed receivers, its
+// declarations) to apply Go's scoping rules. BuildAndEnrich has already read
+// every one of those files for the parse step, so it hands the bytes over
+// instead of letting the resolver reopen ~1k files one by one on the cold path.
+// The fixture's edges all need a readable file: an aliased import (no directory
+// name matches `d`), a package clause past the 64 KiB header prefix, and a
+// method reached through a typed field next to a same-named test double.
+func TestBuildAndEnrich_GoResolverReusesParsedSource(t *testing.T) {
+	files := map[string]string{
+		"app/app.go":        "package app\n\nimport d \"example.com/scoped/dep\"\n\nfunc Run() { d.Fn() }\n",
+		"big/big.go":        "/*" + strings.Repeat("x", 70*1024) + "*/\npackage big\n\nimport \"example.com/scoped/dep\"\n\nfunc Big() { dep.Fn() }\n",
+		"dep/dep.go":        "package dep\n\nfunc Fn() {}\n",
+		"store/store.go":    "package store\n\ntype Store struct{}\n\nfunc (s *Store) Save() {}\n",
+		"storetest/fake.go": "package storetest\n\ntype Fake struct{}\n\nfunc (f *Fake) Save() {}\n",
+		"web/handler.go":    "package web\n\nimport \"example.com/scoped/store\"\n\ntype H struct{ store *store.Store }\n\nfunc (h *H) Handle() { h.store.Save() }\n",
+	}
+	want := map[string]string{"Run": "Fn@dep", "Big": "Fn@dep", "Handle": "Save@store"}
+	check := func(t *testing.T, cg *CallGraph) {
+		t.Helper()
+		for caller, callee := range want {
+			if got := resolvedCallees(t, cg, caller); !got[callee] || len(got) != 1 {
+				t.Errorf("%s -> %s lost; edges=%v", caller, callee, got)
+			}
+		}
+	}
+
+	t.Run("pipeline hands over the parsed bytes", func(t *testing.T) {
+		dir := writeGoFixture(t, false, files)
+		reads := countDiskReads(t, true)
+		res, err := BuildAndEnrich(context.Background(), PipelineOpts{Root: dir, Language: "go", MaxFileBytes: maxFileBytes})
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, res.CG)
+		if n := reads.Load(); n != 0 {
+			t.Errorf("the resolver reopened %d files the parse step had already read", n)
+		}
+	})
+
+	t.Run("a file without handed-over bytes is read from disk, same edges", func(t *testing.T) {
+		dir := writeGoFixture(t, false, files)
+		ir, err := ingest.IngestRepo(context.Background(), ingest.IngestOpts{Root: dir, Languages: []string{"go"}, MaxFileBytes: maxFileBytes})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var syms []*parser.Symbol
+		var calls []parser.CallSite
+		pr := ingest.ParseFilesParallel(context.Background(), ir.Files, parser.ParseOpts{IncludeBody: true, IncludeImports: true, IncludeTypeRels: true}, nil)
+		results := make([]parseResult, len(pr))
+		for i, r := range pr {
+			syms, calls = append(syms, r.Result.Symbols...), append(calls, r.Calls...)
+			results[i] = parseResult{src: r.Raw}
+		}
+		reads := countDiskReads(t, false)
+		disk := BuildCallGraphWithOpts(syms, calls, BuildOpts{})
+		if reads.Load() == 0 {
+			t.Fatal("without Sources the resolver must read headers from disk")
+		}
+		check(t, disk)
+		handed := BuildCallGraphWithOpts(syms, calls, BuildOpts{Sources: goSources(ir.Files, results)})
+		if a, b := strings.Join(edgeKeys(disk), "\n"), strings.Join(edgeKeys(handed), "\n"); a != b {
+			t.Errorf("edges differ between the disk read and the handed-over bytes:\ndisk:\n%s\nhanded:\n%s", a, b)
+		}
+	})
 }

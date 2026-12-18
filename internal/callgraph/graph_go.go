@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 
@@ -71,10 +72,44 @@ type goResolver struct {
 	scopes                map[string]*goFileScope     // nil value = unreadable
 	types                 map[string][]*parser.Symbol // Go type symbols by name, built lazily
 	asts                  map[string]*goParsedFile    // full parses for typed-field resolution; nil value = unreadable
+	// sources holds the bytes the parse step already read, by file path. A file
+	// found here is not opened again; any other file is read from disk through
+	// readRepoFilePrefix, as before. Only a caller that ingested the files hands
+	// them over (BuildOpts.Sources), and ingest never reads a symlink or special
+	// file, which is the policy the disk read enforces.
+	sources map[string][]byte
 }
 
-func newGoResolver(byFile, byDir, byName map[string][]*parser.Symbol) *goResolver {
-	return &goResolver{byFile: byFile, byDir: byDir, byName: byName, scopes: map[string]*goFileScope{}, asts: map[string]*goParsedFile{}}
+// readRepoFilePrefix is the disk read the resolver falls back to (fsutil's
+// confined, regular-file-only read). It is a seam so a test can prove the
+// parse step's bytes are used instead of reopening each file.
+var readRepoFilePrefix atomic.Pointer[func(root, rel string, limit int64) ([]byte, error)]
+
+func init() {
+	fn := fsutil.ReadRepoFilePrefix
+	readRepoFilePrefix.Store(&fn)
+}
+
+// sourcePrefix returns the first limit bytes of file: from the parse step's
+// bytes when it has them, else from disk. ok is false when the file cannot be
+// read.
+func (g *goResolver) sourcePrefix(file string, limit int64) (src []byte, ok bool) {
+	if raw, found := g.sources[file]; found {
+		if int64(len(raw)) > limit {
+			raw = raw[:limit]
+		}
+		return raw, true
+	}
+	src, err := (*readRepoFilePrefix.Load())(filepath.Dir(file), filepath.Base(file), limit)
+	return src, err == nil
+}
+
+func newGoResolver(byFile, byDir, byName map[string][]*parser.Symbol, sources map[string][]byte) *goResolver {
+	return &goResolver{
+		byFile: byFile, byDir: byDir, byName: byName,
+		scopes: map[string]*goFileScope{}, asts: map[string]*goParsedFile{},
+		sources: sources,
+	}
 }
 
 // scope returns the header scope of file, or nil when it cannot be read.
@@ -82,16 +117,14 @@ func (g *goResolver) scope(file string) *goFileScope {
 	if sc, ok := g.scopes[file]; ok {
 		return sc
 	}
-	sc := readGoScope(file)
+	sc := g.readScope(file)
 	g.scopes[file] = sc
 	return sc
 }
 
-func readGoScope(file string) *goFileScope {
-	dir := filepath.Dir(file)
-	base := filepath.Base(file)
-	src, err := fsutil.ReadRepoFilePrefix(dir, base, goHeaderLimit)
-	if err != nil {
+func (g *goResolver) readScope(file string) *goFileScope {
+	src, ok := g.sourcePrefix(file, goHeaderLimit)
+	if !ok {
 		return nil
 	}
 	if sc := parseGoScope(src); sc != nil {
@@ -100,8 +133,8 @@ func readGoScope(file string) *goFileScope {
 	// The prefix may end before the package clause (a leading comment longer
 	// than the header limit). Retry the header parse bounded by the source-size
 	// limit; files that still fail stay unreadable.
-	src, err = fsutil.ReadRepoFilePrefix(dir, base, maxFileBytes)
-	if err != nil {
+	src, ok = g.sourcePrefix(file, maxFileBytes)
+	if !ok {
 		return nil
 	}
 	return parseGoScope(src)
