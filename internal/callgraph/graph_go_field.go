@@ -6,7 +6,6 @@ import (
 	"go/token"
 	"path/filepath"
 
-	"github.com/anatolykoptev/vaelor/internal/fsutil"
 	"github.com/anatolykoptev/vaelor/internal/parser"
 )
 
@@ -23,7 +22,7 @@ func (g *goResolver) parsed(file string) *goParsedFile {
 		return pf
 	}
 	var pf *goParsedFile
-	if src, err := fsutil.ReadRepoFilePrefix(filepath.Dir(file), filepath.Base(file), maxFileBytes); err == nil {
+	if src, ok := g.sourcePrefix(file, maxFileBytes); ok {
 		fset := token.NewFileSet()
 		// A truncated or syntactically broken file still yields a usable partial
 		// tree; only a nil tree is unreadable.

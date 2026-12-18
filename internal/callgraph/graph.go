@@ -69,6 +69,13 @@ type BuildOpts struct {
 	// unresolved CallSite.IsArgRef entries are dropped to avoid reporting
 	// vars (`ctx`, `localPath`) and member access (`opts.Slug`) as callees.
 	IncludeFieldAccess bool
+	// Sources optionally maps a file path (as in Symbol.File and
+	// CallSite.File) to the bytes the parse step already read. The Go resolver
+	// takes a file's header and declarations from here instead of opening the
+	// file again; a file not in the map is read from disk, as when it is nil.
+	// Only pass files that were ingested (ingest skips symlinks and special
+	// files, which is what the disk read refuses too).
+	Sources map[string][]byte
 }
 
 // BuildCallGraph resolves call sites against the symbol table.
@@ -87,7 +94,7 @@ func BuildCallGraphWithOpts(symbols []*parser.Symbol, calls []parser.CallSite, o
 	byName := indexByName(symbols)
 	byFile := indexByFile(symbols)
 	byDir := indexByDir(symbols)
-	gr := newGoResolver(byFile, byDir, byName)
+	gr := newGoResolver(byFile, byDir, byName, opts.Sources)
 	py := newPyResolver(byFile)
 
 	edges := make([]CallEdge, 0, len(calls))
