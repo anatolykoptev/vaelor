@@ -284,18 +284,11 @@ var (
 // been admitted by the memory budget the error is f.degradeErr() — priming or
 // budget wording matching the phase it gave up in (issue #894).
 func loadTypedShared(ctx context.Context, root string, opts goanalysis.LoadOpts) (*goanalysis.LoadResult, func(), error) {
-	scan := scanModule(root)
-	key := fmt.Sprintf("%s|%s|tests=%t|src=%t", root, scan.fingerprint, opts.Tests, opts.SourceDeps)
-
-	flightsMu.Lock()
-	f := flights[key]
-	if f == nil {
-		f = &sharedLoad{key: key, done: make(chan struct{})}
-		flights[key] = f
-		go f.run(root, opts, scan)
-	}
-	f.refs++
-	flightsMu.Unlock()
+	f := joinTypedLoad(root, opts)
+	// A file edit during ingest can change the fingerprint and start a new
+	// flight. Return the early reference before waiting so a stale load
+	// cannot hold the entire memory budget needed by its replacement.
+	releaseEarlyTypedLoad(ctx)
 
 	select {
 	case <-f.done:
@@ -324,6 +317,49 @@ func loadTypedShared(ctx context.Context, root string, opts goanalysis.LoadOpts)
 	}
 	var once sync.Once
 	return f.lr, func() { once.Do(f.drop) }, nil
+}
+
+// joinTypedLoad returns the live load of root, starting it when none exists,
+// holding one reference the caller must drop.
+func joinTypedLoad(root string, opts goanalysis.LoadOpts) *sharedLoad {
+	scan := scanModule(root)
+	key := fmt.Sprintf("%s|%s|tests=%t|src=%t", root, scan.fingerprint, opts.Tests, opts.SourceDeps)
+
+	flightsMu.Lock()
+	defer flightsMu.Unlock()
+	f := flights[key]
+	if f == nil {
+		f = &sharedLoad{key: key, done: make(chan struct{})}
+		flights[key] = f
+		go f.run(root, opts, scan)
+	}
+	f.refs++
+	return f
+}
+
+// earlyLoadKey carries an early-started load's release func in a context.
+type earlyLoadKey struct{}
+
+// startTypedLoadEarly starts the shared typed load of root now, without waiting
+// for it, so it runs while the caller ingests and parses the tree-sitter side.
+// The returned context carries the load's reference; enrichWithGoTypes hands it
+// back once it has joined the load itself (releaseEarlyTypedLoad). The
+// reference is what keeps a load that finishes first from being discarded as
+// orphaned, so release must also be called on every path that never reaches
+// enrich (the returned func is idempotent).
+func startTypedLoadEarly(ctx context.Context, root string, opts goanalysis.LoadOpts) (context.Context, func()) {
+	f := joinTypedLoad(root, opts)
+	var once sync.Once
+	release := func() { once.Do(f.drop) }
+	return context.WithValue(ctx, earlyLoadKey{}, release), release
+}
+
+// releaseEarlyTypedLoad drops the reference startTypedLoadEarly put in ctx, if
+// any. Safe to call repeatedly.
+func releaseEarlyTypedLoad(ctx context.Context) {
+	if release, ok := ctx.Value(earlyLoadKey{}).(func()); ok {
+		release()
+	}
 }
 
 // drop releases one reference. When the last one goes and the load has

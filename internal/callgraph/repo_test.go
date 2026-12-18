@@ -1589,3 +1589,45 @@ func TestWarmGoTypesCache_Panic_RecordsFailed(t *testing.T) {
 		t.Fatalf("warmStatus = %v, want WarmFailed after panic", phase)
 	}
 }
+
+func TestLiveWorktreeEdits(t *testing.T) {
+	t.Setenv("VAELOR_LIVE_WORKTREE", "1")
+	root := t.TempDir()
+	file := filepath.Join(root, "sample.py")
+	write := func(path, name string) {
+		t.Helper()
+		// Editing beyond the content-hash prefix must also invalidate the graph.
+		src := strings.Repeat("# comment\n", 500) + "def " + name + "():\n    pass\n"
+		if err := os.WriteFile(path, []byte(src), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	load := func(name string, found bool) {
+		t.Helper()
+		g, err := BuildFromRepo(t.Context(), TraceRepoInput{Root: root})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (len(FindSymbols(g.Symbols, name)) > 0) != found {
+			t.Errorf("%s: want found=%v", name, found)
+		}
+	}
+	write(file, "original")
+	load("original", true)
+	if !ReadyForBuild(TraceRepoInput{Root: root}) {
+		t.Error("review gate did not recognize the cached live graph")
+	}
+	write(file, "replaced")
+	if ReadyForBuild(TraceRepoInput{Root: root}) {
+		t.Error("review gate accepted a graph from before the edit")
+	}
+	load("original", false)
+	load("replaced", true)
+	extra := filepath.Join(root, "extra.py")
+	write(extra, "added")
+	load("added", true)
+	if err := os.Remove(extra); err != nil {
+		t.Fatal(err)
+	}
+	load("added", false)
+}

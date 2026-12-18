@@ -17,6 +17,7 @@ import (
 
 	"github.com/anatolykoptev/go-kit/env"
 	"github.com/anatolykoptev/vaelor/internal/goanalysis"
+	"github.com/anatolykoptev/vaelor/internal/ingest"
 	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -96,6 +97,10 @@ var goCacheDisabledOnce sync.Once
 // goCacheTrimFirstDelay, then every goCacheTrimInterval, until ctx (the
 // server's signal context) cancels.
 func startGoCacheTrimLoop(ctx context.Context) {
+	// Editor processes share a developer's cache and do not own its lifecycle.
+	if ingest.LiveWorktree() {
+		return
+	}
 	maxAge := goCacheTrimMaxAge()
 	slog.Info("gocache trim: scheduled",
 		slog.Duration("max_age", maxAge),

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -551,5 +552,23 @@ func TestScheduleIndexUnlessCurrent_ReadError_Schedules(t *testing.T) {
 	if !invalidator.indexAsyncCalled {
 		t.Error("state-read error: IndexRepoAsyncWithTool was NOT called — " +
 			"fail-open must keep scheduling when indexed state is unreadable")
+	}
+}
+
+func TestIndexedMissSuggestsNamesWithoutReindex(t *testing.T) {
+	dir, sha := noResultGitRepo(t)
+	state := &indexedStateSpy{storedSHA: sha, storedModel: "model", embCount: 20}
+	inv := &pipelineInvalidatorSpy{activeModel: "model"}
+	deps := noResultTestDeps(state, inv)
+	spy := &searchByNameSpy{results: []embeddings.SearchResult{{SymbolName: "SaveRecord", FilePath: filepath.Join(dir, "store.go"), StartLine: 23}}}
+	deps.storeSearcher = spy
+	input := SemanticSearchInput{Repo: dir, Query: "save record", Language: "go"}
+	res, err := handleSemanticSearch(t.Context(), input, deps, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := resultText(res)
+	if !strings.Contains(body, "<status>no_match</status>") || !strings.Contains(body, "SaveRecord") || !strings.Contains(body, "store.go:23") || strings.Contains(body, "<results") || inv.indexAsyncCalled || spy.calledLanguage != "go" || len(spy.calledKeywords) != 2 {
+		t.Fatalf("expected separate name hints for a vector miss, got %s", body)
 	}
 }

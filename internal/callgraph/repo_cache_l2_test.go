@@ -358,3 +358,49 @@ func parserSymbol(name string) *parser.Symbol {
 
 // compile-time guard: fakeL2 implements kitcache.L2.
 var _ kitcache.L2 = (*fakeL2)(nil)
+
+// TestCallGraphCache_SetHashesRepoOnlyForL2 pins that a cache write walks and
+// hashes the whole repository only when an L2 entry will carry the hash. The
+// hash is read only by the L2 wire entry (validated on a cross-process hit); a
+// process without Redis used to pay a full-tree walk, one open per file, on
+// every cold build for a value it threw away.
+func TestCallGraphCache_SetHashesRepoOnlyForL2(t *testing.T) {
+	calls := 0
+	old := repoContentHashFn
+	repoContentHashFn = func(root string) string {
+		calls++
+		return "hash-of-" + root
+	}
+	t.Cleanup(func() { repoContentHashFn = old })
+
+	cg := &CallGraph{Tier: "basic", Backend: BackendTreeSitter}
+
+	InvalidateBuildCache()
+	oldL2 := cgCache.l2
+	cgCache.l2 = nil
+	t.Cleanup(func() { InvalidateBuildCache(); cgCache.l2 = oldL2 })
+	cgCache.set("repo-no-l2", cg, "/r")
+	if calls != 0 {
+		t.Fatalf("set without L2 hashed the repo %d time(s); the hash has no reader", calls)
+	}
+	if _, ok := cgCache.get("repo-no-l2", "/r"); !ok {
+		t.Fatalf("L1 entry must still be written without L2")
+	}
+
+	fake := installFakeCGL2(t)
+	cgCache.set("repo-l2", cg, "/r")
+	if calls != 1 {
+		t.Fatalf("set with L2 hashed the repo %d time(s), want exactly 1", calls)
+	}
+	data, err := fake.Get(context.Background(), "repo-l2")
+	if err != nil {
+		t.Fatalf("L2 entry missing: %v", err)
+	}
+	entry, err := decodeCGEntry(data)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if entry.ContentHash != "hash-of-/r" {
+		t.Fatalf("L2 entry carries hash %q, want %q", entry.ContentHash, "hash-of-/r")
+	}
+}

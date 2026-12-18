@@ -7,6 +7,11 @@ import (
 	"github.com/anatolykoptev/vaelor/internal/parser"
 )
 
+const (
+	tierBasic    = "basic"
+	tierEnhanced = "enhanced"
+)
+
 // CallEdge is a resolved (or unresolved) call from one function to another.
 type CallEdge struct {
 	Caller      *parser.Symbol // function containing the call
@@ -64,6 +69,14 @@ type BuildOpts struct {
 	// unresolved CallSite.IsArgRef entries are dropped to avoid reporting
 	// vars (`ctx`, `localPath`) and member access (`opts.Slug`) as callees.
 	IncludeFieldAccess bool
+	// Sources optionally maps a file path (as in Symbol.File and
+	// CallSite.File) to the bytes the parse step already read. The Go resolver
+	// takes a file's header and declarations from here instead of opening the
+	// file again; a file not in the map is read from disk, as when it is nil.
+	// Pass only bytes the parse step itself read: that adds no read of a
+	// repo-controlled path, and the resolver then sees the same bytes the
+	// symbols came from.
+	Sources map[string][]byte
 }
 
 // BuildCallGraph resolves call sites against the symbol table.
@@ -82,13 +95,14 @@ func BuildCallGraphWithOpts(symbols []*parser.Symbol, calls []parser.CallSite, o
 	byName := indexByName(symbols)
 	byFile := indexByFile(symbols)
 	byDir := indexByDir(symbols)
-	gr := newGoResolver(byFile, byDir, byName)
+	gr := newGoResolver(byFile, byDir, byName, opts.Sources)
+	py := newPyResolver(byFile)
 
 	edges := make([]CallEdge, 0, len(calls))
 	for i := range calls {
 		cs := &calls[i]
 		caller := findCaller(byFile[cs.File], cs.Line)
-		callee := resolveCall(cs, byFile, byDir, byName, gr)
+		callee := resolveCall(cs, caller, byFile, byDir, byName, gr, py)
 
 		if cs.IsArgRef {
 			if callee != nil {
@@ -145,21 +159,36 @@ func findCaller(fileSymbols []*parser.Symbol, line uint32) *parser.Symbol {
 // symbol that shares a builtin's name is not the call's target. Same-file
 // and same-package resolution still run first, so a package that genuinely
 // shadows a builtin keeps working.
-func resolveCall(cs *parser.CallSite, byFile, byDir, byName map[string][]*parser.Symbol, gr *goResolver) *parser.Symbol {
-	if parser.DetectLanguageFromPath(cs.File) == langGo {
+func resolveCall(cs *parser.CallSite, caller *parser.Symbol, byFile, byDir, byName map[string][]*parser.Symbol, gr *goResolver, py *pyResolver) *parser.Symbol {
+	lang := parser.DetectLanguageFromPath(cs.File)
+	if lang == langGo {
 		return gr.resolve(cs)
 	}
 	name := cs.Name
+	admit := isFuncOrMethod
+	if lang == langPython {
+		// A qualified Python call binds only a symbol its qualifier can reach
+		// (graph_python.go); a stdlib-module qualifier binds nothing in the repo.
+		if cs.ReceiverModule != "" {
+			site := *cs
+			site.Receiver = cs.ReceiverModule
+			cs = &site
+		}
+		if py.external(cs) {
+			return nil
+		}
+		admit = func(sym *parser.Symbol) bool { return isFuncOrMethod(sym) && py.admit(cs, caller, sym) }
+	}
 
 	if syms, ok := byFile[cs.File]; ok {
-		if found := findByName(syms, name); found != nil {
+		if found := findByNameWhere(syms, name, admit); found != nil {
 			return found
 		}
 	}
 
 	dir := filepath.Dir(cs.File)
 	if syms, ok := byDir[dir]; ok {
-		if found := findByName(syms, name); found != nil {
+		if found := findByNameWhere(syms, name, admit); found != nil {
 			return found
 		}
 	}
@@ -176,17 +205,15 @@ func resolveCall(cs *parser.CallSite, byFile, byDir, byName map[string][]*parser
 	// merges call sites of unrelated `Close`/`main`/`handle` symbols —
 	// the edge poisons PageRank, who_calls and surprises far more than a
 	// missing edge does.
-	if cands := byName[name]; len(cands) == 1 {
+	if cands := byName[name]; len(cands) == 1 && (lang != langPython || py.admit(cs, caller, cands[0])) {
 		return cands[0]
 	}
 
 	return nil
 }
 
-func findByName(symbols []*parser.Symbol, name string) *parser.Symbol {
-	return findByNameWhere(symbols, name, func(sym *parser.Symbol) bool {
-		return sym.Kind == parser.KindFunction || sym.Kind == parser.KindMethod
-	})
+func isFuncOrMethod(sym *parser.Symbol) bool {
+	return sym.Kind == parser.KindFunction || sym.Kind == parser.KindMethod
 }
 
 // findByNameWhere returns the first symbol called name that satisfies ok.

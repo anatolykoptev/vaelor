@@ -6,50 +6,51 @@ import (
 	"github.com/anatolykoptev/vaelor/internal/parser"
 )
 
+// Methods of different receivers can share a name and a file.
+type referenceKey struct{ name, file, receiver string }
+
 // collectCallees walks the call graph for edges where sym is the caller and
-// returns up to max unique callee references.
-func collectCallees(cg *callgraph.CallGraph, sym *parser.Symbol, max int) []CallRef {
+// counts unique callees while retaining only the first max references.
+func collectCallees(cg *callgraph.CallGraph, sym *parser.Symbol, max int) ([]CallRef, int) {
 	var out []CallRef
-	seen := make(map[string]struct{})
+	seen := make(map[referenceKey]struct{})
 	for _, edge := range cg.Edges {
-		if len(out) >= max {
-			break
-		}
 		if edge.Caller != sym {
 			continue
 		}
-		file := ""
+		key := referenceKey{name: edge.CalleeName}
 		if edge.Callee != nil {
-			file = edge.Callee.File
+			key.file = edge.Callee.File
+			key.receiver = edge.Callee.Receiver
 		}
-		key := edge.CalleeName + ":" + file
 		if _, dup := seen[key]; dup {
 			continue
 		}
 		seen[key] = struct{}{}
+		if len(out) >= max {
+			continue
+		}
 		out = append(out, CallRef{
 			Name:     edge.CalleeName,
-			File:     file,
+			File:     key.file,
 			Line:     edge.Line,
 			Receiver: edge.Receiver,
 		})
 	}
-	return out
+	return out, len(seen)
 }
 
 // collectCallers walks the call graph for edges where sym is the callee and
-// returns up to max unique caller references.
-func collectCallers(cg *callgraph.CallGraph, sym *parser.Symbol, max int) []CallRef {
+// counts unique callers and production callers independently of the preview.
+func collectCallers(cg *callgraph.CallGraph, sym *parser.Symbol, max int) ([]CallRef, int, int) {
+	production := 0
 	var out []CallRef
-	seen := make(map[string]struct{})
+	seen := make(map[referenceKey]struct{})
 	for _, edge := range cg.Edges {
-		if len(out) >= max {
-			break
-		}
 		if edge.Callee != sym || edge.Caller == nil {
 			continue
 		}
-		key := edge.Caller.Name + ":" + edge.Caller.File
+		key := referenceKey{edge.Caller.Name, edge.Caller.File, edge.Caller.Receiver}
 		if _, dup := seen[key]; dup {
 			continue
 		}
@@ -60,6 +61,12 @@ func collectCallers(cg *callgraph.CallGraph, sym *parser.Symbol, max int) []Call
 		} else {
 			kind = langutil.CallerKind(edge.Caller.Name, edge.Caller.File)
 		}
+		if kind == langutil.CallerKindProduction {
+			production++
+		}
+		if len(out) >= max {
+			continue
+		}
 		out = append(out, CallRef{
 			Name:       edge.Caller.Name,
 			File:       edge.Caller.File,
@@ -68,5 +75,5 @@ func collectCallers(cg *callgraph.CallGraph, sym *parser.Symbol, max int) []Call
 			CallerKind: kind,
 		})
 	}
-	return out
+	return out, len(seen), production
 }

@@ -41,6 +41,11 @@ type provenanceSlot struct {
 	resolved  string
 	set       bool
 	env       mcpmeta.Envelope
+	// jsonDoc is set by a handler whose response text is ONE JSON document, so
+	// the wrapper delivers the provenance envelope in _meta instead of an XML
+	// comment after the document. Declared by the handler, never inferred from
+	// the text.
+	jsonDoc bool
 }
 
 type provenanceCtxKey struct{}
@@ -146,4 +151,27 @@ func envelopeSnapshot(ctx context.Context) mcpmeta.Envelope {
 	slot.mu.Lock()
 	defer slot.mu.Unlock()
 	return slot.env
+}
+
+// declareJSONDocument records that the handler's response text is a single
+// JSON document. No-op without a slot (handlers called outside the wrapper).
+func declareJSONDocument(ctx context.Context) {
+	slot, ok := ctx.Value(provenanceCtxKey{}).(*provenanceSlot)
+	if !ok || slot == nil {
+		return
+	}
+	slot.mu.Lock()
+	defer slot.mu.Unlock()
+	slot.jsonDoc = true
+}
+
+// jsonDocumentDeclared reports whether the handler declared a JSON document.
+func jsonDocumentDeclared(ctx context.Context) bool {
+	slot, ok := ctx.Value(provenanceCtxKey{}).(*provenanceSlot)
+	if !ok || slot == nil {
+		return false
+	}
+	slot.mu.Lock()
+	defer slot.mu.Unlock()
+	return slot.jsonDoc
 }

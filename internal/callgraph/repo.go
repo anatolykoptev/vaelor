@@ -69,7 +69,10 @@ type parseResult struct {
 // call_trace-specific (it targets the cgCache entry, not the pipeline result).
 func BuildFromRepo(ctx context.Context, input TraceRepoInput) (*CallGraph, error) {
 	// Check cache first — parsing all repo files is expensive (15-60s on cold start).
-	cacheKey := cgCacheKey(input)
+	cacheKey, err := liveCacheKey(ctx, input)
+	if err != nil {
+		return nil, err
+	}
 	if !input.Refresh {
 		if cached, entryAt, ok := cgCache.getWithAt(cacheKey, input.Root); ok {
 			// The entry's Warm stamp says what was true when it was
@@ -224,10 +227,10 @@ func EnrichWithTypedResolution(ctx context.Context, root string, base *CallGraph
 	}
 
 	// Attempt SCIP resolution for non-Go languages (or when go/types failed).
-	if cg.Tier == "basic" {
+	if cg.Tier == tierBasic {
 		if scipCG := trySCIPResolution(ctx, root, files, symbols); scipCG != nil {
 			cg = MergeCallGraphs(cg, scipCG)
-			cg.Tier = "enhanced"
+			cg.Tier = tierEnhanced
 			cg.Backend = BackendSCIP
 		}
 	}
@@ -241,7 +244,7 @@ func EnrichWithTypedResolution(ctx context.Context, root string, base *CallGraph
 // later request for the module joining the stale result), and so the arena is
 // dropped before the SCIP leg — which can run for minutes — starts.
 func enrichWithGoTypes(ctx context.Context, root string, cg *CallGraph, symbols []*parser.Symbol) *CallGraph {
-	warmCtx, warmCancel := context.WithTimeout(context.Background(), syncLoadBudget)
+	warmCtx, warmCancel := context.WithTimeout(context.WithoutCancel(ctx), syncLoadBudget)
 	lr, release, loadErr := loadTypedShared(warmCtx, root, goanalysis.LoadOpts{Tests: true})
 	warmCancel()
 	if loadErr != nil {
@@ -270,7 +273,7 @@ func enrichWithGoTypes(ctx context.Context, root string, cg *CallGraph, symbols 
 	typedCG := tryGoTypesResolution(lr, symbols)
 	if typedCG != nil {
 		cg = MergeCallGraphs(cg, typedCG)
-		cg.Tier = "enhanced"
+		cg.Tier = tierEnhanced
 		cg.Backend = BackendGoTypes
 	}
 	// When typedCG is nil, the load succeeded with zero typed CALL edges — Tier
@@ -432,7 +435,7 @@ func warmGoTypesCache(root string, symbols []*parser.Symbol, cacheKey string) {
 	var upgraded *CallGraph
 	if typedCG != nil {
 		upgraded = MergeCallGraphs(cached, typedCG)
-		upgraded.Tier = "enhanced"
+		upgraded.Tier = tierEnhanced
 		upgraded.Backend = BackendGoTypes
 	} else {
 		cp := *cached

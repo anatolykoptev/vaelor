@@ -11,6 +11,7 @@ import (
 	"github.com/anatolykoptev/vaelor/internal/analyze"
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
 	"github.com/anatolykoptev/vaelor/internal/codegraph"
+	"github.com/anatolykoptev/vaelor/internal/compound"
 	"github.com/anatolykoptev/vaelor/internal/parser"
 )
 
@@ -162,6 +163,9 @@ func TestUnderstand_ColdGraph_ReturnsBuildingStatus(t *testing.T) {
 	}
 	if status.Status != "building" {
 		t.Errorf("expected status 'building', got %q", status.Status)
+	}
+	if !strings.Contains(status.Message, "code_search") || !strings.Contains(status.Message, "Foo") {
+		t.Errorf("missing immediate alternative: %s", status.Message)
 	}
 	if !strings.Contains(status.Message, "retry") {
 		t.Errorf("expected retry hint in message, got %q", status.Message)
@@ -316,5 +320,107 @@ func TestUnderstand_WarmingNote_DegradedPathOnly(t *testing.T) {
 	}
 	if strings.Contains(textFailed, "retry for the enhanced tier") {
 		t.Errorf("failed path: retry hint must NOT appear — the warm failed durably, got: %s", textFailed)
+	}
+}
+
+const pyTierNoteText = "python: no typed resolution"
+
+// pyUnderstand runs handleUnderstand over a one-symbol Python graph built with
+// the given tier/backend/warm state and returns the response text.
+func pyUnderstand(t *testing.T, tier, backend string, warm callgraph.WarmState, compact bool) string {
+	t.Helper()
+	orig := understandBuildFromRepo
+	defer func() { understandBuildFromRepo = orig }()
+	understandBuildFromRepo = func(_ context.Context, input callgraph.TraceRepoInput) (*callgraph.CallGraph, error) {
+		sym := makeTestSym("dumps", filepath.Join(input.Root, "app.py"))
+		sym.Language = "python"
+		return &callgraph.CallGraph{Symbols: []*parser.Symbol{sym}, Tier: tier, Backend: backend, Warm: warm}, nil
+	}
+	res, err := handleUnderstand(context.Background(),
+		UnderstandInput{Repo: t.TempDir(), Symbol: "dumps", Compact: compact}, analyze.Deps{}, nil, nil, "")
+	if err != nil || res == nil || res.IsError {
+		t.Fatalf("handleUnderstand: res=%+v err=%v", res, err)
+	}
+	return textContentOf(t, res)
+}
+
+// TestUnderstand_PythonTierNote pins #968: a Python symbol answered from the
+// tree-sitter tier says so (default and compact), and never carries the Go-only
+// go/types warm-up note even when a Go module in the same repo is warming.
+func TestUnderstand_PythonTierNote(t *testing.T) {
+	for _, compact := range []bool{false, true} {
+		// basic tier, mixed repo whose Go module is still warming: Python note
+		// only, no go/types text.
+		text := pyUnderstand(t, "basic", callgraph.BackendTreeSitter, callgraph.WarmPending, compact)
+		if !strings.Contains(text, pyTierNoteText) {
+			t.Errorf("compact=%v basic: want python tier note, got: %s", compact, text)
+		}
+		if strings.Contains(text, "type-aware enrichment") || strings.Contains(text, "go/types") {
+			t.Errorf("compact=%v basic: go/types note leaked into a Python answer: %s", compact, text)
+		}
+		// go/types-enhanced graph: Python calls are still untyped.
+		if text := pyUnderstand(t, "enhanced", callgraph.BackendGoTypes, callgraph.WarmNone, compact); !strings.Contains(text, pyTierNoteText) {
+			t.Errorf("compact=%v go/types tier: want python tier note, got: %s", compact, text)
+		}
+		// SCIP-enhanced graph: typed edges exist, no note.
+		if text := pyUnderstand(t, "enhanced", callgraph.BackendSCIP, callgraph.WarmNone, compact); strings.Contains(text, pyTierNoteText) {
+			t.Errorf("compact=%v scip tier: unexpected python tier note: %s", compact, text)
+		}
+	}
+}
+
+// TestUnderstand_PythonTierNoteSurvivesLadder pins that the note leads every
+// rung of both ladders, including the 100-byte minimal rung.
+func TestUnderstand_PythonTierNoteSurvivesLadder(t *testing.T) {
+	long := strings.Repeat("an unrelated and rather long warning ", 6)
+	for _, compact := range []bool{false, true} {
+		result := &compound.UnderstandResult{
+			Symbol:   compound.SymbolInfo{Name: "dumps", Kind: "function", File: "app.py", StartLine: 1},
+			Tier:     "basic",
+			Warnings: []string{callgraph.PythonTierNote(&callgraph.CallGraph{Tier: "basic"}), long, long},
+		}
+		for _, rung := range pickUnderstandLadder(compact, result, "", callgraph.WarmNone) {
+			if body := rung.Render(); !strings.Contains(body, pyTierNoteText) {
+				t.Errorf("compact=%v rung %s dropped the python note: %s", compact, rung.Name, body)
+			}
+		}
+	}
+}
+
+func TestUnderstandLookupRecovery(t *testing.T) {
+	root := t.TempDir()
+	orig := understandBuildFromRepo
+	defer func() { understandBuildFromRepo = orig }()
+	understandBuildFromRepo = func(context.Context, callgraph.TraceRepoInput) (*callgraph.CallGraph, error) {
+		sym := makeTestSym("Save", filepath.Join(root, "pkg", "store.go"))
+		sym.Kind, sym.Receiver = parser.KindMethod, "Store"
+		typ := makeTestSym("Store", sym.File)
+		typ.Kind = parser.KindClass
+		return &callgraph.CallGraph{Symbols: []*parser.Symbol{sym, typ}}, nil
+	}
+	for _, tc := range []struct{ symbol, focus, hint string }{
+		{"Other.Save", "", "Store.Save"},
+		{"Store.Save", "wrong", "pkg/store.go"},
+		{"Store", "", "symbol_search"},
+		{"Missing", "", "not found"},
+	} {
+		ctx := seedProvenanceSlot(t.Context())
+		res, err := handleUnderstand(ctx, UnderstandInput{Repo: root, Symbol: tc.symbol, Focus: tc.focus, Compact: true}, analyze.Deps{}, nil, nil, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct{ Error string }
+		body := textContentOf(t, res)
+		if json.Unmarshal([]byte(body), &doc) != nil || !strings.Contains(doc.Error, tc.hint) || strings.Contains(body, root) || !jsonDocumentDeclared(ctx) {
+			t.Errorf("%s: expected JSON recovery hint %q, got %s", tc.symbol, tc.hint, body)
+		}
+	}
+}
+
+func TestFilterByFocusFileBoundary(t *testing.T) {
+	syms := []*parser.Symbol{makeTestSym("Save", "/repo/backup_store.go"), makeTestSym("Save", "/repo/pkg/store.go")}
+	got := filterByFocus(syms, "store.go")
+	if len(got) != 1 || got[0] != syms[1] {
+		t.Fatalf("file focus matched %d declarations", len(got))
 	}
 }

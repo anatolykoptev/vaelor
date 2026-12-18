@@ -1,9 +1,18 @@
 package ingest
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // TestRepoContentHash_SizeSensitive verifies that two files identical in their
@@ -132,5 +141,129 @@ func TestRepoContentHash_StableAcrossCalls(t *testing.T) {
 	h2 := RepoContentHash(dir)
 	if h1 != h2 {
 		t.Fatalf("RepoContentHash not deterministic for unchanged tree: %q vs %q", h1, h2)
+	}
+}
+
+// serialContentHashOracle recomputes the documented RepoContentHash fold with a
+// plain serial walk and the standard library only: the independent oracle for
+// the digest, so a change to HOW the chunks are read cannot change WHAT is
+// hashed.
+func serialContentHashOracle(t *testing.T, root string) string {
+	t.Helper()
+	type entry struct {
+		rel    string
+		digest [sha256.Size]byte
+		size   int64
+	}
+	var entries []entry
+	var walk func(dir string)
+	walk = func(dir string) {
+		des, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("readdir: %v", err)
+		}
+		for _, de := range des {
+			if strings.HasPrefix(de.Name(), ".") {
+				continue
+			}
+			full := filepath.Join(dir, de.Name())
+			if de.IsDir() {
+				if defaultIgnoreDirs[de.Name()] {
+					continue
+				}
+				walk(full)
+				continue
+			}
+			data, err := os.ReadFile(full)
+			if err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			head := data
+			if len(head) > 4096 {
+				head = head[:4096]
+			}
+			rel, _ := filepath.Rel(root, full)
+			entries = append(entries, entry{rel: rel, digest: sha256.Sum256(head), size: int64(len(data))})
+		}
+	}
+	walk(root)
+	sort.Slice(entries, func(i, j int) bool { return entries[i].rel < entries[j].rel })
+	h := sha256.New()
+	for _, e := range entries {
+		h.Write([]byte(e.rel))
+		h.Write([]byte{':'})
+		h.Write(e.digest[:])
+		h.Write([]byte{':'})
+		var sz [8]byte
+		binary.LittleEndian.PutUint64(sz[:], uint64(e.size))
+		h.Write(sz[:])
+		h.Write([]byte{'\n'})
+	}
+	return hex.EncodeToString(h.Sum(nil))[:32]
+}
+
+func writeHashFixture(t *testing.T, n int) string {
+	t.Helper()
+	dir := t.TempDir()
+	for i := 0; i < n; i++ {
+		sub := filepath.Join(dir, fmt.Sprintf("pkg%d", i%5))
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		body := bytes.Repeat([]byte(fmt.Sprintf("package p%d // %d\n", i, i)), 1+i*40)
+		if err := os.WriteFile(filepath.Join(sub, fmt.Sprintf("f%02d.go", i)), body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// TestRepoContentHash_MatchesSerialOracle pins the digest to the documented
+// fold: files hashed by a concurrent pool must produce exactly the value a
+// serial walk does, whatever order the workers finish in.
+func TestRepoContentHash_MatchesSerialOracle(t *testing.T) {
+	t.Parallel()
+	dir := writeHashFixture(t, 40)
+	want := serialContentHashOracle(t, dir)
+	for i := 0; i < 5; i++ {
+		if got := RepoContentHash(dir); got != want {
+			t.Fatalf("RepoContentHash = %q, serial oracle = %q", got, want)
+		}
+	}
+}
+
+// TestRepoContentHash_HashesFilesConcurrently asserts the first-chunk reads
+// overlap. Every chunk read is an open+read on a path that can be slow, and the
+// hash runs on every cold ingest, every freshness validation and every L2 hit,
+// so reading the files one at a time put the whole walk on the request's
+// critical path. The hasher below blocks each call until a second one has
+// started: a serial implementation never starts the second and times out.
+func TestRepoContentHash_HashesFilesConcurrently(t *testing.T) {
+	t.Parallel()
+	dir := writeHashFixture(t, 16)
+
+	var (
+		mu      sync.Mutex
+		arrived int
+		overlap = make(chan struct{})
+	)
+	hasher := func(root, rel string, n int64) [sha256.Size]byte {
+		mu.Lock()
+		arrived++
+		if arrived == 2 {
+			close(overlap)
+		}
+		mu.Unlock()
+		select {
+		case <-overlap:
+		case <-time.After(3 * time.Second):
+			t.Error("chunk reads never overlapped: files are hashed one at a time")
+		}
+		return hashFileChunk(root, rel, n)
+	}
+
+	got := repoContentHash(dir, hasher)
+	if want := serialContentHashOracle(t, dir); got != want {
+		t.Fatalf("concurrent hash = %q, serial oracle = %q", got, want)
 	}
 }

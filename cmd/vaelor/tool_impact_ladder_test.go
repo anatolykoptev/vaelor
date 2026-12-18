@@ -666,3 +666,313 @@ func TestImpact_NarrativeLazy_GeneratedWhenRung1Fits(t *testing.T) {
 		t.Fatalf("narrative must be generated EXACTLY ONCE when rung 1 fits, got %d calls", got)
 	}
 }
+
+// --- compact opt-in (wave 3) ---
+
+// buildClusteredImpactCallGraph is a realistic graph for "Foo": 12 direct
+// callers in 3 files and 6 transitive callers (calling direct callers) in 2
+// files, as real code clusters callers by file. The default rendering repeats
+// the absolute path, package, confidence and community on every caller;
+// compact states each file once.
+func buildClusteredImpactCallGraph(root string) *callgraph.CallGraph {
+	target := &parser.Symbol{Name: "Foo", Kind: parser.KindFunction, File: root + "/internal/service/core/foo.go", StartLine: 12, EndLine: 80}
+	symbols := []*parser.Symbol{target}
+	var edges []callgraph.CallEdge
+	direct := make([]*parser.Symbol, 12)
+	for i := range direct {
+		direct[i] = &parser.Symbol{
+			Name: fmt.Sprintf("direct%02d", i), Kind: parser.KindFunction,
+			File:      fmt.Sprintf("%s/internal/service/handlers/handler_%d.go", root, i%3),
+			StartLine: uint32(i*9 + 1),
+		}
+		symbols = append(symbols, direct[i])
+		edges = append(edges, callgraph.CallEdge{Caller: direct[i], Callee: target, CalleeName: target.Name, Line: uint32(i + 3)})
+	}
+	for i := 0; i < 6; i++ {
+		up := &parser.Symbol{
+			Name: fmt.Sprintf("route%02d", i), Kind: parser.KindFunction,
+			File:      fmt.Sprintf("%s/internal/service/routes/route_%d.go", root, i%2),
+			StartLine: uint32(i*7 + 1),
+		}
+		symbols = append(symbols, up)
+		edges = append(edges, callgraph.CallEdge{Caller: up, Callee: direct[i], CalleeName: direct[i].Name, Line: uint32(i + 40)})
+	}
+	return &callgraph.CallGraph{Edges: edges, Symbols: symbols, Tier: "basic"}
+}
+
+func impactOverWire(t *testing.T, args map[string]any, deps analyze.Deps, outputDir string) *mcp.CallToolResult {
+	t.Helper()
+	return callToolOverWire(t, "impact_analysis", func(ctx context.Context, in ImpactInput) (*mcp.CallToolResult, error) {
+		return handleImpact(ctx, in, deps, nil, outputDir)
+	}, args)
+}
+
+type compactImpactDoc struct {
+	Compact          bool     `json:"compact"`
+	Tier             string   `json:"tier"`
+	Symbol           string   `json:"symbol"`
+	Found            bool     `json:"found"`
+	BlastRadius      string   `json:"blast_radius"`
+	TotalAffected    int      `json:"total_affected"`
+	DirectCount      int      `json:"direct_callers_count"`
+	TransitiveCount  int      `json:"transitive_callers_count"`
+	AffectedPackages []string `json:"affected_packages"`
+	Notes            []string `json:"notes"`
+	Condensed        string   `json:"condensed"`
+	Narrative        string   `json:"narrative"`
+	Paging           *struct {
+		Offset     int  `json:"offset"`
+		Size       int  `json:"size"`
+		Total      int  `json:"total"`
+		NextOffset *int `json:"next_offset"`
+	} `json:"paging"`
+	Direct []struct {
+		File     string   `json:"file"`
+		Refs     []string `json:"refs"`
+		Snippets []string `json:"snippets"`
+	} `json:"direct_callers"`
+	Transitive []struct {
+		File     string   `json:"file"`
+		Distance int      `json:"distance"`
+		Refs     []string `json:"refs"`
+	} `json:"transitive_callers"`
+}
+
+// TestImpact_Compact_SmallerSameFacts runs the SAME query with and without
+// compact over the wire and pins that compact is one JSON document
+// (provenance in _meta), is far smaller, names every direct and transitive
+// caller (name, file, distance) the default result lists, keeps the totals
+// and uses repo-relative paths. Compact makes no LLM call; the default does.
+//
+// RED-on-revert: drop the compact branch in handleImpact and the compact call
+// returns the default document (no "compact" key, no size saving).
+func TestImpact_Compact_SmallerSameFacts(t *testing.T) {
+	root := t.TempDir()
+	defer setupImpactBuildSeam(t, buildClusteredImpactCallGraph(root))()
+	llmSpy := &countingNarrativeLLM{narrative: "the narrative"}
+	deps := analyze.Deps{LLM: llmSpy, LLMHasKey: true}
+
+	def := textContentOf(t, impactOverWire(t, map[string]any{"repo": root, "symbol": "Foo"}, deps, ""))
+	if llmSpy.calls != 1 {
+		t.Fatalf("spy not wired: default call made %d LLM calls, want 1", llmSpy.calls)
+	}
+	res := impactOverWire(t, map[string]any{"repo": root, "symbol": "Foo", "compact": true}, deps, "")
+	cmp := textContentOf(t, res)
+
+	if llmSpy.calls != 1 {
+		t.Fatalf("compact must make no LLM call, total calls now %d", llmSpy.calls)
+	}
+	if strings.Contains(def, `"compact"`) {
+		t.Fatalf("default must carry no compact marker:\n%s", truncForLog(def, 300))
+	}
+	if !json.Valid([]byte(cmp)) || strings.Contains(cmp, "<!--") {
+		t.Fatalf("compact must be one JSON document:\n%s", truncForLog(cmp, 400))
+	}
+	if _, ok := res.Meta["provenance"]; !ok {
+		t.Fatalf("compact must declare a JSON document so provenance travels in _meta, got %#v", res.Meta)
+	}
+	if 2*len(cmp) > len(def) {
+		t.Fatalf("compact %d bytes must be <= 50%% of default %d bytes", len(cmp), len(def))
+	}
+	if strings.Contains(cmp, root) {
+		t.Fatalf("compact must use repo-relative paths, found the checkout root in:\n%s", cmp)
+	}
+
+	var doc compactImpactDoc
+	if err := json.Unmarshal([]byte(cmp), &doc); err != nil {
+		t.Fatal(err)
+	}
+	var want compactImpactDoc
+	if err := json.Unmarshal([]byte(jsonBodyOf(def)), &want); err != nil {
+		t.Fatalf("parse default: %v", err)
+	}
+	if !doc.Compact || doc.Symbol != "Foo" || !doc.Found || doc.Condensed != "" || doc.Narrative != "" {
+		t.Fatalf("compact marker/identity wrong: %+v", doc)
+	}
+	if doc.Tier != "basic" || doc.BlastRadius == "" || doc.BlastRadius != want.BlastRadius {
+		t.Fatalf("tier/blast radius lost: got %q/%q want basic/%q", doc.Tier, doc.BlastRadius, want.BlastRadius)
+	}
+	if doc.TotalAffected != 18 || doc.DirectCount != 12 || doc.TransitiveCount != 6 || doc.Paging != nil {
+		t.Fatalf("totals wrong (want 18 affected, 12 direct, 6 transitive, no paging): %+v", doc)
+	}
+	// Every default caller (name, file) is in compact, with its distance.
+	type key struct {
+		name, file string
+		dist       int
+	}
+	wantSet := map[key]bool{}
+	var defDoc struct {
+		Direct []struct {
+			Name, File string
+			Distance   int
+		} `json:"direct_callers"`
+		Transitive []struct {
+			Name, File string
+			Distance   int
+		} `json:"transitive_callers"`
+	}
+	if err := json.Unmarshal([]byte(jsonBodyOf(def)), &defDoc); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range append(defDoc.Direct, defDoc.Transitive...) {
+		wantSet[key{c.Name, strings.TrimPrefix(c.File, root+"/"), c.Distance}] = true
+	}
+	gotSet := map[key]bool{}
+	name := func(ref string) string { n, _, _ := strings.Cut(ref, ":"); return n }
+	for _, g := range doc.Direct {
+		for _, r := range g.Refs {
+			gotSet[key{name(r), g.File, 1}] = true
+		}
+	}
+	for _, g := range doc.Transitive {
+		if g.Distance < 2 {
+			t.Fatalf("transitive group %q must carry its distance (>= 2): %+v", g.File, g)
+		}
+		for _, r := range g.Refs {
+			gotSet[key{name(r), g.File, g.Distance}] = true
+		}
+	}
+	if len(wantSet) != 18 || len(gotSet) != 18 {
+		t.Fatalf("default lists %d callers, compact %d, want 18/18", len(wantSet), len(gotSet))
+	}
+	for k := range wantSet {
+		if !gotSet[k] {
+			t.Errorf("compact lost caller %+v", k)
+		}
+	}
+	// A direct ref carries the call-site line: direct00 calls Foo at line 3.
+	found := false
+	for _, g := range doc.Direct {
+		for _, r := range g.Refs {
+			found = found || r == "direct00:3"
+		}
+	}
+	if !found {
+		t.Errorf("direct callers must carry name:call_line (direct00:3): %+v", doc.Direct)
+	}
+}
+
+// TestImpact_Compact_PagingStructured pins that a windowed direct-caller list
+// states the window as fields (offset, size, total, next_offset) instead of
+// prose, and that totals still count the callers outside the page.
+func TestImpact_Compact_PagingStructured(t *testing.T) {
+	root := t.TempDir()
+	defer setupImpactBuildSeam(t, buildClusteredImpactCallGraph(root))()
+	res := impactOverWire(t, map[string]any{"repo": root, "symbol": "Foo", "compact": true, "max_callers": 5, "offset": 2}, analyze.Deps{LLM: llm.NoOp{}}, "")
+	var doc compactImpactDoc
+	if err := json.Unmarshal([]byte(textContentOf(t, res)), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Paging == nil || doc.Paging.Offset != 2 || doc.Paging.Size != 5 || doc.Paging.Total != 12 ||
+		doc.Paging.NextOffset == nil || *doc.Paging.NextOffset != 7 {
+		t.Fatalf("paging must be {offset 2, size 5, total 12, next_offset 7}, got %+v", doc.Paging)
+	}
+	listed := 0
+	for _, g := range doc.Direct {
+		listed += len(g.Refs)
+	}
+	if listed != 5 || doc.DirectCount != 5 || doc.TotalAffected != 18 {
+		t.Fatalf("page must list 5 callers and keep total_affected 18, got listed=%d direct=%d total=%d", listed, doc.DirectCount, doc.TotalAffected)
+	}
+}
+
+// TestImpact_Compact_Condensed_CompleteJSONWithSpill pins the compact ladder
+// at the wire: a result too big for max_bytes condenses to a complete JSON
+// document inside the budget that names the condensation in the body and in
+// _meta, keeps the totals and points at the spill file.
+func TestImpact_Compact_Condensed_CompleteJSONWithSpill(t *testing.T) {
+	root := t.TempDir()
+	defer setupImpactBuildSeam(t, buildLargeImpactCallGraph(root))()
+	outDir := t.TempDir()
+	res := impactOverWire(t, map[string]any{"repo": root, "symbol": "Foo", "compact": true, "max_bytes": 1500}, analyze.Deps{LLM: llm.NoOp{}}, outDir)
+	text := textContentOf(t, res)
+	if !json.Valid([]byte(text)) || len(text) > 1500 {
+		t.Fatalf("condensed compact must be valid JSON within 1500 bytes, got %d:\n%s", len(text), truncForLog(text, 400))
+	}
+	var doc compactImpactDoc
+	if err := json.Unmarshal([]byte(text), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(doc.Condensed, "rung ") || doc.TotalAffected != 30 || doc.DirectCount != 30 || doc.Symbol != "Foo" {
+		t.Fatalf("condensation/totals wrong: %+v", doc)
+	}
+	if metaMap(t, res, "condensed")["name"] == nil {
+		t.Fatalf("_meta.condensed.name missing: %#v", res.Meta)
+	}
+	if path, _ := metaMap(t, res, "full_result")["path"].(string); path == "" {
+		t.Fatalf("_meta.full_result.path missing: %#v", res.Meta)
+	} else if _, err := os.Stat(path); err != nil {
+		t.Fatalf("spill file: %v", err)
+	}
+}
+
+// compactImpactFixture is an impactOutput big enough to need every rung:
+// 100 listed direct callers with snippets, 150 transitive, 5 hidden, long
+// package names and notes, windowed from a total of 250.
+func compactImpactFixture() impactOutput {
+	res := &impact.Result{Symbol: strings.Repeat("Receiver.", 20) + "Foo", Found: true,
+		TotalAffected: 400, CommunitiesCrossed: 6, BlastRadius: "high", RiskScore: 0.7000000000000001}
+	for i := 0; i < 100; i++ {
+		res.DirectCallers = append(res.DirectCallers, impact.AffectedSymbol{
+			Name: fmt.Sprintf("direct_%03d", i), File: fmt.Sprintf("/repo/internal/pkg_%02d/file_%d.go", i%12, i%5),
+			Package: "p", Distance: 1, Confidence: 0.9, CallLine: uint32(i + 1), Snippet: strings.Repeat("snippet line ", 6),
+		})
+	}
+	for i := 0; i < 150; i++ {
+		res.TransitiveCallers = append(res.TransitiveCallers, impact.AffectedSymbol{
+			Name: fmt.Sprintf("up_%03d", i), File: fmt.Sprintf("/repo/internal/up_%02d/file.go", i%15),
+			Distance: 2 + i%3, CallLine: uint32(i + 1),
+		})
+	}
+	for i := 0; i < 5; i++ {
+		res.HiddenCallers = append(res.HiddenCallers, impact.HiddenCaller{File: fmt.Sprintf("/repo/cfg/h_%d.yaml", i), Line: i + 1, Text: "handler: Foo"})
+	}
+	for i := 0; i < 30; i++ {
+		res.AffectedPackages = append(res.AffectedPackages, fmt.Sprintf("github.com/example/service/internal/very/long/package/name_%02d", i))
+	}
+	next := 100
+	return impactOutput{Result: res, Tier: "enhanced",
+		Notes:  []string{strings.Repeat("a long note about the warm-up state. ", 12), "second note", "third note", "fourth note", "fifth note"},
+		Paging: &impactPaging{Offset: 0, Size: 100, Total: 250, NextOffset: &next}}
+}
+
+// TestImpact_Compact_EveryRungCompleteJSON walks the budget down from large
+// to the 512-byte floor and pins that every compact rung — full, no-snippets,
+// direct-page, counts, minimal — is reached, is complete JSON inside its
+// budget (also with a long spill directory), and keeps the identity, totals
+// and paging.
+func TestImpact_Compact_EveryRungCompleteJSON(t *testing.T) {
+	out := compactImpactFixture()
+	outDir := t.TempDir() + strings.Repeat("/spill-dir", 6)
+	seen := map[string]bool{}
+	budgets := []int{mcpmeta.MinBudget}
+	for b := 60000; b > mcpmeta.MinBudget; b = b*9/10 - 1 {
+		budgets = append(budgets, b)
+	}
+	for _, budget := range budgets {
+		body, meta := renderImpactCompact(out, true, "/repo", nil, outDir, budget)
+		if !json.Valid([]byte(body)) || len(body) > budget {
+			t.Fatalf("budget=%d: want complete JSON within budget, got %d bytes:\n%s", budget, len(body), body)
+		}
+		var doc compactImpactDoc
+		if err := json.Unmarshal([]byte(body), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if !doc.Compact || doc.TotalAffected != 400 || doc.BlastRadius != "high" || doc.Symbol == "" {
+			t.Fatalf("budget=%d: identity/totals lost: %s", budget, body)
+		}
+		if doc.Paging == nil || doc.Paging.Total != 250 || doc.Paging.NextOffset == nil || *doc.Paging.NextOffset != 100 {
+			t.Fatalf("budget=%d: paging lost: %s", budget, body)
+		}
+		name := "full"
+		if c, ok := meta["condensed"].(map[string]any); ok {
+			name, _ = c["name"].(string)
+		}
+		seen[name] = true
+	}
+	for _, name := range []string{"full", "no-snippets", "direct-page", "counts", "minimal"} {
+		if !seen[name] {
+			t.Errorf("rung %q never reached across the budget sweep: %v", name, seen)
+		}
+	}
+}

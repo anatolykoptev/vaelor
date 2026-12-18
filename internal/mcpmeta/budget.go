@@ -3,7 +3,6 @@ package mcpmeta
 import (
 	"fmt"
 	"strings"
-	"time"
 )
 
 // DefaultBudget is the default per-tool response budget in bytes (~8 KB).
@@ -17,7 +16,7 @@ const DefaultBudget = 8192
 // tool results at ~10149 bytes (observed: Devin CLI); an uncapped override at
 // or above that ceiling would make Shape a no-op and reintroduce silent
 // client-side truncation — tail AND continuation footer lost. 9000 leaves
-// headroom for the took_ms footer and the argnorm note under the ceiling.
+// headroom for the argnorm note under the ceiling.
 const MaxBudget = 9000
 
 // MinBudget is the floor for a per-call budget override — anything smaller
@@ -35,9 +34,6 @@ const truncationFooterPrefix = "\n[truncated:"
 // would have its text re-shaped by the wrapper with the smaller default budget,
 // losing the tool-specific pagination hint.
 const budgetAppliedMarker = "\n[budget-applied]"
-
-// tookFooterPrefix is the sentinel prefix of the took_ms footer.
-const tookFooterPrefix = "\ntook_ms="
 
 // Shape applies a response budget to text. When the text fits within budget
 // (or budget <= 0), it is returned unchanged. When it exceeds the budget,
@@ -136,11 +132,6 @@ func IsShaped(text string) bool {
 		strings.Contains(text, budgetAppliedMarker)
 }
 
-// HasTookFooter reports whether text already carries a took_ms footer.
-func HasTookFooter(text string) bool {
-	return strings.Contains(text, tookFooterPrefix)
-}
-
 // StripBudgetMarker removes the budget-applied sentinel from text if present.
 // Called by the addTool wrapper after IsShaped check so the marker is not
 // visible in the final agent-facing output (#582). TrimSuffix, not ReplaceAll:
@@ -158,30 +149,6 @@ func StripBudgetMarker(text string) string {
 // The wrapper strips the marker (StripBudgetMarker) before the agent sees it.
 func MarkBudgetApplied(text string) string {
 	return text + budgetAppliedMarker
-}
-
-// TookFooter returns a compact one-line observability footer:
-//
-//	took_ms=N
-//
-// elapsed is clamped to >= 1 ms. The footer is newline-prefixed so it can
-// be appended to any response body (text, XML, JSON) without merging into
-// the last line.
-func TookFooter(elapsed time.Duration) string {
-	ms := elapsed.Milliseconds()
-	if ms < 1 {
-		ms = 1
-	}
-	return fmt.Sprintf("%s%d", tookFooterPrefix, ms)
-}
-
-// AppendTook returns text with the took_ms footer appended, unless the text
-// already carries one (idempotent).
-func AppendTook(text string, elapsed time.Duration) string {
-	if HasTookFooter(text) {
-		return text
-	}
-	return text + TookFooter(elapsed)
 }
 
 // ResolveBudget picks the effective budget from a per-call override and the
@@ -307,6 +274,34 @@ func PickFitting(l Ladder, budget int) (body, full string, rung int) {
 		cut = len(lastRaw)
 	}
 	return lastRaw[:cut] + marker, full, n
+}
+
+// PickFittingRaw is PickFitting for a caller whose document cannot carry the
+// XML-comment condensation or cut markers (a JSON body: any trailing comment
+// makes it unparseable). It returns the FIRST rung whose bare rendering fits
+// budget as `body`, the rung-1 rendering as `full`, the 1-based `rung`, and
+// whether anything fit. Nothing is appended and nothing is truncated: when no
+// rung fits, body is the cheapest rung rendered whole and fits is false — the
+// caller owns the last rung and must size it to fit, and learns here if it
+// did not. Laziness and the render-rung-1-once guarantee match PickFitting.
+func PickFittingRaw(l Ladder, budget int) (body, full string, rung int, fits bool) {
+	if len(l) == 0 || budget <= 0 {
+		return "", "", 0, false
+	}
+	full = l[0].Render()
+	for i, r := range l {
+		raw := full
+		if i > 0 {
+			raw = r.Render()
+		}
+		if len(raw) <= budget {
+			return raw, full, i + 1, true
+		}
+		if i == len(l)-1 {
+			return raw, full, i + 1, false
+		}
+	}
+	return "", full, 0, false
 }
 
 // condensationNote builds the marker appended to rungs below the first.

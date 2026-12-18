@@ -18,7 +18,7 @@ import (
 
 // CodeSearchInput is the input schema for the code_search tool.
 type CodeSearchInput struct {
-	Repo          string `json:"repo,omitempty" jsonschema:"Repository to search: GitHub slug (owner/repo), full GitHub URL, or absolute local host path (e.g. /host/src/<name>). Not schema-required: when omitted, the handler infers it from the path argument if it lies inside a known indexed checkout — otherwise the call fails with a short error naming recent repos."`
+	Repo          string `json:"repo,omitempty" jsonschema:"Use owner/repo, GitHub URL, registered checkout name or absolute path visible to Vaelor. Client-only paths require local Vaelor. Not schema-required: when omitted, the handler infers it from the path argument if it lies inside a known indexed checkout — otherwise the call fails with a short error naming recent repos."`
 	Pattern       string `json:"pattern,omitempty" jsonschema:"Primary search term — a literal string or regex (controlled by is_regex). This is what grep matches against; it is NOT a semantic query. If both pattern and query are supplied, pattern wins and query is silently ignored. At least one of pattern/query must be non-empty after normalization or the call errors with 'pattern is required'."`
 	Query         string `json:"query,omitempty" jsonschema:"Alias for pattern — used only when pattern is empty (normalizeCodeSearchInput copies query into pattern). Neither pattern nor query is semantic; semantic search is a FALLBACK that triggers automatically when the literal/regex grep returns zero matches, not a mode you select via this parameter."`
 	IsRegex       bool   `json:"is_regex,omitempty" jsonschema:"Treat pattern as regular expression (default: literal)"`
@@ -34,6 +34,7 @@ type CodeSearchInput struct {
 	Expand        string `json:"expand,omitempty" jsonschema:"Expand matches to enclosing AST symbol: 'function' (enclosing function/method) or 'block' (function/struct/class/impl). Returns full symbol body."`
 	MaxTokens     int    `json:"max_tokens,omitempty" jsonschema:"Maximum token budget for expanded bodies. Matches exceeding this are skipped. Estimate: 1 token ≈ 4 chars."`
 	IncludeBody   bool   `json:"include_body,omitempty" jsonschema:"Return the enclosing declaration body for each match (≈80 line cap per match). Convenience alias for expand=\"function\" with a bounded body budget."`
+	Compact       bool   `json:"compact,omitempty" jsonschema:"Opt-in token-saving rendering (default: false): ONE JSON document with matches grouped by file as \"line: text\" strings (repo-relative paths) plus matches/files totals; context lines are omitted. Under a tight size budget it condenses to line numbers per file, then per-file counts, with the full result saved to a file. Applies to plain grep results; scope, structural and expand responses keep their XML format."`
 }
 
 type xmlSearchResponse struct {
@@ -151,6 +152,9 @@ func handleCodeSearchInner(ctx context.Context, input CodeSearchInput, deps anal
 		if suggestions := semanticSuggest(ctx, sem, root, input.Pattern, input.Language); suggestions != "" {
 			recordEnvelope(ctx, mcpmeta.WithFreshness(mcpmeta.Envelope{},
 				root, deps.IndexedSHA(ctx, codegraph.GraphNameFor(root))))
+			if input.Compact {
+				return codeSearchCompactNoMatch(ctx, input.Pattern, suggestions), nil
+			}
 			return textResult(formatCodeSearchNoMatch(input.Pattern, suggestions)), nil
 		}
 	}
@@ -169,6 +173,11 @@ func handleCodeSearchInner(ctx context.Context, input CodeSearchInput, deps anal
 	env := mcpmeta.Envelope{Hint: hint}
 	env = mcpmeta.WithFreshness(env, root, deps.IndexedSHA(ctx, codegraph.GraphNameFor(root)))
 	recordEnvelope(ctx, env)
+	// compact=true: one JSON document (tool_code_search_compact.go) with its
+	// own JSON ladder; the XML ladder below serves the default format.
+	if input.Compact {
+		return codeSearchCompactResult(ctx, input, matches, root, deps.PathMappings, outputDir), nil
+	}
 	// Progressive result-shortening ladder (#685): try the full result with
 	// context, then matches without context, then a per-file count summary.
 	// renderLadder owns the five invariants (reserve, file-save gate, ceiling,
@@ -177,9 +186,9 @@ func handleCodeSearchInner(ctx context.Context, input CodeSearchInput, deps anal
 	// receives a hard-truncated mid-document fragment.
 	mappings := deps.PathMappings
 	ladder := mcpmeta.Ladder{
-		{Name: "full", Render: func() string { return marshalSearchXML(formatCodeSearchXML(input, matches, mappings)) }},
+		{Name: rungFull, Render: func() string { return marshalSearchXML(formatCodeSearchXML(input, matches, mappings)) }},
 		{Name: "no-context", Render: func() string { return marshalSearchXML(formatCodeSearchXMLNoContext(input, matches, mappings)) }},
-		{Name: "counts", Render: func() string { return marshalSearchXML(formatCodeSearchXMLSummary(input, matches, mappings)) }},
+		{Name: rungCounts, Render: func() string { return marshalSearchXML(formatCodeSearchXMLSummary(input, matches, mappings)) }},
 	}
 	body := renderLadder(ladder, "code_search", outputDir, mcpmeta.DefaultBudget)
 	return textResult(body), nil
@@ -188,6 +197,10 @@ func handleCodeSearchInner(ctx context.Context, input CodeSearchInput, deps anal
 // grepSearch runs grep via ox-codes with fallback to Go codesearch.
 func grepSearch(ctx context.Context, input CodeSearchInput, root string, client *oxcodes.Client) ([]codesearch.SearchMatch, error) {
 	searchInput := buildCodeSearchInput(input, root)
+	if input.Compact {
+		// Only plain compact grep omits context. Expanded search has its own path.
+		searchInput.ContextLines = 0
+	}
 
 	if client != nil {
 		oxResult, err := client.Search(ctx, oxcodes.SearchInput{

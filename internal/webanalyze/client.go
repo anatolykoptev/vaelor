@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/anatolykoptev/go-kit/svcauth"
+	"github.com/anatolykoptev/vaelor/internal/netguard"
 )
 
 const clientTimeout = 30 * time.Second
@@ -24,6 +25,10 @@ type Client struct {
 	baseURL    string
 	httpClient *http.Client
 	sseClient  *http.Client // no Timeout — SSE streams are long-lived
+
+	// checkTarget vets a caller-supplied target URL before it is handed to
+	// ox-browser, which dials it (#853). Defaults to netguard.CheckURL.
+	checkTarget func(ctx context.Context, rawURL string) error
 }
 
 // NewClient creates an ox-browser client. secret is sent to the ox-browser
@@ -43,6 +48,8 @@ func NewClient(baseURL, secret string) (*Client, error) {
 		baseURL:    baseURL,
 		httpClient: httpClient,
 		sseClient:  sseClient,
+
+		checkTarget: netguard.CheckURL,
 	}, nil
 }
 
@@ -96,7 +103,9 @@ type FetchResponse struct {
 	Error  string `json:"error,omitempty"`
 }
 
-// Analyze calls POST /analyze on ox-browser. Not migrated to httputil.Client:
+// Analyze calls POST /analyze on ox-browser. The target url is vetted first
+// (see checkTarget): loopback, private, link-local/metadata and non-http(s)
+// targets are refused without contacting ox-browser. Not migrated to httputil.Client:
 // ox-browser returns HTTP 502 + a JSON body whose Error field carries the
 // failure reason (e.g. target unreachable — see ox-browser
 // crates/js/src/analyze.rs), and httputil discards non-2xx response bodies
@@ -104,32 +113,25 @@ type FetchResponse struct {
 // transport so a 502 still yields a populated AnalyzeResponse.Error instead of
 // a truncated opaque error (same carve-out as internal/fleet/upstream).
 func (c *Client) Analyze(ctx context.Context, url string) (*AnalyzeResponse, error) {
-	body, _ := json.Marshal(map[string]string{"url": url})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/analyze", bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("analyze request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	var result AnalyzeResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, fmt.Errorf("decode response: %w", err)
-	}
-	return &result, nil
+	return postTarget[AnalyzeResponse](ctx, c, "analyze", url)
 }
 
 // Fetch calls POST /fetch on ox-browser to download a single URL. Same
 // non-2xx-carries-a-decodable-error-body contract as Analyze, so it keeps
 // the same hand-rolled decode-regardless-of-status transport.
 func (c *Client) Fetch(ctx context.Context, url string) (*FetchResponse, error) {
-	body, _ := json.Marshal(map[string]string{"url": url})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/fetch", bytes.NewReader(body))
+	return postTarget[FetchResponse](ctx, c, "fetch", url)
+}
+
+// postTarget is the shared body of Analyze and Fetch: it vets target (see
+// checkTarget) BEFORE any request leaves for ox-browser, POSTs {"url": target}
+// to /<op>, and decodes the JSON body regardless of HTTP status.
+func postTarget[T any](ctx context.Context, c *Client, op, target string) (*T, error) {
+	if err := c.checkTarget(ctx, target); err != nil {
+		return nil, err
+	}
+	body, _ := json.Marshal(map[string]string{"url": target})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/"+op, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
 	}
@@ -137,11 +139,11 @@ func (c *Client) Fetch(ctx context.Context, url string) (*FetchResponse, error) 
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fetch request: %w", err)
+		return nil, fmt.Errorf("%s request: %w", op, err)
 	}
 	defer resp.Body.Close()
 
-	var result FetchResponse
+	var result T
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
@@ -162,6 +164,9 @@ type CrawlInput struct {
 // Events stream, not a single JSON body, which httputil.Client does not
 // support.
 func (c *Client) Crawl(ctx context.Context, input CrawlInput) (*CrawlResponse, error) {
+	if err := c.checkTarget(ctx, input.URL); err != nil {
+		return nil, err
+	}
 	body, _ := json.Marshal(input)
 	ctx, cancel := context.WithTimeout(ctx, crawlTimeout)
 	defer cancel()

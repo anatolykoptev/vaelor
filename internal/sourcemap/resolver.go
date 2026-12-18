@@ -176,3 +176,24 @@ func IsAllowedURL(u string, allowedHosts []string) bool {
 	}
 	return false
 }
+
+// maxRedirects bounds a redirect chain; a custom CheckRedirect replaces
+// net/http's built-in 10-hop cap, so it is re-imposed here.
+const maxRedirects = 10
+
+// RedirectPolicy returns an http.Client.CheckRedirect that follows a redirect
+// only while its target is still on the allowlist. IsAllowedURL gates the URL
+// a caller supplies, but the HTTP client would otherwise follow a 3xx from an
+// allowlisted host to any address, including loopback and cloud metadata
+// (#853); the allowlist must hold on every hop.
+func RedirectPolicy(allowedHosts []string) func(req *http.Request, via []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= maxRedirects {
+			return fmt.Errorf("stopped after %d redirects", maxRedirects)
+		}
+		if !IsAllowedURL(req.URL.String(), allowedHosts) {
+			return fmt.Errorf("redirect to %s refused: host not in allowlist", req.URL.Host)
+		}
+		return nil
+	}
+}

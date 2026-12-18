@@ -1,6 +1,11 @@
 package callgraph
 
 import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 	"testing"
 
 	"github.com/anatolykoptev/vaelor/internal/parser"
@@ -363,5 +368,166 @@ func TestBuildCallGraph_BuiltinPythonDropped(t *testing.T) {
 	g := BuildCallGraph(symbols, calls)
 	if g.Edges[0].Callee != nil {
 		t.Fatalf("python builtin len() must not resolve, got %s", g.Edges[0].Callee.File)
+	}
+}
+
+// pyResolveFixture parses internal/callgraph/testdata/pyresolve with the real
+// Python handler and returns the call graph the basic tier builds from it.
+func pyResolveFixture(t *testing.T) *CallGraph {
+	t.Helper()
+	root, err := filepath.Abs(filepath.Join("testdata", "pyresolve"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var symbols []*parser.Symbol
+	var calls []parser.CallSite
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, werr error) error {
+		if werr != nil || d.IsDir() || filepath.Ext(path) != ".py" {
+			return werr
+		}
+		src, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return rerr
+		}
+		res, perr := parser.ParseFile(path, src, parser.ParseOpts{})
+		if perr != nil {
+			return perr
+		}
+		symbols = append(symbols, res.Symbols...)
+		cs, cerr := parser.ExtractCalls(path, src, parser.ParseOpts{})
+		if cerr != nil {
+			return cerr
+		}
+		calls = append(calls, cs...)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return BuildCallGraph(symbols, calls)
+}
+
+// pyEdge renders "caller -> recv.name => callee" for one fixture edge; the
+// callee is "<file>:<name>:<kind>" or "none".
+func pyEdge(e CallEdge) string {
+	callee := "none"
+	if e.Callee != nil {
+		callee = filepath.Base(e.Callee.File) + ":" + e.Callee.Name + ":" + string(e.Callee.Kind)
+	}
+	caller := "?"
+	if e.Caller != nil {
+		caller = e.Caller.Name
+	}
+	call := e.CalleeName
+	if e.Receiver != "" {
+		call = e.Receiver + "." + call
+	}
+	return caller + " -> " + call + " => " + callee
+}
+
+// TestBuildCallGraph_PythonQualifiedCallPrecision pins #971: a qualified Python
+// call binds a module-level function only through the function's own module,
+// never through a bare same-name match, and a stdlib module receiver binds
+// nothing the repo defines.
+func TestBuildCallGraph_PythonQualifiedCallPrecision(t *testing.T) {
+	g := pyResolveFixture(t)
+	got := map[string]bool{}
+	for _, e := range g.Edges {
+		got[pyEdge(e)] = true
+		if e.Receiver == "self" && e.CalleeName == "helper" && e.Callee != nil && e.Callee.Receiver != "Service" {
+			t.Errorf("self.helper resolved to %q, want Service", e.Callee.Receiver)
+		}
+	}
+
+	mustHave := []string{
+		"record -> self.append => app.py:append:method",
+		// self.m() is a method call: the class method wins over a same-named
+		// module-level function that comes first in the file.
+		"run -> self.helper => app.py:helper:method",
+		// A bare call is a plain function call.
+		"run -> helper => app.py:helper:function",
+		"main -> helper => app.py:helper:function",
+		// module.func() through the function's own module (global unique and
+		// same-dir tiers).
+		"main -> arrays.array => arrays.py:array:function",
+		"main -> utils.util_fn => utils.py:util_fn:function",
+		"main -> helpers.util_fn => utils.py:util_fn:function",
+	}
+	for _, want := range mustHave {
+		if !got[want] {
+			t.Errorf("missing edge %q\nhave: %v", want, keys(got))
+		}
+	}
+
+	mustNot := []string{
+		"collect -> items.append => app.py:append:method",
+		// stdlib json is not the repo's dumps (function or method).
+		"dumps -> json.dumps => app.py:dumps:function",
+		"dumps -> json.dumps => app.py:dumps:method",
+		"main -> json.dumps => app.py:dumps:function",
+		"main -> json.dumps => app.py:dumps:method",
+		// os.path.join and np.array are not the repo's join/array.
+		"main -> path.join => utils.py:join:function",
+		"main -> np.array => arrays.py:array:function",
+	}
+	for _, bad := range mustNot {
+		if got[bad] {
+			t.Errorf("false edge %q", bad)
+		}
+	}
+	for k := range got {
+		if strings.Contains(k, "json.dumps => ") && !strings.HasSuffix(k, "=> none") {
+			t.Errorf("json.dumps must stay unresolved, got %q", k)
+		}
+	}
+}
+
+func keys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// TestBuildCallGraph_PythonStdlibReceiverGuards pins the conservative edges of
+// the #971 rule: a stdlib-looking receiver is the library only when the repo
+// does not define a module or symbol of that name, and a bare call is untouched.
+func TestBuildCallGraph_PythonStdlibReceiverGuards(t *testing.T) {
+	shadowMod := []*parser.Symbol{
+		{Name: "dumps", Kind: parser.KindFunction, File: "/r/json.py", StartLine: 1, EndLine: 3},
+		{Name: "main", Kind: parser.KindFunction, File: "/r/app.py", StartLine: 1, EndLine: 5},
+	}
+	sameFileVar := []*parser.Symbol{
+		{Name: "json", Kind: parser.KindVar, File: "/r/app.py", StartLine: 1, EndLine: 1},
+		{Name: "dumps", Kind: parser.KindMethod, File: "/r/app.py", StartLine: 3, EndLine: 4},
+		{Name: "main", Kind: parser.KindFunction, File: "/r/app.py", StartLine: 6, EndLine: 9},
+	}
+	bare := []*parser.Symbol{
+		{Name: "dumps", Kind: parser.KindFunction, File: "/r/app.py", StartLine: 1, EndLine: 2},
+		{Name: "main", Kind: parser.KindFunction, File: "/r/app.py", StartLine: 4, EndLine: 6},
+	}
+	cases := []struct {
+		name    string
+		symbols []*parser.Symbol
+		call    parser.CallSite
+		want    string // callee file:name, "" for none
+	}{
+		{"repo json.py keeps json.dumps", shadowMod, parser.CallSite{Name: "dumps", Receiver: "json", File: "/r/app.py", Line: 3}, "/r/json.py:dumps"},
+		{"same-file json symbol keeps the method", sameFileVar, parser.CallSite{Name: "dumps", Receiver: "json", File: "/r/app.py", Line: 7}, "/r/app.py:dumps"},
+		{"bare call still binds", bare, parser.CallSite{Name: "dumps", File: "/r/app.py", Line: 5}, "/r/app.py:dumps"},
+		{"self never binds a module function", bare, parser.CallSite{Name: "dumps", Receiver: "self", File: "/r/app.py", Line: 5}, ""},
+		{"unknown receiver never binds a module function", bare, parser.CallSite{Name: "dumps", Receiver: "codec", File: "/r/app.py", Line: 5}, ""},
+	}
+	for _, tc := range cases {
+		g := BuildCallGraph(tc.symbols, []parser.CallSite{tc.call})
+		got := ""
+		if len(g.Edges) == 1 && g.Edges[0].Callee != nil {
+			got = g.Edges[0].Callee.File + ":" + g.Edges[0].Callee.Name
+		}
+		if got != tc.want {
+			t.Errorf("%s: callee = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }

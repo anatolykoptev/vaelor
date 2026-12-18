@@ -92,42 +92,27 @@ func TestIsShaped(t *testing.T) {
 	}
 }
 
-// TestTookFooter_Format verifies the footer format.
-func TestTookFooter_Format(t *testing.T) {
-	got := TookFooter(42 * time.Millisecond)
-	if got != "\ntook_ms=42" {
-		t.Fatalf("unexpected footer: %q", got)
+// TestPickFittingRaw_NothingAppended proves the JSON-safe picker: the chosen
+// rung comes back byte for byte (no condensation note, no cut marker), and a
+// ladder whose cheapest rung does not fit returns it whole with fits=false
+// rather than cutting it mid-document.
+func TestPickFittingRaw_NothingAppended(t *testing.T) {
+	l := Ladder{
+		{Name: "full", Render: func() string { return `{"a":"` + strings.Repeat("x", 100) + `"}` }},
+		{Name: "small", Render: func() string { return `{"a":1}` }},
 	}
-}
-
-// TestTookFooter_ClampsToMin1ms verifies sub-millisecond durations are
-// clamped to 1.
-func TestTookFooter_ClampsToMin1ms(t *testing.T) {
-	got := TookFooter(0)
-	if got != "\ntook_ms=1" {
-		t.Fatalf("zero duration must clamp to 1ms, got %q", got)
+	body, full, rung, fits := PickFittingRaw(l, 50)
+	if body != `{"a":1}` || rung != 2 || !fits {
+		t.Fatalf("got body=%q rung=%d fits=%v, want the small rung verbatim", body, rung, fits)
 	}
-}
-
-// TestAppendTook_Idempotent verifies that appending took twice does not
-// double-tag.
-func TestAppendTook_Idempotent(t *testing.T) {
-	text := "body"
-	tagged := AppendTook(text, 10*time.Millisecond)
-	doubleTagged := AppendTook(tagged, 20*time.Millisecond)
-	if doubleTagged != tagged {
-		t.Fatalf("double-append must be idempotent:\nfirst: %q\nsecond: %q", tagged, doubleTagged)
+	if !strings.HasPrefix(full, `{"a":"xxx`) {
+		t.Fatalf("full must be the rung-1 rendering, got %q", full)
 	}
-}
-
-// TestHasTookFooter detects the took_ms footer.
-func TestHasTookFooter(t *testing.T) {
-	if HasTookFooter("plain text") {
-		t.Fatal("plain text must not have took footer")
+	if body, _, rung, fits = PickFittingRaw(l, 3); body != `{"a":1}` || rung != 2 || fits {
+		t.Fatalf("no rung fits: want cheapest rung whole and fits=false, got body=%q rung=%d fits=%v", body, rung, fits)
 	}
-	tagged := AppendTook("body", 5*time.Millisecond)
-	if !HasTookFooter(tagged) {
-		t.Fatal("tagged text must be detected")
+	if body, _, rung, fits = PickFittingRaw(l, 500); rung != 1 || !fits || !strings.Contains(body, "xxx") {
+		t.Fatalf("rung 1 fits: got rung=%d fits=%v", rung, fits)
 	}
 }
 

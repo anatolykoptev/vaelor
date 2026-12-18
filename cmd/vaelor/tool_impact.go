@@ -40,6 +40,8 @@ type ImpactInput struct {
 	// listed direct caller's call site (snippet field). Off by default to
 	// keep the answer small; bounded by max_callers and max_bytes.
 	IncludeSnippets bool `json:"include_snippets,omitempty" jsonschema:"When true, attach a few source lines around each listed direct caller's call site as a snippet field. Default false."`
+	// Compact opts in to the token-saving JSON rendering (tool_impact_compact.go).
+	Compact bool `json:"compact,omitempty" jsonschema:"Opt-in token-saving rendering (default: false): callers grouped by file as name:call_line strings (repo-relative paths; transitive callers grouped by distance), structured paging, no LLM narrative and no per-caller package/confidence/community. Totals, blast_radius, risk_score, affected_packages, hotspot callers and notes stay. Same max_bytes ladder and spill file."`
 }
 
 const (
@@ -120,7 +122,11 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 
 	if !result.Found {
 		msg := fmt.Sprintf("symbol %q not found in repository", input.Symbol)
-		if suggestions := semanticSuggest(ctx, sem, root, input.Symbol, input.Language); suggestions != "" {
+		suggestions := semanticSuggest(ctx, sem, root, input.Symbol, input.Language)
+		if input.Compact {
+			return compactMissingSymbol(ctx, input.Symbol, msg, suggestions), nil
+		}
+		if suggestions != "" {
 			return textResult(formatToolErrorWithSuggestions("impact_analysis", msg, suggestions)), nil
 		}
 		return errResult(msg), nil
@@ -147,6 +153,7 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 	// hotspot-file callers first WITHIN the page. The hotspot set can differ
 	// between calls (churn/snapshot share a 15 s deadline), so it must never
 	// decide where a page starts.
+	directTotal := len(result.DirectCallers)
 	page, directCallersTruncNote := windowDirectCallers(result.DirectCallers, input, root, hotspotSet, cg.Tier)
 	result.DirectCallers = page
 
@@ -186,7 +193,9 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 
 	// Build output with optional narrative.
 	var notes []string
-	if directCallersTruncNote != "" {
+	// The compact rendering states the window as paging fields, so it leaves
+	// the prose note out.
+	if directCallersTruncNote != "" && !input.Compact {
 		notes = append(notes, directCallersTruncNote)
 	}
 	if snippetNote != "" {
@@ -196,6 +205,15 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 		notes = append(notes, n)
 	}
 	output := impactOutput{Result: result, Tier: cg.Tier, HotspotCallers: hotspotCallers, DirectHotspotCallers: directHotspotCallers, Notes: notes}
+	if directCallersTruncNote != "" {
+		output.Paging = newImpactPaging(directTotal, len(page), input)
+	}
+
+	// compact=true: one JSON document (tool_impact_compact.go) with its own
+	// JSON ladder and no LLM call; the ladder below serves the default format.
+	if input.Compact {
+		return impactCompactResult(ctx, input, output, root, deps.PathMappings, outputDir), nil
+	}
 
 	// #731: the narrative is NOT generated here. Rung 2 of the ladder below
 	// drops exactly this field, so generating it eagerly wastes a ~15 s LLM
@@ -250,7 +268,7 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 	// mispredicts in the reserve-wide band.
 	probeBudget := ladderEffectiveBudget("impact_analysis", outputDir, budget)
 	ladder := mcpmeta.Ladder{
-		{Name: "full", Render: func() string { return formatImpactFullLazy(output, probeBudget, genNarrative) }},
+		{Name: rungFull, Render: func() string { return formatImpactFullLazy(output, probeBudget, genNarrative) }},
 		{Name: "no-narrative", Render: func() string { return formatImpactNoNarrative(output) }},
 	}
 	if input.IncludeSnippets {
@@ -271,7 +289,7 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 			}})
 		}
 	}
-	ladder = append(ladder, mcpmeta.Rung{Name: "counts", Render: func() string { return formatImpactCounts(output) }})
+	ladder = append(ladder, mcpmeta.Rung{Name: rungCounts, Render: func() string { return formatImpactCounts(output) }})
 	body := renderLadder(ladder, "impact_analysis", outputDir, budget)
 	if input.MaxBytes > 0 {
 		body = mcpmeta.MarkBudgetApplied(body)
@@ -403,6 +421,10 @@ type impactOutput struct {
 	HotspotCallers       []string `json:"hotspot_callers,omitempty"` // caller symbol names whose file is a top hotspot, both tiers
 	DirectHotspotCallers []string `json:"-"`                         // page-only subset of HotspotCallers, matched by file+name
 	Notes                []string `json:"notes,omitempty"`           // informational messages about truncation etc.
+	// Paging describes the direct-caller window when one applies. Only the
+	// compact rendering reads it (the default one carries the same facts in a
+	// note), so it never reaches the default JSON.
+	Paging *impactPaging `json:"-"`
 }
 
 // impactFormatCount is a test-only seam for the render-count laziness

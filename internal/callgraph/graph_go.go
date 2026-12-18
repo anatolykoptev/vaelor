@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 
@@ -68,11 +69,47 @@ type goFileScope struct {
 // edge (issue #793).
 type goResolver struct {
 	byFile, byDir, byName map[string][]*parser.Symbol
-	scopes                map[string]*goFileScope // nil value = unreadable
+	scopes                map[string]*goFileScope     // nil value = unreadable
+	types                 map[string][]*parser.Symbol // Go type symbols by name, built lazily
+	asts                  map[string]*goParsedFile    // full parses for typed-field resolution; nil value = unreadable
+	// sources holds the bytes the parse step already read, by file path. A file
+	// found here is not opened again; any other file is read from disk through
+	// readRepoFilePrefix (confined, regular files only), as before. Reusing the
+	// parse step's bytes adds no read of a repo-controlled path and keeps the
+	// header consistent with the symbols parsed from the same bytes.
+	sources map[string][]byte
 }
 
-func newGoResolver(byFile, byDir, byName map[string][]*parser.Symbol) *goResolver {
-	return &goResolver{byFile: byFile, byDir: byDir, byName: byName, scopes: map[string]*goFileScope{}}
+// readRepoFilePrefix is the disk read the resolver falls back to (fsutil's
+// confined, regular-file-only read). It is a seam so a test can prove the
+// parse step's bytes are used instead of reopening each file.
+var readRepoFilePrefix atomic.Pointer[func(root, rel string, limit int64) ([]byte, error)]
+
+func init() {
+	fn := fsutil.ReadRepoFilePrefix
+	readRepoFilePrefix.Store(&fn)
+}
+
+// sourcePrefix returns the first limit bytes of file: from the parse step's
+// bytes when it has them, else from disk. ok is false when the file cannot be
+// read.
+func (g *goResolver) sourcePrefix(file string, limit int64) (src []byte, ok bool) {
+	if raw, found := g.sources[file]; found {
+		if int64(len(raw)) > limit {
+			raw = raw[:limit]
+		}
+		return raw, true
+	}
+	src, err := (*readRepoFilePrefix.Load())(filepath.Dir(file), filepath.Base(file), limit)
+	return src, err == nil
+}
+
+func newGoResolver(byFile, byDir, byName map[string][]*parser.Symbol, sources map[string][]byte) *goResolver {
+	return &goResolver{
+		byFile: byFile, byDir: byDir, byName: byName,
+		scopes: map[string]*goFileScope{}, asts: map[string]*goParsedFile{},
+		sources: sources,
+	}
 }
 
 // scope returns the header scope of file, or nil when it cannot be read.
@@ -80,16 +117,14 @@ func (g *goResolver) scope(file string) *goFileScope {
 	if sc, ok := g.scopes[file]; ok {
 		return sc
 	}
-	sc := readGoScope(file)
+	sc := g.readScope(file)
 	g.scopes[file] = sc
 	return sc
 }
 
-func readGoScope(file string) *goFileScope {
-	dir := filepath.Dir(file)
-	base := filepath.Base(file)
-	src, err := fsutil.ReadRepoFilePrefix(dir, base, goHeaderLimit)
-	if err != nil {
+func (g *goResolver) readScope(file string) *goFileScope {
+	src, ok := g.sourcePrefix(file, goHeaderLimit)
+	if !ok {
 		return nil
 	}
 	if sc := parseGoScope(src); sc != nil {
@@ -98,8 +133,8 @@ func readGoScope(file string) *goFileScope {
 	// The prefix may end before the package clause (a leading comment longer
 	// than the header limit). Retry the header parse bounded by the source-size
 	// limit; files that still fail stay unreadable.
-	src, err = fsutil.ReadRepoFilePrefix(dir, base, maxFileBytes)
-	if err != nil {
+	src, ok = g.sourcePrefix(file, maxFileBytes)
+	if !ok {
 		return nil
 	}
 	return parseGoScope(src)
@@ -166,9 +201,29 @@ func (g *goResolver) samePackageFamily(cs *parser.CallSite, sym *parser.Symbol) 
 	return a == b+goTestPkgSuffix || b == a+goTestPkgSuffix
 }
 
+// methodCandidates counts the repo methods called name.
+func (g *goResolver) methodCandidates(name string) int {
+	n := 0
+	for _, sym := range g.byName[name] {
+		if sym.Kind == parser.KindMethod {
+			n++
+		}
+	}
+	return n
+}
+
 func (g *goResolver) resolve(cs *parser.CallSite) *parser.Symbol {
 	callDir := filepath.Dir(cs.File)
 	bare := cs.Receiver == ""
+
+	// `h.field.Method()` with several same-named methods (a production type and
+	// its test doubles): the field's declared type names the target, which the
+	// name-only rules below cannot see (issue #835).
+	if !bare && g.methodCandidates(cs.Name) > 1 {
+		if sym := g.resolveFieldMethod(cs); sym != nil {
+			return sym
+		}
+	}
 
 	// Same package: a bare identifier names a function, a qualified one a
 	// method (its qualifier is a value).

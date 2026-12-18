@@ -2,11 +2,17 @@ package callgraph
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/anatolykoptev/vaelor/internal/ingest"
+	"github.com/anatolykoptev/vaelor/internal/parser"
 )
 
 // writeGoFixture materialises files (relative path -> source) under a fresh
@@ -451,6 +457,9 @@ func CallDot() { DotFn() }
 // Shared L2 entries built by an older resolver must not be read back by this
 // binary: the resolver version is part of the key prefix.
 func TestCGL2PrefixCarriesResolverVersion(t *testing.T) {
+	if ResolverVersion < 4 { // 4: embedded-interface-field dispatch (#835)
+		t.Errorf("ResolverVersion = %d: edges changed for unchanged source, graphs cached by version 3 must be ignored", ResolverVersion)
+	}
 	want := "r" + strconv.Itoa(ResolverVersion) + ":"
 	if !strings.HasSuffix(cgL2Prefix, want) {
 		t.Errorf("cgL2Prefix = %q, want suffix %q", cgL2Prefix, want)
@@ -523,6 +532,247 @@ func TestBuildFromRepo_GoOversizeCommentNoFalsePackageEdge(t *testing.T) {
 		}
 		if !got["Fn@dep"] {
 			t.Errorf("Wire -> dep.Fn lost: the header retry must still bind the real import; edges=%v", got)
+		}
+	})
+}
+
+// calleeIDs returns "Receiver.Name@dir" for every RESOLVED edge out of caller
+// whose call site spells calleeName.
+func calleeIDs(cg *CallGraph, caller, calleeName string) []string {
+	var out []string
+	for _, e := range cg.Edges {
+		if e.Caller == nil || e.Caller.Name != caller || e.CalleeName != calleeName || e.Callee == nil {
+			continue
+		}
+		out = append(out, e.Callee.Receiver+"."+e.Callee.Name+"@"+filepath.Base(filepath.Dir(e.Callee.File)))
+	}
+	return out
+}
+
+// Issue #835: `h.store.Save()` calls a method through a typed struct field.
+// When a test double declares the same method name, the name alone is
+// ambiguous and the tree-sitter tier used to drop the production edge (or bind
+// the double that shares the caller's directory). The field's declared type
+// names the target, so the edge must land on the production method and on no
+// same-named method of an unrelated type.
+func TestBuildFromRepo_GoMethodThroughTypedField(t *testing.T) {
+	tiers(t, func(t *testing.T, withModule bool, wantTier string) {
+		dir := writeGoFixture(t, withModule, map[string]string{
+			"store/store.go":    "package store\n\ntype Store struct{}\n\nfunc (s *Store) Save() {}\n",
+			"storetest/fake.go": "package storetest\n\ntype Fake struct{}\n\nfunc (f *Fake) Save() {}\n",
+			"app/handler.go": `package app
+
+import "example.com/scoped/store"
+
+type Handler struct {
+	store *store.Store
+	loose Saver
+}
+
+// Saver is an interface: a call through it has no single method target.
+type Saver interface{ Save() }
+
+func (h *Handler) Handle() { h.store.Save() }
+
+func (h *Handler) ViaInterface() { h.loose.Save() }
+
+func WithParam(h *Handler) { h.store.Save() }
+
+func Unknown(x struct{ store int }) { x.store.Save() }
+`,
+			"local/local.go": `package local
+
+type Saver struct{}
+
+func (s *Saver) Save() {}
+
+type Worker struct {
+	saver *Saver
+}
+
+func (w *Worker) Run() { w.saver.Save() }
+`,
+			"local/local_test.go": `package local
+
+type fakeSaver struct{}
+
+func (f *fakeSaver) Save() {}
+
+func useFake(w *Worker) { w.saver.Save() }
+`,
+		})
+		cg := buildTier(t, dir, wantTier)
+
+		for _, caller := range []string{"Handle", "WithParam"} {
+			if got := calleeIDs(cg, caller, "Save"); len(got) != 1 || got[0] != "Store.Save@store" {
+				t.Errorf("%s -> Save = %v, want exactly [Store.Save@store]", caller, got)
+			}
+		}
+		for _, caller := range []string{"Run", "useFake"} {
+			if got := calleeIDs(cg, caller, "Save"); len(got) != 1 || got[0] != "Saver.Save@local" {
+				t.Errorf("%s -> Save = %v, want exactly [Saver.Save@local]", caller, got)
+			}
+		}
+		// No evidence of the target type: no edge, never a guess. (go/types
+		// legitimately fans an interface call out to every implementer, so the
+		// interface leg is asserted on the tree-sitter tier only.)
+		noEdge := []string{"Unknown"}
+		if !withModule {
+			noEdge = append(noEdge, "ViaInterface")
+		}
+		for _, caller := range noEdge {
+			if got := calleeIDs(cg, caller, "Save"); len(got) != 0 {
+				t.Errorf("%s -> Save = %v, want no resolved edge", caller, got)
+			}
+		}
+		// The doubles gain no caller.
+		for _, e := range cg.Edges {
+			if e.Callee != nil && (e.Callee.Receiver == "Fake" || e.Callee.Receiver == "fakeSaver") &&
+				e.Caller != nil && e.Caller.Name != "ViaInterface" {
+				t.Errorf("double %s.Save bound to caller %s", e.Callee.Receiver, e.Caller.Name)
+			}
+		}
+	})
+}
+
+// #835: a method called through an EMBEDDED interface field (`type Embedder
+// struct{ store }`, `e.Upsert(...)`) reaches the concrete type implementing
+// the interface in another package. A same-named method with another
+// signature is no implementer, whatever its name. The typed pass is the only
+// leg that can know this; the tree-sitter tier keeps its baseline.
+func TestBuildFromRepo_GoEmbeddedInterfaceFieldDispatch(t *testing.T) {
+	dir := writeGoFixture(t, true, map[string]string{
+		"db/db.go": `package db
+
+type Postgres struct{}
+
+func (p *Postgres) Upsert(slug, body string) error { return nil }
+`,
+		"other/other.go": `package other
+
+type Wrong struct{}
+
+func (w *Wrong) Upsert(slug string) error { return nil }
+`,
+		"emb/emb.go": `package emb
+
+import "example.com/scoped/db"
+
+type store interface{ Upsert(slug, body string) error }
+
+type Embedder struct{ store }
+
+func (e *Embedder) Write() { _ = e.Upsert("a", "b") }
+
+func New(p *db.Postgres) *Embedder { return &Embedder{store: p} }
+`,
+	})
+	cg := buildTier(t, dir, "enhanced")
+	got := resolvedCallees(t, cg, "Write")
+	if !got["Upsert@db"] {
+		t.Errorf("Write must reach db.Postgres.Upsert through the embedded interface; edges=%v", got)
+	}
+	if got["Upsert@other"] {
+		t.Errorf("same-name wrong-signature other.Wrong.Upsert is not an implementer; edges=%v", got)
+	}
+}
+
+// countDiskReads makes the resolver's disk fallback count its calls (and, when
+// fail is set, refuse them) until the test ends.
+func countDiskReads(t *testing.T, fail bool) *atomic.Int64 {
+	t.Helper()
+	var n atomic.Int64
+	prev := readRepoFilePrefix.Load()
+	fn := func(root, rel string, limit int64) ([]byte, error) {
+		n.Add(1)
+		if fail {
+			return nil, errors.New("disk read refused by test")
+		}
+		return (*prev)(root, rel, limit)
+	}
+	readRepoFilePrefix.Store(&fn)
+	t.Cleanup(func() { readRepoFilePrefix.Store(prev) })
+	return &n
+}
+
+func edgeKeys(cg *CallGraph) []string {
+	var out []string
+	for _, e := range cg.Edges {
+		key := e.CalleeName + "@" + strconv.Itoa(int(e.Line))
+		if e.Caller != nil {
+			key = e.Caller.Name + ">" + key
+		}
+		if e.Callee != nil {
+			key += "->" + filepath.ToSlash(e.Callee.File) + ":" + strconv.Itoa(int(e.Callee.StartLine))
+		}
+		out = append(out, key)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// The Go resolver reads each file's header (and, for field-typed receivers, its
+// declarations) to apply Go's scoping rules. BuildAndEnrich has already read
+// every one of those files for the parse step, so it hands the bytes over
+// instead of letting the resolver reopen ~1k files one by one on the cold path.
+// The fixture's edges all need a readable file: an aliased import (no directory
+// name matches `d`), a package clause past the 64 KiB header prefix, and a
+// method reached through a typed field next to a same-named test double.
+func TestBuildAndEnrich_GoResolverReusesParsedSource(t *testing.T) {
+	files := map[string]string{
+		"app/app.go":        "package app\n\nimport d \"example.com/scoped/dep\"\n\nfunc Run() { d.Fn() }\n",
+		"big/big.go":        "/*" + strings.Repeat("x", 70*1024) + "*/\npackage big\n\nimport \"example.com/scoped/dep\"\n\nfunc Big() { dep.Fn() }\n",
+		"dep/dep.go":        "package dep\n\nfunc Fn() {}\n",
+		"store/store.go":    "package store\n\ntype Store struct{}\n\nfunc (s *Store) Save() {}\n",
+		"storetest/fake.go": "package storetest\n\ntype Fake struct{}\n\nfunc (f *Fake) Save() {}\n",
+		"web/handler.go":    "package web\n\nimport \"example.com/scoped/store\"\n\ntype H struct{ store *store.Store }\n\nfunc (h *H) Handle() { h.store.Save() }\n",
+	}
+	want := map[string]string{"Run": "Fn@dep", "Big": "Fn@dep", "Handle": "Save@store"}
+	check := func(t *testing.T, cg *CallGraph) {
+		t.Helper()
+		for caller, callee := range want {
+			if got := resolvedCallees(t, cg, caller); !got[callee] || len(got) != 1 {
+				t.Errorf("%s -> %s lost; edges=%v", caller, callee, got)
+			}
+		}
+	}
+
+	t.Run("pipeline hands over the parsed bytes", func(t *testing.T) {
+		dir := writeGoFixture(t, false, files)
+		reads := countDiskReads(t, true)
+		res, err := BuildAndEnrich(context.Background(), PipelineOpts{Root: dir, Language: "go", MaxFileBytes: maxFileBytes})
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, res.CG)
+		if n := reads.Load(); n != 0 {
+			t.Errorf("the resolver reopened %d files the parse step had already read", n)
+		}
+	})
+
+	t.Run("a file without handed-over bytes is read from disk, same edges", func(t *testing.T) {
+		dir := writeGoFixture(t, false, files)
+		ir, err := ingest.IngestRepo(context.Background(), ingest.IngestOpts{Root: dir, Languages: []string{"go"}, MaxFileBytes: maxFileBytes})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var syms []*parser.Symbol
+		var calls []parser.CallSite
+		pr := ingest.ParseFilesParallel(context.Background(), ir.Files, parser.ParseOpts{IncludeBody: true, IncludeImports: true, IncludeTypeRels: true}, nil)
+		results := make([]parseResult, len(pr))
+		for i, r := range pr {
+			syms, calls = append(syms, r.Result.Symbols...), append(calls, r.Calls...)
+			results[i] = parseResult{src: r.Raw}
+		}
+		reads := countDiskReads(t, false)
+		disk := BuildCallGraphWithOpts(syms, calls, BuildOpts{})
+		if reads.Load() == 0 {
+			t.Fatal("without Sources the resolver must read headers from disk")
+		}
+		check(t, disk)
+		handed := BuildCallGraphWithOpts(syms, calls, BuildOpts{Sources: goSources(ir.Files, results)})
+		if a, b := strings.Join(edgeKeys(disk), "\n"), strings.Join(edgeKeys(handed), "\n"); a != b {
+			t.Errorf("edges differ between the disk read and the handed-over bytes:\ndisk:\n%s\nhanded:\n%s", a, b)
 		}
 	})
 }

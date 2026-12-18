@@ -7,6 +7,7 @@ import (
 	"context"
 	"io/fs"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -105,6 +106,10 @@ func effectiveMaxFiles(optsMaxFiles int) int {
 	return maxWalkFiles
 }
 
+// LiveWorktree enables request-time discovery of saved edits and new files.
+// A local editor session has no external indexer to invalidate its caches.
+func LiveWorktree() bool { return os.Getenv("VAELOR_LIVE_WORKTREE") == "1" }
+
 // IngestRepo walks a local repository directory and returns all source files
 // that match the given options.
 //
@@ -118,17 +123,22 @@ func effectiveMaxFiles(optsMaxFiles int) int {
 func IngestRepo(ctx context.Context, opts IngestOpts) (*IngestResult, error) {
 	root := filepath.Clean(opts.Root)
 
-	// Check process-level cache before walking. The cache validates the
-	// content hash on every hit, so a git checkout during a session
-	// invalidates the entry immediately.
+	if LiveWorktree() {
+		return walkRepo(ctx, root, opts)
+	}
 	key := cacheKey(root, opts)
 	if cached := ingestCache.get(key, root); cached != nil {
-		slog.Debug("ingest: cache hit",
-			slog.String("root", root),
-			slog.Int("files", len(cached.Files)))
+		slog.Debug("ingest: cache hit", slog.String("root", root), slog.Int("files", len(cached.Files)))
 		return cached, nil
 	}
+	result, err := walkRepo(ctx, root, opts)
+	if err == nil {
+		ingestCache.put(key, result, root)
+	}
+	return result, err
+}
 
+func walkRepo(ctx context.Context, root string, opts IngestOpts) (*IngestResult, error) {
 	slog.Info("ingest: starting repo walk",
 		slog.String("root", root),
 		slog.String("skip_dirs", strings.Join(IgnoredDirNames(), ",")),
@@ -170,28 +180,28 @@ func IngestRepo(ctx context.Context, opts IngestOpts) (*IngestResult, error) {
 			return nil
 		}
 
-		if opts.MaxRepoBytes > 0 && result.TotalBytes > opts.MaxRepoBytes {
-			result.SkippedReasons["repo_oversize"]++
-			result.SkippedCount++
-			return nil
-		}
-		if len(result.Files) < maxFiles {
-			result.Files = append(result.Files, file)
-			result.TotalBytes += file.Size
-		} else {
-			result.SkippedReasons["max_files"]++
-		}
-
+		result.addFile(file, maxFiles, opts.MaxRepoBytes)
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	// Store in process-level cache for reuse by subsequent tool calls.
-	ingestCache.put(key, result, root)
-
 	return result, nil
+}
+
+func (result *IngestResult) addFile(file *File, maxFiles int, maxBytes int64) {
+	if maxBytes > 0 && result.TotalBytes > maxBytes {
+		result.SkippedReasons["repo_oversize"]++
+		result.SkippedCount++
+		return
+	}
+	if len(result.Files) < maxFiles {
+		result.Files = append(result.Files, file)
+		result.TotalBytes += file.Size
+	} else {
+		result.SkippedReasons["max_files"]++
+	}
 }
 
 // handleDir decides whether a directory should be skipped entirely.

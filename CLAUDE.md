@@ -21,6 +21,7 @@
 | `internal/freshness/` | Dependency freshness + CVE/vulnerability checking via OSV.dev API |
 | `internal/polyglot/` | Multi-language repo structure detection |
 | `internal/routes/` | HTTP route extraction (7 languages, used for cross-language edges) |
+| `internal/netguard/` | SSRF pre-dispatch check for user URLs handed to ox-browser (`site_analyze`, `site_crawl`); stdlib-only leaf, mirrors go-kit `httputil.CheckURL` |
 | `internal/slugparse/` | Canonical slug parser shared by `forge` and `ingest`; stdlib-only leaf package |
 | `internal/forge/` | Multi-forge abstraction: `Forge` interface, GitHub + GitLab implementations, URL detection, registry |
 | `internal/websearch/` | HTTP client for go-search MCP (smart_search depth=fast), used by repo_search |

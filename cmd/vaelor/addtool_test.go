@@ -9,32 +9,65 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// TestAddTookFooter_PresentOnEveryResponse verifies that the addTool wrapper
-// appends a took_ms footer to every non-error tool response. This is the
-// observability contract from #572.
-func TestAddTookFooter_PresentOnEveryResponse(t *testing.T) {
+// tookMS reads _meta.took_ms as the int64 the wrapper stored.
+func tookMS(t *testing.T, res *mcp.CallToolResult) int64 {
+	t.Helper()
+	v, ok := res.Meta["took_ms"].(int64)
+	if !ok {
+		t.Fatalf("_meta.took_ms must be an int64, got %#v (meta %v)", res.Meta["took_ms"], res.Meta)
+	}
+	return v
+}
+
+// TestAddTookMeta_OnEveryResponse verifies that the addTool wrapper reports
+// the duration in _meta.took_ms of every non-error tool response and leaves
+// the text exactly as the handler produced it (#1143, on top of the
+// observability contract from #572).
+//
+// RED-on-revert: put the text footer back (or drop setResultMeta) and the
+// byte-for-byte or the _meta assertion fails.
+func TestAddTookMeta_OnEveryResponse(t *testing.T) {
 	// Simulate what the addTool wrapper does after a handler returns.
 	res := textResult("hello world")
 	applyBudgetAndTook(res, 42*time.Millisecond, mcpmeta.Envelope{})
 
-	got := textContentOf(t, res)
-	if !strings.Contains(got, "took_ms=") {
-		t.Fatalf("response must contain took_ms footer, got:\n%s", got)
+	if got := textContentOf(t, res); got != "hello world" {
+		t.Fatalf("text must equal the handler output byte for byte, got %q", got)
 	}
-	if !strings.Contains(got, "took_ms=42") {
-		t.Fatalf("footer must show 42ms, got:\n%s", got)
+	if ms := tookMS(t, res); ms != 42 {
+		t.Fatalf("_meta.took_ms = %d, want 42", ms)
+	}
+
+	fast := textResult("quick")
+	applyBudgetAndTook(fast, 0, mcpmeta.Envelope{})
+	if ms := tookMS(t, fast); ms != 1 {
+		t.Fatalf("a sub-millisecond call must report took_ms=1, got %d", ms)
 	}
 }
 
-// TestAddTookFooter_NotOnErrors verifies that error results are returned
+// TestAddTookMeta_KeepsHandlerMeta verifies the wrapper adds to a handler's
+// own _meta instead of replacing it (understand reports condensed/full_result
+// there).
+func TestAddTookMeta_KeepsHandlerMeta(t *testing.T) {
+	res := textResult("{}")
+	res.Meta = mcp.Meta{"condensed": "x"}
+	applyBudgetAndTook(res, 3*time.Millisecond, mcpmeta.Envelope{})
+	if res.Meta["condensed"] != "x" || tookMS(t, res) != 3 {
+		t.Fatalf("handler meta must survive alongside took_ms, got %v", res.Meta)
+	}
+}
+
+// TestAddTookMeta_NotOnErrors verifies that error results are returned
 // unchanged (no budget shaping, no took_ms).
-func TestAddTookFooter_NotOnErrors(t *testing.T) {
+func TestAddTookMeta_NotOnErrors(t *testing.T) {
 	res := errResult("something went wrong")
 	applyBudgetAndTook(res, 10*time.Millisecond, mcpmeta.Envelope{})
 
-	got := textContentOf(t, res)
-	if strings.Contains(got, "took_ms=") {
-		t.Fatalf("error result must not get took_ms footer, got:\n%s", got)
+	if got := textContentOf(t, res); got != "something went wrong" {
+		t.Fatalf("error text must be unchanged, got:\n%s", got)
+	}
+	if res.Meta != nil {
+		t.Fatalf("error result must not get _meta, got %v", res.Meta)
 	}
 }
 
@@ -52,8 +85,11 @@ func TestAddBudgetShaping_OverBudget(t *testing.T) {
 	if !strings.Contains(got, "[truncated:") {
 		t.Fatalf("shaped response must have truncation footer")
 	}
-	if !strings.Contains(got, "took_ms=") {
-		t.Fatalf("shaped response must still have took_ms footer")
+	if strings.Contains(got, "took_ms") {
+		t.Fatalf("took_ms must not enter the text, got tail:\n%s", got[len(got)-100:])
+	}
+	if ms := tookMS(t, res); ms != 5 {
+		t.Fatalf("shaped response must still report _meta.took_ms=5, got %d", ms)
 	}
 }
 
@@ -91,8 +127,11 @@ func TestSoftDeadlineResult_Format(t *testing.T) {
 	if !strings.Contains(got, "LLM analysis skipped") {
 		t.Fatalf("partial result must contain what was skipped, got:\n%s", got)
 	}
-	if !strings.Contains(got, "took_ms=") {
-		t.Fatalf("partial result must contain took_ms, got:\n%s", got)
+	if strings.Contains(got, "took_ms") {
+		t.Fatalf("took_ms must not enter the partial text, got:\n%s", got)
+	}
+	if ms := tookMS(t, res); ms != 30000 {
+		t.Fatalf("partial result must carry _meta.took_ms=30000, got %d", ms)
 	}
 }
 
@@ -126,8 +165,11 @@ func TestShapedPartialResult_LargeBody(t *testing.T) {
 	if !strings.Contains(got, "partial: true") {
 		t.Fatalf("partial footer must survive shaping, got tail:\n%s", got[len(got)-300:])
 	}
-	if !strings.Contains(got, "took_ms=") {
-		t.Fatal("took_ms footer must survive shaping")
+	if strings.Contains(got, "took_ms") {
+		t.Fatal("took_ms must not be in the text")
+	}
+	if ms := tookMS(t, res); ms != 3000 {
+		t.Fatalf("partial path must carry _meta.took_ms=3000, got %d", ms)
 	}
 	if !strings.Contains(got, "[truncated:") {
 		t.Fatal("over-budget body must carry the truncation footer")
@@ -168,11 +210,11 @@ func TestDataflowFetchWindow(t *testing.T) {
 // MarkBudgetApplied again -> the budget-50 and budget rows lose the partial footer.
 func TestShapedPartialResult_FooterSurvivesWrapperReshape(t *testing.T) {
 	const budget = mcpmeta.DefaultBudget
-	// Reserve: partial footer (~110 bytes) + took footer. Computed the same
-	// way the implementation does.
+	// Reserve: the partial footer (~110 bytes). Computed the same way the
+	// implementation does.
 	elapsed := 3 * time.Second
 	partialFooter := mcpmeta.PartialFooter("LLM stage skipped", mcpmeta.DefaultRetryAfterSeconds)
-	reserve := len(partialFooter) + len(mcpmeta.TookFooter(elapsed))
+	reserve := len(partialFooter)
 
 	makeBody := func(n int) string {
 		// Line-structured so Shape's newline-aware cut keeps the head.
@@ -205,8 +247,11 @@ func TestShapedPartialResult_FooterSurvivesWrapperReshape(t *testing.T) {
 			if !strings.Contains(got, "retry_after_seconds:") {
 				t.Fatalf("retry hint must survive the wrapper, got tail:\n%s", got[len(got)-400:])
 			}
-			if !strings.HasSuffix(got, mcpmeta.TookFooter(elapsed)) {
-				t.Fatalf("final text must end with the took_ms footer, got tail:\n%s", got[len(got)-200:])
+			if !strings.HasSuffix(got, partialFooter) {
+				t.Fatalf("final text must end with the partial footer, got tail:\n%s", got[len(got)-200:])
+			}
+			if ms := tookMS(t, res); ms != 3000 {
+				t.Fatalf("_meta.took_ms = %d, want 3000", ms)
 			}
 			// The generic wrapper [truncated: footer is only acceptable when
 			// the reserve step itself cut the body (bodyLen+reserve > budget).
@@ -227,16 +272,15 @@ func TestShapedPartialResult_FooterSurvivesWrapperReshape(t *testing.T) {
 }
 
 // TestShapedPartialResult_SmallBody_NotMarked verifies the no-op contract: a
-// body far under budget comes out as body + partial footer + took footer and
-// nothing else (the budget-applied marker is stripped by the wrapper).
+// body far under budget comes out as body + partial footer and nothing else (the budget-applied marker is stripped by the wrapper).
 func TestShapedPartialResult_SmallBody_NotMarked(t *testing.T) {
 	body := strings.Repeat("x", 200)
 	elapsed := 5 * time.Millisecond
 	res := shapedPartialResult(body, mcpmeta.DefaultBudget, "", "LLM stage skipped", elapsed)
 	applyBudgetAndTook(res, elapsed, mcpmeta.Envelope{})
 	got := textContentOf(t, res)
-	want := body + mcpmeta.PartialFooter("LLM stage skipped", mcpmeta.DefaultRetryAfterSeconds) + mcpmeta.TookFooter(elapsed)
+	want := body + mcpmeta.PartialFooter("LLM stage skipped", mcpmeta.DefaultRetryAfterSeconds)
 	if got != want {
-		t.Fatalf("small body must come out as body + partial + took, nothing else:\n got %q\nwant %q", got, want)
+		t.Fatalf("small body must come out as body + partial footer, nothing else:\n got %q\nwant %q", got, want)
 	}
 }
