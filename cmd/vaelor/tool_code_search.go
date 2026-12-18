@@ -177,9 +177,9 @@ func handleCodeSearchInner(ctx context.Context, input CodeSearchInput, deps anal
 	// receives a hard-truncated mid-document fragment.
 	mappings := deps.PathMappings
 	ladder := mcpmeta.Ladder{
-		{Name: "full", Render: func() string { return marshalSearchXML(formatCodeSearchXML(input, matches, mappings)) }},
+		{Name: rungFull, Render: func() string { return marshalSearchXML(formatCodeSearchXML(input, matches, mappings)) }},
 		{Name: "no-context", Render: func() string { return marshalSearchXML(formatCodeSearchXMLNoContext(input, matches, mappings)) }},
-		{Name: "counts", Render: func() string { return marshalSearchXML(formatCodeSearchXMLSummary(input, matches, mappings)) }},
+		{Name: rungCounts, Render: func() string { return marshalSearchXML(formatCodeSearchXMLSummary(input, matches, mappings)) }},
 	}
 	body := renderLadder(ladder, "code_search", outputDir, mcpmeta.DefaultBudget)
 	return textResult(body), nil

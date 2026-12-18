@@ -690,13 +690,13 @@ func finalResult(
 	// a no-op because body fits.
 	mappings := deps.AnalyzeDeps.PathMappings
 	ladder := mcpmeta.Ladder{
-		{Name: "full", Render: func() string {
+		{Name: rungFull, Render: func() string {
 			return formatSemanticResults(input, reranked, mappings)
 		}},
 		{Name: "no-snippet", Render: func() string {
 			return formatSemanticResultsCompact(input, reranked, mappings)
 		}},
-		{Name: "counts", Render: func() string {
+		{Name: rungCounts, Render: func() string {
 			return formatSemanticResultsCounts(input, reranked, mappings)
 		}},
 	}

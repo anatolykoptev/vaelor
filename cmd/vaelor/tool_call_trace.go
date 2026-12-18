@@ -419,7 +419,7 @@ func handleCallTrace(ctx context.Context, input CallTraceInput, deps analyze.Dep
 	// unreached rung is never rendered. The common case (full tree fits
 	// rung 1) does exactly one render, not three.
 	ladder := mcpmeta.Ladder{
-		{Name: "full", Render: func() string {
+		{Name: rungFull, Render: func() string {
 			resp := xmlTraceResponse{
 				Trace: xmlTrace{
 					Symbol:                output.Symbol,
@@ -465,7 +465,7 @@ func handleCallTrace(ctx context.Context, input CallTraceInput, deps analyze.Dep
 			}
 			return marshalTraceXML(resp)
 		}},
-		{Name: "counts", Render: func() string {
+		{Name: rungCounts, Render: func() string {
 			// Rung 3: counts — N callers/callees across M files + immediate list.
 			total, fileCount, immediateNodes := buildTraceCounts(output.CallTree)
 			resp := xmlTraceCountsResponse{

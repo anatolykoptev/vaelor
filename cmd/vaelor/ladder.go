@@ -12,6 +12,11 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+const (
+	rungFull   = "full"
+	rungCounts = "counts"
+)
+
 // renderLadder runs the progressive result-shortening ladder and returns the
 // final body text. It is the single shared glue extracted from code_search's
 // handleCodeSearchInner (#685 part 2) so every adopting tool gets the five

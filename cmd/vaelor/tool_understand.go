@@ -201,9 +201,9 @@ func handleUnderstand(ctx context.Context, input UnderstandInput, deps analyze.D
 // rendering is inside its closure, so an unreached rung is never rendered.
 func understandLadder(result *compound.UnderstandResult, warmNote string, warm callgraph.WarmState) mcpmeta.Ladder {
 	return mcpmeta.Ladder{
-		{Name: "full", Render: func() string { return formatUnderstandFull(result) }},
+		{Name: rungFull, Render: func() string { return formatUnderstandFull(result) }},
 		{Name: "no-learnings", Render: func() string { return formatUnderstandNoLearnings(result) }},
-		{Name: "counts", Render: func() string {
+		{Name: rungCounts, Render: func() string {
 			return formatUnderstandCounts(result, shortenWarnings(result.Warnings, warmNote, warm))
 		}},
 		{Name: "minimal", Render: func() string {
