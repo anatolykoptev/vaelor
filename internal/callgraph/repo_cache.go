@@ -66,6 +66,10 @@ var cgCache = &callGraphCache{
 	lru: cache.NewLRU[string, cgCacheEntry](cgCacheMaxSize),
 }
 
+// repoContentHashFn is the repo-freshness hash used to stamp and validate L2
+// entries. A variable so tests can count the full-tree walks it costs.
+var repoContentHashFn = ingest.RepoContentHash
+
 // SetL2 wires the process-level callgraph cache to Redis. Passing an empty
 // redisURL disables L2. Called once from cmd/go-code/register.go at startup.
 func SetL2(redisURL string) {
@@ -119,7 +123,7 @@ func (c *callGraphCache) getWithAt(key, root string) (*CallGraph, time.Time, boo
 	}
 
 	// Validate content hash before trusting a cross-process L2 entry.
-	if ingest.RepoContentHash(root) != entry.ContentHash {
+	if repoContentHashFn(root) != entry.ContentHash {
 		// Stale L2 entry; delete it to avoid serving it again. A concurrent
 		// set may write a fresh entry between the hash check and this Del, so
 		// the delete can discard that fresh entry. That costs one rebuild but
@@ -145,7 +149,6 @@ func (c *callGraphCache) get(key, root string) (*CallGraph, bool) {
 }
 
 func (c *callGraphCache) set(key string, cg *CallGraph, root string) {
-	hash := ingest.RepoContentHash(root)
 	at := time.Now()
 
 	c.mu.Lock()
@@ -154,6 +157,9 @@ func (c *callGraphCache) set(key string, cg *CallGraph, root string) {
 	c.mu.Unlock()
 
 	if l2 != nil {
+		// The content hash walks the whole repo and is read only by the L2
+		// wire entry; an L1-only process must not pay for it.
+		hash := repoContentHashFn(root)
 		if data, err := encodeCGEntry(cg, at, hash); err == nil {
 			_ = l2.Set(context.Background(), key, data, cgCacheTTL)
 		}
