@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.83.0](https://github.com/anatolykoptev/vaelor/compare/v1.82.1...v1.83.0) (2026-12-18)
+
+
+### Added
+
+* improve call resolution, live indexing and compact search responses ([#1146](https://github.com/anatolykoptev/vaelor/issues/1146)) ([34fd2a3](https://github.com/anatolykoptev/vaelor/commit/34fd2a3e144b33cd9f4c2eea17c55afc1c7ffc20))
+
 ## [1.82.1](https://github.com/anatolykoptev/vaelor/compare/v1.82.0...v1.82.1) (2026-12-14)
 
 
