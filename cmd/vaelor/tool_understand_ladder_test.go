@@ -988,6 +988,9 @@ type compactDoc struct {
 func TestUnderstand_Compact_SmallerSameFacts(t *testing.T) {
 	root := t.TempDir()
 	cg := buildClusteredUnderstandCallGraph()
+	// Keep one absolute path to exercise compact path mapping without
+	// multiplying the temporary root across the forty references.
+	cg.Symbols[0].File = root + "/" + cg.Symbols[0].File
 	defer setupUnderstandBuildSeam(t, cg)()
 
 	in := UnderstandInput{Repo: root, Symbol: "Foo", IncludeCallers: true, MaxBytes: 9000}
