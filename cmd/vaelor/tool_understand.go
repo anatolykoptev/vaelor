@@ -184,10 +184,7 @@ func handleUnderstand(ctx context.Context, input UnderstandInput, deps analyze.D
 	// sentinel so the wrapper skips re-shaping at DefaultBudget (matches
 	// semantic_search's behaviour). The last rung ("minimal") is sized to fit
 	// any budget >= mcpmeta.MinBudget, so the cut path never runs.
-	ladder := understandLadder(result, warmNote, cg.Warm)
-	if input.Compact {
-		ladder = understandCompactLadder(result, warmNote, cg.Warm)
-	}
+	ladder := pickUnderstandLadder(input.Compact, result, warmNote, cg.Warm)
 	budget := mcpmeta.ResolveBudget(input.MaxBytes, mcpmeta.DefaultBudget)
 	// The body is ONE JSON document, so the condensation note and spill
 	// pointer travel in _meta (and as JSON fields), and the wrapper delivers

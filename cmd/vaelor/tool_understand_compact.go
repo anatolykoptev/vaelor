@@ -185,3 +185,12 @@ func understandCompactLadder(result *compound.UnderstandResult, warmNote string,
 		}},
 	}
 }
+
+// pickUnderstandLadder returns the compact ladder for an explicit opt-in and
+// the default ladder otherwise.
+func pickUnderstandLadder(compact bool, result *compound.UnderstandResult, warmNote string, warm callgraph.WarmState) mcpmeta.Ladder {
+	if compact {
+		return understandCompactLadder(result, warmNote, warm)
+	}
+	return understandLadder(result, warmNote, warm)
+}
