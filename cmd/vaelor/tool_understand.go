@@ -26,6 +26,7 @@ type UnderstandInput struct {
 	Language       string `json:"language,omitempty" jsonschema:"Limit to files of this language"`
 	IncludeCallers bool   `json:"include_callers,omitempty" jsonschema:"Include who calls this symbol (default: false)"`
 	FieldAccess    bool   `json:"field_access,omitempty" jsonschema:"When true, include heuristic argument-reference call sites (struct field accesses, identifier args) as callees even when they don't resolve to a known function — legacy permissive behaviour. Default false: only true call expressions and resolved function references are reported."`
+	Compact        bool   `json:"compact,omitempty" jsonschema:"Opt-in token-saving rendering for context-limited clients (default: false). Same facts, shorter: callees/callers are grouped by file as name:line strings, and body_analysis, prior_learnings, graph_signals and per-symbol detail (signature, complexity) are omitted. Tier, counts, warnings and the symbol's name/file/line stay. Uses the same max_bytes ladder and spill file."`
 	MaxBytes       int    `json:"max_bytes,omitempty" jsonschema:"Response budget in bytes (default 8192). When the response exceeds this, a progressively condensed rendering is returned with a note saying how it was shortened."`
 }
 
@@ -49,7 +50,8 @@ func registerUnderstand(server *mcp.Server, cfg Config, deps analyze.Deps, sem *
 			"Use instead of separate call_trace + symbol_search + code_graph calls. " +
 			"Suggests similar symbols when the target is not found. " +
 			"When a code_graph snapshot exists: shows tested_by (test functions covering this symbol) " +
-			"and dead_code_score (CE reranker confidence that this function is unused, if applicable).",
+			"and dead_code_score (CE reranker confidence that this function is unused, if applicable). " +
+			"compact=true returns the same facts in a much smaller document for context-limited clients.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input UnderstandInput) (*mcp.CallToolResult, error) {
 		return handleUnderstand(ctx, input, deps, sem, graphStore, outputDir)
 	})
@@ -182,7 +184,7 @@ func handleUnderstand(ctx context.Context, input UnderstandInput, deps analyze.D
 	// sentinel so the wrapper skips re-shaping at DefaultBudget (matches
 	// semantic_search's behaviour). The last rung ("minimal") is sized to fit
 	// any budget >= mcpmeta.MinBudget, so the cut path never runs.
-	ladder := understandLadder(result, warmNote, cg.Warm)
+	ladder := pickUnderstandLadder(input.Compact, result, warmNote, cg.Warm)
 	budget := mcpmeta.ResolveBudget(input.MaxBytes, mcpmeta.DefaultBudget)
 	// The body is ONE JSON document, so the condensation note and spill
 	// pointer travel in _meta (and as JSON fields), and the wrapper delivers
@@ -207,7 +209,7 @@ func understandLadder(result *compound.UnderstandResult, warmNote string, warm c
 			return formatUnderstandCounts(result, shortenWarnings(result.Warnings, warmNote, warm))
 		}},
 		{Name: "minimal", Render: func() string {
-			return formatUnderstandMinimal(result, shortenWarnings(result.Warnings, warmNote, warm))
+			return formatUnderstandMinimal(result, shortenWarnings(result.Warnings, warmNote, warm), false)
 		}},
 	}
 }
@@ -394,6 +396,7 @@ func formatUnderstandCounts(result *compound.UnderstandResult, warnings []string
 // resolver allows (mcpmeta.MinBudget) — the guarantee that lets the ladder
 // skip the mid-document cut path.
 type understandMinimalResult struct {
+	Compact               bool     `json:"compact,omitempty"`
 	ProductionCallerCount int      `json:"production_caller_count,omitempty"`
 	Tier                  string   `json:"tier"`
 	CalleesCount          int      `json:"callees_count"`
@@ -417,7 +420,7 @@ const (
 
 // formatUnderstandMinimal is the last ladder rung: tier and counts plus a
 // clipped name and first warning.
-func formatUnderstandMinimal(result *compound.UnderstandResult, warnings []string) string {
+func formatUnderstandMinimal(result *compound.UnderstandResult, warnings []string, compact bool) string {
 	if understandFormatCount != nil {
 		atomic.AddInt64(understandFormatCount, 1)
 	}
@@ -426,6 +429,7 @@ func formatUnderstandMinimal(result *compound.UnderstandResult, warnings []strin
 		kept[i] = clipJSONString(kept[i], minimalWarningBytes)
 	}
 	mini := understandMinimalResult{
+		Compact:               compact,
 		ProductionCallerCount: result.ProductionCallerCount,
 		Tier:                  result.Tier,
 		CalleesCount:          result.CalleesCount,
