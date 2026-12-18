@@ -218,20 +218,20 @@ func edgeKey(e CallEdge) string {
 	return caller + "->" + e.CalleeName
 }
 
-// mergeSymbols merges two symbol slices, deduplicating by "name:file".
+// mergeSymbols merges two symbol slices, preserving distinct declarations of the same name.
 func mergeSymbols(primary, secondary []*parser.Symbol) []*parser.Symbol {
-	seen := make(map[string]struct{}, len(primary)+len(secondary))
+	seen := make(map[symbolKey]struct{}, len(primary))
 	result := make([]*parser.Symbol, 0, len(primary)+len(secondary))
 
 	for _, sym := range primary {
-		key := sym.Name + ":" + sym.File
+		key := makeSymbolKey(sym)
 		if _, exists := seen[key]; !exists {
 			seen[key] = struct{}{}
 			result = append(result, sym)
 		}
 	}
 	for _, sym := range secondary {
-		key := sym.Name + ":" + sym.File
+		key := makeSymbolKey(sym)
 		if _, exists := seen[key]; !exists {
 			seen[key] = struct{}{}
 			result = append(result, sym)

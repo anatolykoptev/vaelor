@@ -6,20 +6,23 @@ import (
 	"github.com/anatolykoptev/vaelor/internal/parser"
 )
 
+// Methods of different receivers can share a name and a file.
+type referenceKey struct{ name, file, receiver string }
+
 // collectCallees walks the call graph for edges where sym is the caller and
 // counts unique callees while retaining only the first max references.
 func collectCallees(cg *callgraph.CallGraph, sym *parser.Symbol, max int) ([]CallRef, int) {
 	var out []CallRef
-	seen := make(map[string]struct{})
+	seen := make(map[referenceKey]struct{})
 	for _, edge := range cg.Edges {
 		if edge.Caller != sym {
 			continue
 		}
-		file := ""
+		key := referenceKey{name: edge.CalleeName}
 		if edge.Callee != nil {
-			file = edge.Callee.File
+			key.file = edge.Callee.File
+			key.receiver = edge.Callee.Receiver
 		}
-		key := edge.CalleeName + ":" + file
 		if _, dup := seen[key]; dup {
 			continue
 		}
@@ -29,7 +32,7 @@ func collectCallees(cg *callgraph.CallGraph, sym *parser.Symbol, max int) ([]Cal
 		}
 		out = append(out, CallRef{
 			Name:     edge.CalleeName,
-			File:     file,
+			File:     key.file,
 			Line:     edge.Line,
 			Receiver: edge.Receiver,
 		})
@@ -42,12 +45,12 @@ func collectCallees(cg *callgraph.CallGraph, sym *parser.Symbol, max int) ([]Cal
 func collectCallers(cg *callgraph.CallGraph, sym *parser.Symbol, max int) ([]CallRef, int, int) {
 	production := 0
 	var out []CallRef
-	seen := make(map[string]struct{})
+	seen := make(map[referenceKey]struct{})
 	for _, edge := range cg.Edges {
 		if edge.Callee != sym || edge.Caller == nil {
 			continue
 		}
-		key := edge.Caller.Name + ":" + edge.Caller.File
+		key := referenceKey{edge.Caller.Name, edge.Caller.File, edge.Caller.Receiver}
 		if _, dup := seen[key]; dup {
 			continue
 		}
