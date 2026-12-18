@@ -411,6 +411,18 @@ func TestSemanticCompactRankedHead(t *testing.T) {
 }
 
 func TestSemanticCompactOverWire(t *testing.T) {
+	t.Run("above default budget", func(t *testing.T) {
+		results := buildSemanticCandidates(1, 1)
+		results[0].SymbolName = strings.Repeat("x", mcpmeta.DefaultBudget)
+		res := callToolOverWire(t, "semantic_search", func(ctx context.Context, in SemanticSearchInput) (*mcp.CallToolResult, error) {
+			return compactSemanticResult(ctx, in, results, "", nil, ""), nil
+		}, map[string]any{"repo": t.TempDir(), "query": "handle", "compact": true, "max_bytes": mcpmeta.MaxBudget})
+		body := semanticResultText(t, res)
+		if !json.Valid([]byte(body)) || len(body) <= mcpmeta.DefaultBudget || len(body) > mcpmeta.MaxBudget {
+			t.Fatalf("expected complete JSON above default budget, got %d bytes", len(body))
+		}
+	})
+
 	root, sha := noResultGitRepo(t)
 	out := t.TempDir()
 	for _, n := range []int{0, 10} {

@@ -11,11 +11,9 @@ import (
 	"github.com/anatolykoptev/vaelor/internal/analyze"
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
 	"github.com/anatolykoptev/vaelor/internal/codegraph"
-	"github.com/anatolykoptev/vaelor/internal/compound"
 	"github.com/anatolykoptev/vaelor/internal/ingest"
 	"github.com/anatolykoptev/vaelor/internal/langutil"
 	"github.com/anatolykoptev/vaelor/internal/mcpmeta"
-	"github.com/anatolykoptev/vaelor/internal/parser"
 	"github.com/anatolykoptev/vaelor/internal/prompts"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -352,7 +350,7 @@ func handleCallTrace(ctx context.Context, input CallTraceInput, deps analyze.Dep
 				if input.CompactJSON {
 					declareJSONDocument(ctx)
 				}
-				return callTraceAmbiguousResult(input.Symbol, ageResult.Ambiguous, deps.PathMappings), nil
+				return ambiguousResult(input.Symbol, ageResult.Ambiguous, deps.PathMappings, 0), nil
 			}
 		}
 	}
@@ -395,7 +393,7 @@ func handleCallTrace(ctx context.Context, input CallTraceInput, deps analyze.Dep
 		if input.CompactJSON {
 			declareJSONDocument(ctx)
 		}
-		return callTraceAmbiguousResult(input.Symbol, result.Ambiguous, deps.PathMappings), nil
+		return ambiguousResult(input.Symbol, result.Ambiguous, deps.PathMappings, 0), nil
 	}
 
 	if result.Root == nil {
@@ -535,34 +533,6 @@ func productionCallerKey(n callgraph.CallChainNode) string {
 		return "\x00\x00\x00\x00"
 	}
 	return n.Symbol.Name + "\x00" + n.Symbol.File + "\x00" + strconv.Itoa(int(n.Symbol.StartLine)) + "\x00" + n.Symbol.Receiver
-}
-
-// callTraceAmbiguousResult renders the ambiguity response for a bare-name
-// query matching >1 symbol — the same contract understand already exposes
-// (issue #867): no merged tree, candidates listed so the agent can narrow
-// via focus= or a "Receiver.Name" qualified symbol.
-func callTraceAmbiguousResult(name string, symbols []*parser.Symbol, mappings []analyze.PathMapping) *mcp.CallToolResult {
-	refs := make([]*compound.MatchRef, 0, len(symbols))
-	for _, sym := range symbols {
-		refs = append(refs, &compound.MatchRef{
-			Name:     sym.Name,
-			Kind:     string(sym.Kind),
-			File:     reverseToHost(sym.File, mappings),
-			Line:     sym.StartLine,
-			Receiver: sym.Receiver,
-		})
-	}
-
-	resp := struct {
-		Error   string               `json:"error"`
-		Matches []*compound.MatchRef `json:"matches"`
-	}{
-		Error: fmt.Sprintf(
-			"symbol %q is ambiguous (%d matches) — narrow via focus= or a qualified \"Receiver.Name\" symbol (e.g. \"%s.%s\")",
-			name, len(symbols), symbols[0].Receiver, symbols[0].Name),
-		Matches: refs,
-	}
-	return jsonMarshalResult(resp)
 }
 
 // warmingAttr converts the warm state to an XML attribute value: pending →

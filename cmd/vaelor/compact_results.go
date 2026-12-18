@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
+	"github.com/anatolykoptev/vaelor/internal/compound"
+	"github.com/anatolykoptev/vaelor/internal/mcpmeta"
+	"github.com/anatolykoptev/vaelor/internal/parser"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -62,4 +66,40 @@ func (b *compactFileTable) fileIndex(file string) int {
 		b.files = append(b.files, file)
 	}
 	return i
+}
+
+// ambiguousResult shares one bounded candidate list between understand and call_trace.
+// Count encoded bytes, including JSON escaping, before admitting a candidate.
+func ambiguousResult(name string, symbols []*parser.Symbol, mappings []analyze.PathMapping, maxBytes int) *mcp.CallToolResult {
+	budget := mcpmeta.ResolveBudget(maxBytes, mcpmeta.DefaultBudget)
+	doc := struct {
+		Error   string              `json:"error"`
+		Total   int                 `json:"total"`
+		Omitted int                 `json:"omitted"`
+		Matches []compound.MatchRef `json:"matches"`
+	}{fmt.Sprintf("symbol %q is ambiguous (%d matches) — narrow via focus= or a qualified Receiver.Name", name, len(symbols)), len(symbols), len(symbols), []compound.MatchRef{}}
+	remaining := budget - len(marshalCompact(doc))
+	if remaining < 0 {
+		doc.Error = "ambiguous symbol — narrow via focus= or a qualified Receiver.Name"
+		remaining = budget - len(marshalCompact(doc))
+	}
+	// The omitted count can only shrink, so the empty envelope is an upper bound.
+	for _, sym := range symbols {
+		ref := compound.MatchRef{Name: sym.Name, Kind: string(sym.Kind), File: reverseToHost(sym.File, mappings), Line: sym.StartLine, Receiver: sym.Receiver}
+		size := len(marshalCompact(ref))
+		if len(doc.Matches) > 0 {
+			size++
+		}
+		if size > remaining {
+			break
+		}
+		remaining -= size
+		doc.Matches = append(doc.Matches, ref)
+		doc.Omitted--
+	}
+	body := marshalCompact(doc)
+	if len(body) > mcpmeta.DefaultBudget {
+		body = mcpmeta.MarkBudgetApplied(body)
+	}
+	return textResult(body)
 }

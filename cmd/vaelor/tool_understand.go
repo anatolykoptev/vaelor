@@ -117,7 +117,7 @@ func handleUnderstand(ctx context.Context, input UnderstandInput, deps analyze.D
 
 	if len(matches) > 1 {
 		declareJSONDocument(ctx)
-		return understandAmbiguousResult(input.Symbol, matches, deps.PathMappings)
+		return ambiguousResult(input.Symbol, matches, deps.PathMappings, input.MaxBytes), nil
 	}
 
 	opts := compound.UnderstandOpts{
@@ -331,31 +331,6 @@ func buildUnderstandStatusResponse(input UnderstandInput, status, message string
 		return errResult(fmt.Sprintf("marshal: %s", err))
 	}
 	return textResult(string(data))
-}
-
-// understandAmbiguousResult returns a JSON response listing ambiguous symbol matches.
-// mappings is used to reverse-translate container-internal paths to host paths.
-func understandAmbiguousResult(name string, symbols []*parser.Symbol, mappings []analyze.PathMapping) (*mcp.CallToolResult, error) {
-	refs := make([]*compound.MatchRef, 0, len(symbols))
-	for _, sym := range symbols {
-		refs = append(refs, &compound.MatchRef{
-			Name:     sym.Name,
-			Kind:     string(sym.Kind),
-			File:     reverseToHost(sym.File, mappings),
-			Line:     sym.StartLine,
-			Receiver: sym.Receiver,
-		})
-	}
-
-	type ambiguousResponse struct {
-		Error   string               `json:"error"`
-		Matches []*compound.MatchRef `json:"matches"`
-	}
-	resp := ambiguousResponse{
-		Error:   fmt.Sprintf("symbol %q is ambiguous (%d matches) — provide more context via focus= or use a qualified name", name, len(symbols)),
-		Matches: refs,
-	}
-	return jsonMarshalResult(resp), nil
 }
 
 // understandFormatCount is a test-only seam for the render-count laziness

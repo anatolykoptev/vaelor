@@ -46,6 +46,9 @@ func compactSemanticResult(ctx context.Context, input SemanticSearchInput, resul
 	ladder = append(ladder, mcpmeta.Rung{Name: rungCounts, Render: func() string { return render(0) }})
 	budget := mcpmeta.ResolveBudget(input.MaxBytes, mcpmeta.DefaultBudget)
 	body, meta := renderLadderJSON(ladder, "semantic_search", outputDir, budget, true)
+	if len(body) > mcpmeta.DefaultBudget {
+		body = mcpmeta.MarkBudgetApplied(body)
+	}
 	res := textResult(body)
 	res.Meta = meta
 	return res
