@@ -409,10 +409,9 @@ const (
 	countsMaxWarnings = 3
 	// countsWarningRunes clips each counts-rung warning that has no short form.
 	countsWarningRunes = 120
-	// minimalWarningRunes clips the one warning the minimal rung keeps.
-	minimalWarningRunes = 100
-	// minimalNameRunes clips the symbol name in the minimal rung.
-	minimalNameRunes = 64
+	// These limits include JSON escaping and the surrounding quotes.
+	minimalWarningBytes = 100
+	minimalNameBytes    = 64
 )
 
 // formatUnderstandMinimal is the last ladder rung: tier and counts plus a
@@ -423,13 +422,13 @@ func formatUnderstandMinimal(result *compound.UnderstandResult, warnings []strin
 	}
 	kept, omitted := capWarnings(warnings, 1)
 	for i := range kept {
-		kept[i] = clipRunes(kept[i], minimalWarningRunes)
+		kept[i] = clipJSONString(kept[i], minimalWarningBytes)
 	}
 	mini := understandMinimalResult{
 		Tier:            result.Tier,
 		CalleesCount:    len(result.Callees),
 		CallersCount:    len(result.Callers),
-		Name:            clipRunes(result.Symbol.Name, minimalNameRunes),
+		Name:            clipJSONString(result.Symbol.Name, minimalNameBytes),
 		Kind:            result.Symbol.Kind,
 		StartLine:       result.Symbol.StartLine,
 		Warnings:        kept,
@@ -483,6 +482,19 @@ func capWarnings(warnings []string, n int) (kept []string, omitted int) {
 		return append([]string(nil), warnings...), 0
 	}
 	return append([]string(nil), warnings[:n]...), len(warnings) - n
+}
+
+// clipJSONString bounds the encoded length, including escapes such as
+// \u003c. Only the minimal rung needs this extra work.
+func clipJSONString(s string, limit int) string {
+	for n := limit; n > 0; n /= 2 {
+		candidate := clipRunes(s, n)
+		encoded, err := json.Marshal(candidate)
+		if err == nil && len(encoded) <= limit {
+			return candidate
+		}
+	}
+	return ""
 }
 
 // clipRunes shortens s to at most n runes, ending in an ellipsis when cut,

@@ -870,7 +870,7 @@ func TestUnderstand_ManyLongWarnings_MinimalRungStaysValid(t *testing.T) {
 	understandCompound = func(ctx context.Context, sym *parser.Symbol, g *callgraph.CallGraph, opts compound.UnderstandOpts) *compound.UnderstandResult {
 		r := origCompound(ctx, sym, g, opts)
 		for i := 0; i < 6; i++ {
-			r.Warnings = append(r.Warnings, fmt.Sprintf("warning %d: %s", i, strings.Repeat("ünïcode-heavy filler text ", 12)))
+			r.Warnings = append(r.Warnings, fmt.Sprintf("warning %d: %s", i, strings.Repeat("界<&", 60)))
 		}
 		return r
 	}
