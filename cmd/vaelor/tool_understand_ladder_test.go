@@ -742,6 +742,9 @@ func callUnderstandOverWire(t *testing.T, input UnderstandInput, outputDir strin
 	if input.IncludeCallers {
 		args["include_callers"] = true
 	}
+	if input.Compact {
+		args["compact"] = true
+	}
 	if input.MaxBytes > 0 {
 		args["max_bytes"] = input.MaxBytes
 	}
@@ -916,4 +919,225 @@ func TestUnderstand_TotalsBeyondPreview(t *testing.T) {
 			t.Errorf("preview has %d entries, want 20", len(doc.Callers))
 		}
 	}
+}
+
+// --- compact opt-in (wave 2) ---
+
+// buildClusteredUnderstandCallGraph is a realistic call graph for "Foo": 20
+// callees spread over 4 files and 20 callers spread over 5 files, as real
+// code clusters references by file. The default rendering repeats the file
+// path on every reference; compact states it once per file.
+func buildClusteredUnderstandCallGraph(root string) *callgraph.CallGraph {
+	target := &parser.Symbol{Name: "Foo", Kind: parser.KindFunction, File: root + "/internal/service/handlers/foo.go", StartLine: 12, EndLine: 80}
+	symbols := []*parser.Symbol{target}
+	var edges []callgraph.CallEdge
+	for i := 0; i < 20; i++ {
+		callee := &parser.Symbol{
+			Name: fmt.Sprintf("helper%02d", i), Kind: parser.KindFunction,
+			File:      fmt.Sprintf("%s/internal/service/helpers/util_%d.go", root, i%4),
+			StartLine: uint32(i*7 + 1),
+		}
+		symbols = append(symbols, callee)
+		edges = append(edges, callgraph.CallEdge{Caller: target, Callee: callee, CalleeName: callee.Name, Line: uint32(i + 20)})
+	}
+	for i := 0; i < 20; i++ {
+		caller := &parser.Symbol{
+			Name: fmt.Sprintf("caller%02d", i), Kind: parser.KindFunction,
+			File:      fmt.Sprintf("%s/internal/service/routes/route_%d.go", root, i%5),
+			StartLine: uint32(i*9 + 1),
+		}
+		symbols = append(symbols, caller)
+		edges = append(edges, callgraph.CallEdge{Caller: caller, Callee: target, CalleeName: target.Name, Line: uint32(i + 3)})
+	}
+	return &callgraph.CallGraph{Edges: edges, Symbols: symbols, Tier: "basic"}
+}
+
+// compactDoc is the compact understand document as a client reads it.
+type compactDoc struct {
+	Compact bool   `json:"compact"`
+	Tier    string `json:"tier"`
+	Callees int    `json:"callees_count"`
+	Callers int    `json:"callers_count"`
+	Symbol  struct {
+		Name string `json:"name"`
+		File string `json:"file"`
+		Line uint32 `json:"line"`
+	} `json:"symbol"`
+	CalleeGroups []struct {
+		File string   `json:"file"`
+		Refs []string `json:"refs"`
+	} `json:"callees"`
+	CallerGroups []struct {
+		File string   `json:"file"`
+		Refs []string `json:"refs"`
+	} `json:"callers"`
+	Warnings []string `json:"warnings"`
+}
+
+// TestUnderstand_Compact_SmallerSameFacts runs the SAME query with and
+// without compact over the wire and pins that compact (1) is a complete JSON
+// document, (2) keeps tier, counts, symbol name/file/line and every caller and
+// callee identity (name and line, under its file), (3) is at most 60% of the
+// default size, and (4) is opt-in: the default document carries no compact
+// marker and keeps its per-reference objects.
+//
+// RED-on-revert: drop the compact branch in handleUnderstand and the compact
+// call returns the default document (no "compact" key, no size saving).
+func TestUnderstand_Compact_SmallerSameFacts(t *testing.T) {
+	root := t.TempDir()
+	cg := buildClusteredUnderstandCallGraph(root)
+	defer setupUnderstandBuildSeam(t, cg)()
+
+	in := UnderstandInput{Repo: root, Symbol: "Foo", IncludeCallers: true, MaxBytes: 9000}
+	def := textContentOf(t, callUnderstandOverWire(t, in, ""))
+	in.Compact = true
+	cmp := textContentOf(t, callUnderstandOverWire(t, in, ""))
+	t.Logf("same query, no server calls: default=%d bytes compact=%d bytes (%.0f%%)",
+		len(def), len(cmp), 100*float64(len(cmp))/float64(len(def)))
+
+	if strings.Contains(def, `"compact"`) {
+		t.Fatalf("default output must not change shape:\n%s", def)
+	}
+	if !json.Valid([]byte(cmp)) {
+		t.Fatalf("compact must be one JSON document:\n%s", cmp)
+	}
+	if len(cmp)*10 > len(def)*6 {
+		t.Fatalf("compact %d bytes must be <= 60%% of default %d bytes", len(cmp), len(def))
+	}
+
+	var doc compactDoc
+	if err := json.Unmarshal([]byte(cmp), &doc); err != nil {
+		t.Fatalf("unmarshal compact: %v", err)
+	}
+	if !doc.Compact || doc.Tier != "basic" || doc.Callees != 20 || doc.Callers != 20 {
+		t.Fatalf("compact marker/tier/counts wrong: %+v", doc)
+	}
+	if doc.Symbol.Name != "Foo" || doc.Symbol.Line != 12 || !strings.HasSuffix(doc.Symbol.File, "internal/service/handlers/foo.go") {
+		t.Fatalf("symbol identity lost: %+v", doc.Symbol)
+	}
+
+	var defDoc compound.UnderstandResult
+	if err := json.Unmarshal([]byte(def), &defDoc); err != nil {
+		t.Fatalf("unmarshal default: %v", err)
+	}
+	have := func(groups []struct {
+		File string   `json:"file"`
+		Refs []string `json:"refs"`
+	}) map[string]bool {
+		m := map[string]bool{}
+		for _, g := range groups {
+			for _, r := range g.Refs {
+				m[g.File+"|"+r] = true
+			}
+		}
+		return m
+	}
+	for _, c := range []struct {
+		kind string
+		want []compound.CallRef
+		got  map[string]bool
+	}{{"callees", defDoc.Callees, have(doc.CalleeGroups)}, {"callers", defDoc.Callers, have(doc.CallerGroups)}} {
+		if len(c.want) != 20 || len(c.got) != 20 {
+			t.Fatalf("%s: default has %d, compact has %d, want 20/20", c.kind, len(c.want), len(c.got))
+		}
+		for _, r := range c.want {
+			if key := fmt.Sprintf("%s|%s:%d", r.File, r.Name, r.Line); !c.got[key] {
+				t.Errorf("%s: compact lost %s", c.kind, key)
+			}
+		}
+	}
+	// A path appears once per file, not once per reference.
+	if n := strings.Count(cmp, "util_0.go"); n != 1 {
+		t.Errorf("util_0.go appears %d times in compact, want 1", n)
+	}
+}
+
+// TestUnderstand_Compact_TinyBudget_CompleteJSON is the compact twin of the
+// #975 tiny-budget regression: at 512 and 600 bytes, with and without a spill
+// directory, the compact response is one complete in-budget JSON document that
+// leads with tier and counts, keeps the actionable warning, names its rung in
+// the JSON and in _meta, and keeps the spill reachable through _meta.
+func TestUnderstand_Compact_TinyBudget_CompleteJSON(t *testing.T) {
+	for _, withSpill := range []bool{true, false} {
+		for _, maxBytes := range []int{512, 600} {
+			t.Run(fmt.Sprintf("spill=%v/max_bytes=%d", withSpill, maxBytes), func(t *testing.T) {
+				root := t.TempDir()
+				cg := buildLargeUnderstandCallGraph(root)
+				cg.Warm = callgraph.WarmPending
+				cg.WarmCause = callgraph.WarmCausePriming
+				defer setupUnderstandBuildSeam(t, cg)()
+				outputDir := ""
+				if withSpill {
+					outputDir = t.TempDir()
+				}
+				res := callUnderstandOverWire(t, UnderstandInput{
+					Repo: root, Symbol: "Foo", IncludeCallers: true, MaxBytes: maxBytes, Compact: true,
+				}, outputDir)
+				doc := assertCompleteJSONOverWire(t, res, maxBytes)
+				if len(doc.Warnings) == 0 || !strings.Contains(doc.Warnings[0], "retry") {
+					t.Fatalf("the retry warning must survive, got %q", doc.Warnings)
+				}
+				if text := textContentOf(t, res); !strings.Contains(text, `"name":"Foo"`) || !strings.Contains(text, `"compact":true`) {
+					t.Fatalf("symbol name and the compact marker must survive:\n%s", text)
+				}
+				if !withSpill {
+					return
+				}
+				spill, _ := res.Meta["full_result"].(map[string]any)
+				name, _ := spill["name"].(string)
+				if name == "" {
+					t.Fatalf("spill access lost: %#v", res.Meta)
+				}
+				if _, err := os.Stat(outputDir + "/" + name); err != nil {
+					t.Fatalf("spill file must exist: %v", err)
+				}
+			})
+		}
+	}
+}
+
+// TestUnderstand_Compact_DropsEnrichmentKeepsKinds feeds a result carrying
+// every enrichment (prior_learnings, graph_signals, tested_by, body_analysis)
+// and a test caller through the real handler with compact=true. Compact must
+// drop the heavy enrichment, keep tested_by as names, mark a non-production
+// caller with #kind, and still reach rung 1 where the default overflows.
+func TestUnderstand_Compact_DropsEnrichmentKeepsKinds(t *testing.T) {
+	root := t.TempDir()
+	defer setupUnderstandBuildSeam(t, buildSmallUnderstandCallGraph(root))()
+	rich := buildRung2UnderstandResult(root)
+	rich.Body = &compound.BodyAnalysis{ErrorExits: 2}
+	rich.Callers[0].CallerKind = "test"
+	rich.Callers[0].Receiver = "Svc"
+	origCompound := understandCompound
+	understandCompound = func(context.Context, *parser.Symbol, *callgraph.CallGraph, compound.UnderstandOpts) *compound.UnderstandResult {
+		return rich
+	}
+	defer func() { understandCompound = origCompound }()
+
+	res, err := handleUnderstand(context.Background(),
+		UnderstandInput{Repo: root, Symbol: "Foo", IncludeCallers: true, Compact: true, MaxBytes: 9000}, analyze.Deps{}, nil, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, _, _ := strings.Cut(understandResultText(t, res), "\n[budget-applied]")
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(text), &keys); err != nil {
+		t.Fatalf("compact must be valid JSON: %v\n%s", err, text)
+	}
+	for _, dropped := range []string{"prior_learnings", "graph_signals", "body_analysis", "condensed"} {
+		if _, ok := keys[dropped]; ok {
+			t.Errorf("compact rung 1 must not carry %q", dropped)
+		}
+	}
+	var doc compactDoc
+	_ = json.Unmarshal([]byte(text), &doc)
+	if !doc.Compact || len(doc.CallerGroups) == 0 || doc.CallerGroups[0].Refs[0] != "Svc.caller_0:5#test" {
+		t.Errorf("a test caller must render as Receiver.name:line#kind, got %+v", doc.CallerGroups)
+	}
+	var tested []string
+	_ = json.Unmarshal(keys["tested_by"], &tested)
+	if len(tested) != 30 || tested[0] != "TestFoo_case_0" {
+		t.Errorf("tested_by must be 30 names, got %v", tested)
+	}
+	t.Logf("enrichment-heavy result: default rung 1 would be %d bytes, compact is %d", len(formatUnderstandFull(rich)), len(text))
 }
