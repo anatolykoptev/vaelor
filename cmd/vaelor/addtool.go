@@ -39,17 +39,19 @@ type registeredToolInput struct {
 //     exceeds the budget, the RANKED HEAD is kept and a continuation footer
 //     is appended so the agent knows the tail was truncated and how to
 //     narrow/paginate.
-//  2. A compact took_ms footer — one-line observability on every response.
+//  2. The duration in the result's _meta (took_ms, integer >= 1). It never
+//     enters the text: a tool whose text is JSON must stay parseable.
 //  3. A provenance envelope footer — rendered ONCE, after shaping, from the
 //     merged envelope recorded by resolveRoot (path signals) and the tool
 //     (freshness/hint). The code knows whether a response carries provenance;
-//     it does not sniff rendered text to infer it.
+//     it does not sniff rendered text to infer it. A handler that declared its
+//     text a JSON document (declareJSONDocument) gets the envelope in
+//     _meta.provenance instead of a comment after the document.
 //
 // Tools that accept a max_bytes / max_tokens override should call
 // mcpmeta.Shape on their output text themselves before returning; the
 // wrapper detects already-shaped output (mcpmeta.IsShaped) and skips
-// double-shaping. The took_ms footer is always appended (idempotent —
-// tools that already emitted one are not double-tagged).
+// double-shaping. _meta.took_ms is always set.
 //
 // Error results (IsError=true) are returned unchanged — they are already
 // short and budget-shaping an error message would bury the diagnostic.
@@ -90,16 +92,16 @@ func addTool[In any](
 		}
 		elapsed := time.Since(t0)
 		env := envelopeSnapshot(ctx)
-		applyBudgetAndTook(res, elapsed, env)
+		finishResult(res, elapsed, env, jsonDocumentDeclared(ctx))
 		return res, nil
 	})
 }
 
 // applyBudgetAndTook mutates res in place: applies the default response
 // budget shaping to the first text content block, renders the provenance
-// envelope footer (once, after shaping), then appends the took_ms footer.
-// Already-shaped output (from a tool that applied a custom budget) is not
-// re-shaped; already-took-tagged output is not double-tagged.
+// envelope footer (once, after shaping), and records the duration in
+// _meta.took_ms. Already-shaped output (from a tool that applied a custom
+// budget) is not re-shaped.
 //
 // The provenance footer is rendered AFTER shaping (not before) so it sits
 // outside the truncated tail. env is the merged envelope from the
@@ -111,6 +113,13 @@ func addTool[In any](
 // load-bearing, a footer on every response trains the agent to ignore the
 // field.
 func applyBudgetAndTook(res *mcp.CallToolResult, elapsed time.Duration, env mcpmeta.Envelope) {
+	finishResult(res, elapsed, env, false)
+}
+
+// finishResult is applyBudgetAndTook with the body kind made explicit:
+// jsonDoc=true delivers the provenance envelope as _meta.provenance, leaving
+// the text a single JSON document; false appends the XML-comment footer.
+func finishResult(res *mcp.CallToolResult, elapsed time.Duration, env mcpmeta.Envelope, jsonDoc bool) {
 	if res == nil || res.IsError {
 		return
 	}
@@ -129,62 +138,76 @@ func applyBudgetAndTook(res *mcp.CallToolResult, elapsed time.Duration, env mcpm
 	// Strip the budget-applied marker (if any) so it's not visible to the
 	// agent — it was only there to prevent re-shaping (#582).
 	text = mcpmeta.StripBudgetMarker(text)
-	// Provenance footer — rendered ONCE, after shaping, from the merged
-	// envelope. No sniffing: the code knows whether provenance was recorded;
-	// it does not inspect the body for a sentinel. A body that QUOTES the
-	// sentinel (a code_search over this repo's own source) or that APPENDS
-	// after its own footer (a tool's condensation marker) still gets exactly
-	// one envelope — the one recorded in the slot, rendered here.
+	// Provenance — rendered ONCE, after shaping, from the merged envelope.
+	// No sniffing: the code knows whether provenance was recorded; it does not
+	// inspect the body for a sentinel. A body that QUOTES the sentinel (a
+	// code_search over this repo's own source) or that APPENDS after its own
+	// footer (a tool's condensation marker) still gets exactly one envelope —
+	// the one recorded in the slot, rendered here.
 	//
 	// DurationMS is owned by the wrapper alone. The merge in recordEnvelope
 	// never carries it from a recorded envelope; set it here from the
-	// measured elapsed time so the footer carries a real measurement, not a
+	// measured elapsed time so the envelope carries a real measurement, not a
 	// measured-looking zero.
 	env.DurationMS = elapsed.Milliseconds()
 	if env.DurationMS < 1 {
 		env.DurationMS = 1
 	}
-	text = appendMetaFooter(text, env)
-	// took_ms footer — idempotent.
-	text = mcpmeta.AppendTook(text, elapsed)
+	if jsonDoc {
+		if env.HasSignal() {
+			setResultMeta(res, "provenance", env)
+		}
+	} else {
+		text = appendMetaFooter(text, env)
+	}
+	setResultMeta(res, "took_ms", env.DurationMS)
 	tc.Text = text
 	res.Content[0] = tc
 }
 
+// setResultMeta sets one _meta key on res, creating the map when absent and
+// leaving the handler's own keys intact.
+func setResultMeta(res *mcp.CallToolResult, key string, value any) {
+	if res.Meta == nil {
+		res.Meta = mcp.Meta{}
+	}
+	res.Meta[key] = value
+}
+
 // softDeadlineResult wraps a partial result text with the partial footer
-// and the took_ms tag. Used by tools that hit the soft deadline and need
+// and records the duration in _meta.took_ms. Used by tools that hit the soft deadline and need
 // to return what they have so far.
 func softDeadlineResult(text string, skipped string, elapsed time.Duration) *mcp.CallToolResult {
 	return shapedPartialResult(text, mcpmeta.DefaultBudget, "", skipped, elapsed)
 }
 
 // shapedPartialResult shapes a partial result BODY first, then appends the
-// partial and took_ms footers. Shaping must precede the footers: appending
-// them to an un-shaped over-budget body would leave them beyond the budget
-// boundary, where the outer wrapper's re-shape (or the client's hard cut)
-// silently destroys the `partial: true` signal — exactly the failure #572
-// exists to prevent.
+// partial footer. Shaping must precede the footer: appending it to an
+// un-shaped over-budget body would leave it beyond the budget boundary, where
+// the outer wrapper's re-shape (or the client's hard cut) silently destroys
+// the `partial: true` signal — exactly the failure #572 exists to prevent.
 //
 // The body is shaped at budget-reserve, where reserve is the byte length of
-// the footers appended below, so a body within ~reserve bytes of the budget
+// the footer appended below, so a body within ~reserve bytes of the budget
 // keeps its partial footer instead of being cut by the wrapper's re-shape at
-// DefaultBudget (#827). When the body still fits after reserving, it is
+// DefaultBudget (#827). The duration goes to _meta.took_ms, not the text. When the body still fits after reserving, it is
 // returned unchanged — the footer is appended below, and a budget-applied
 // marker is appended as the LAST suffix so the wrapper skips re-shaping
 // (StripBudgetMarker strips it before the agent sees the output).
 func shapedPartialResult(text string, budget int, hint, skipped string, elapsed time.Duration) *mcp.CallToolResult {
 	partialFooter := mcpmeta.PartialFooter(skipped, mcpmeta.DefaultRetryAfterSeconds)
-	reserve := len(partialFooter) + len(mcpmeta.TookFooter(elapsed))
+	reserve := len(partialFooter)
 	out := text
 	if !mcpmeta.IsShaped(out) {
 		out = mcpmeta.ShapeReserving(out, budget, reserve, hint)
 	}
 	out += partialFooter
-	out = mcpmeta.AppendTook(out, elapsed)
 	if !mcpmeta.IsShaped(out) {
 		out = mcpmeta.MarkBudgetApplied(out)
 	}
-	return textResult(out)
+	res := textResult(out)
+	setResultMeta(res, "took_ms", max(elapsed.Milliseconds(), 1))
+	return res
 }
 
 // budgetOverride resolves a per-call max_bytes override against the default

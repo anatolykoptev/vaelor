@@ -45,7 +45,11 @@ func registerResolveFrame(server *mcp.Server, cfg Config) {
 	}
 
 	resolveFrameResolver = sourcemap.NewResolver(
-		&http.Client{Timeout: 15 * time.Second},
+		&http.Client{
+			Timeout: 15 * time.Second,
+			// The allowlist gates the input URL; hold it on every redirect hop too (#853).
+			CheckRedirect: sourcemap.RedirectPolicy(cfg.SourcemapAllowedHosts),
+		},
 		resolveFrameCacheSize,
 		resolveFrameTTL,
 		cfg.SourcemapMaxBodyBytes,

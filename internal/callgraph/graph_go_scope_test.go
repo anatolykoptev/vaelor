@@ -526,3 +526,102 @@ func TestBuildFromRepo_GoOversizeCommentNoFalsePackageEdge(t *testing.T) {
 		}
 	})
 }
+
+// calleeIDs returns "Receiver.Name@dir" for every RESOLVED edge out of caller
+// whose call site spells calleeName.
+func calleeIDs(cg *CallGraph, caller, calleeName string) []string {
+	var out []string
+	for _, e := range cg.Edges {
+		if e.Caller == nil || e.Caller.Name != caller || e.CalleeName != calleeName || e.Callee == nil {
+			continue
+		}
+		out = append(out, e.Callee.Receiver+"."+e.Callee.Name+"@"+filepath.Base(filepath.Dir(e.Callee.File)))
+	}
+	return out
+}
+
+// Issue #835: `h.store.Save()` calls a method through a typed struct field.
+// When a test double declares the same method name, the name alone is
+// ambiguous and the tree-sitter tier used to drop the production edge (or bind
+// the double that shares the caller's directory). The field's declared type
+// names the target, so the edge must land on the production method and on no
+// same-named method of an unrelated type.
+func TestBuildFromRepo_GoMethodThroughTypedField(t *testing.T) {
+	tiers(t, func(t *testing.T, withModule bool, wantTier string) {
+		dir := writeGoFixture(t, withModule, map[string]string{
+			"store/store.go":    "package store\n\ntype Store struct{}\n\nfunc (s *Store) Save() {}\n",
+			"storetest/fake.go": "package storetest\n\ntype Fake struct{}\n\nfunc (f *Fake) Save() {}\n",
+			"app/handler.go": `package app
+
+import "example.com/scoped/store"
+
+type Handler struct {
+	store *store.Store
+	loose Saver
+}
+
+// Saver is an interface: a call through it has no single method target.
+type Saver interface{ Save() }
+
+func (h *Handler) Handle() { h.store.Save() }
+
+func (h *Handler) ViaInterface() { h.loose.Save() }
+
+func WithParam(h *Handler) { h.store.Save() }
+
+func Unknown(x struct{ store int }) { x.store.Save() }
+`,
+			"local/local.go": `package local
+
+type Saver struct{}
+
+func (s *Saver) Save() {}
+
+type Worker struct {
+	saver *Saver
+}
+
+func (w *Worker) Run() { w.saver.Save() }
+`,
+			"local/local_test.go": `package local
+
+type fakeSaver struct{}
+
+func (f *fakeSaver) Save() {}
+
+func useFake(w *Worker) { w.saver.Save() }
+`,
+		})
+		cg := buildTier(t, dir, wantTier)
+
+		for _, caller := range []string{"Handle", "WithParam"} {
+			if got := calleeIDs(cg, caller, "Save"); len(got) != 1 || got[0] != "Store.Save@store" {
+				t.Errorf("%s -> Save = %v, want exactly [Store.Save@store]", caller, got)
+			}
+		}
+		for _, caller := range []string{"Run", "useFake"} {
+			if got := calleeIDs(cg, caller, "Save"); len(got) != 1 || got[0] != "Saver.Save@local" {
+				t.Errorf("%s -> Save = %v, want exactly [Saver.Save@local]", caller, got)
+			}
+		}
+		// No evidence of the target type: no edge, never a guess. (go/types
+		// legitimately fans an interface call out to every implementer, so the
+		// interface leg is asserted on the tree-sitter tier only.)
+		noEdge := []string{"Unknown"}
+		if !withModule {
+			noEdge = append(noEdge, "ViaInterface")
+		}
+		for _, caller := range noEdge {
+			if got := calleeIDs(cg, caller, "Save"); len(got) != 0 {
+				t.Errorf("%s -> Save = %v, want no resolved edge", caller, got)
+			}
+		}
+		// The doubles gain no caller.
+		for _, e := range cg.Edges {
+			if e.Callee != nil && (e.Callee.Receiver == "Fake" || e.Callee.Receiver == "fakeSaver") &&
+				e.Caller != nil && e.Caller.Name != "ViaInterface" {
+				t.Errorf("double %s.Save bound to caller %s", e.Callee.Receiver, e.Caller.Name)
+			}
+		}
+	})
+}

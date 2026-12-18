@@ -38,7 +38,7 @@ func TestAnalyze(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := c.Analyze(context.Background(), "https://example.com")
+	resp, err := c.Analyze(context.Background(), "https://8.8.8.8")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestFetch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := c.Fetch(context.Background(), "https://example.com/app.js")
+	resp, err := c.Fetch(context.Background(), "https://8.8.8.8/app.js")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestAnalyze_Error(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.Analyze(context.Background(), "https://example.com")
+	_, err = c.Analyze(context.Background(), "https://8.8.8.8")
 	if err == nil {
 		t.Error("expected error for unreachable server")
 	}
@@ -131,13 +131,13 @@ func TestClientSendsInternalSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Analyze(context.Background(), "https://example.com"); err != nil {
+	if _, err := c.Analyze(context.Background(), "https://8.8.8.8"); err != nil {
 		t.Fatalf("Analyze: %v", err)
 	}
-	if _, err := c.Fetch(context.Background(), "https://example.com/a.js"); err != nil {
+	if _, err := c.Fetch(context.Background(), "https://8.8.8.8/a.js"); err != nil {
 		t.Fatalf("Fetch: %v", err)
 	}
-	if _, err := c.Crawl(context.Background(), CrawlInput{URL: "https://example.com"}); err != nil {
+	if _, err := c.Crawl(context.Background(), CrawlInput{URL: "https://8.8.8.8"}); err != nil {
 		t.Fatalf("Crawl: %v", err)
 	}
 
@@ -182,7 +182,7 @@ func TestClientNoSecretOnForeignRedirect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Analyze(context.Background(), "https://example.com"); err != nil {
+	if _, err := c.Analyze(context.Background(), "https://8.8.8.8"); err != nil {
 		t.Fatalf("Analyze: %v", err)
 	}
 
@@ -209,10 +209,64 @@ func TestClientEmptySecretSendsNoHeader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Analyze(context.Background(), "https://example.com"); err != nil {
+	if _, err := c.Analyze(context.Background(), "https://8.8.8.8"); err != nil {
 		t.Fatalf("Analyze: %v", err)
 	}
 	if got := rec.secretFor("/analyze"); got != "" {
 		t.Errorf("X-Internal-Secret = %q, want absent for empty secret", got)
+	}
+}
+
+// #853: the ox-browser client forwards a caller-supplied target URL to a
+// service that dials it, so a target aimed at loopback, cloud metadata,
+// RFC1918 space, a non-http scheme or a numeric-encoded IP must be refused
+// BEFORE any request leaves for ox-browser. Literal-IP targets only: the
+// guard never resolves them, so this test needs no DNS.
+// Mutation gate: drop the target check from Analyze/Fetch/Crawl → red.
+func TestClientRefusesBlockedTargets(t *testing.T) {
+	t.Parallel()
+	blocked := []string{
+		"http://127.0.0.1:8080/admin",
+		"http://[::1]/",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://10.0.0.5/",
+		"http://192.168.1.1/",
+		"http://2130706433/",
+		"http://0x7f000001/",
+		"file:///etc/passwd",
+		"gopher://127.0.0.1:6379/_PING",
+	}
+	for _, target := range blocked {
+		t.Run(target, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			var hits []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				hits = append(hits, r.URL.Path)
+				mu.Unlock()
+				http.NotFound(w, r)
+			}))
+			defer srv.Close()
+			c, err := NewClient(srv.URL, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.Background()
+			if _, err := c.Analyze(ctx, target); err == nil {
+				t.Errorf("Analyze(%q) = nil error, want refusal", target)
+			}
+			if _, err := c.Fetch(ctx, target); err == nil {
+				t.Errorf("Fetch(%q) = nil error, want refusal", target)
+			}
+			if _, err := c.Crawl(ctx, CrawlInput{URL: target}); err == nil {
+				t.Errorf("Crawl(%q) = nil error, want refusal", target)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(hits) != 0 {
+				t.Errorf("ox-browser received %v for blocked target %q, want no request", hits, target)
+			}
+		})
 	}
 }

@@ -250,7 +250,7 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 	// mispredicts in the reserve-wide band.
 	probeBudget := ladderEffectiveBudget("impact_analysis", outputDir, budget)
 	ladder := mcpmeta.Ladder{
-		{Name: "full", Render: func() string { return formatImpactFullLazy(output, probeBudget, genNarrative) }},
+		{Name: rungFull, Render: func() string { return formatImpactFullLazy(output, probeBudget, genNarrative) }},
 		{Name: "no-narrative", Render: func() string { return formatImpactNoNarrative(output) }},
 	}
 	if input.IncludeSnippets {
@@ -271,7 +271,7 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 			}})
 		}
 	}
-	ladder = append(ladder, mcpmeta.Rung{Name: "counts", Render: func() string { return formatImpactCounts(output) }})
+	ladder = append(ladder, mcpmeta.Rung{Name: rungCounts, Render: func() string { return formatImpactCounts(output) }})
 	body := renderLadder(ladder, "impact_analysis", outputDir, budget)
 	if input.MaxBytes > 0 {
 		body = mcpmeta.MarkBudgetApplied(body)

@@ -68,11 +68,13 @@ type goFileScope struct {
 // edge (issue #793).
 type goResolver struct {
 	byFile, byDir, byName map[string][]*parser.Symbol
-	scopes                map[string]*goFileScope // nil value = unreadable
+	scopes                map[string]*goFileScope     // nil value = unreadable
+	types                 map[string][]*parser.Symbol // Go type symbols by name, built lazily
+	asts                  map[string]*goParsedFile    // full parses for typed-field resolution; nil value = unreadable
 }
 
 func newGoResolver(byFile, byDir, byName map[string][]*parser.Symbol) *goResolver {
-	return &goResolver{byFile: byFile, byDir: byDir, byName: byName, scopes: map[string]*goFileScope{}}
+	return &goResolver{byFile: byFile, byDir: byDir, byName: byName, scopes: map[string]*goFileScope{}, asts: map[string]*goParsedFile{}}
 }
 
 // scope returns the header scope of file, or nil when it cannot be read.
@@ -166,9 +168,29 @@ func (g *goResolver) samePackageFamily(cs *parser.CallSite, sym *parser.Symbol) 
 	return a == b+goTestPkgSuffix || b == a+goTestPkgSuffix
 }
 
+// methodCandidates counts the repo methods called name.
+func (g *goResolver) methodCandidates(name string) int {
+	n := 0
+	for _, sym := range g.byName[name] {
+		if sym.Kind == parser.KindMethod {
+			n++
+		}
+	}
+	return n
+}
+
 func (g *goResolver) resolve(cs *parser.CallSite) *parser.Symbol {
 	callDir := filepath.Dir(cs.File)
 	bare := cs.Receiver == ""
+
+	// `h.field.Method()` with several same-named methods (a production type and
+	// its test doubles): the field's declared type names the target, which the
+	// name-only rules below cannot see (issue #835).
+	if !bare && g.methodCandidates(cs.Name) > 1 {
+		if sym := g.resolveFieldMethod(cs); sym != nil {
+			return sym
+		}
+	}
 
 	// Same package: a bare identifier names a function, a qualified one a
 	// method (its qualifier is a value).

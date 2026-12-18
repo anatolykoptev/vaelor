@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"math"
@@ -8,6 +9,12 @@ import (
 	"strings"
 
 	"github.com/anatolykoptev/vaelor/internal/mcpmeta"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const (
+	rungFull   = "full"
+	rungCounts = "counts"
 )
 
 // renderLadder runs the progressive result-shortening ladder and returns the
@@ -109,13 +116,117 @@ func fileSavePointerUpperBound(toolName, outputDir string) int {
 	return len(fileSavePointer(math.MaxInt, strings.Repeat("x", maxPathLen)))
 }
 
+// fileSaveNote is the retrieval sentence shared by every spill pointer: how
+// many chars were saved, where, and how a remote client pages them back. The
+// path is local to the MCP server host, so the note must name read_output —
+// a remote client cannot Read it (#796).
+func fileSaveNote(charCount int, path string) string {
+	return fmt.Sprintf("%d chars saved to: %s — remote: read_output(name=%q, offset=0); same-host: Read",
+		charCount, path, filepath.Base(path))
+}
+
 // fileSavePointer builds the XML-comment pointer appended to the inline body
 // when the full rendering is persisted to a file. It is an XML comment so the
 // envelope stays well-formed under a strict parser (same precedent as
-// appendMetaFooter). The sentinel prefix is greppable. The hint must name
-// read_output: the path is local to the MCP server host, so a remote client
-// cannot Read it — it pages the file over MCP instead (#796).
+// appendMetaFooter). The sentinel prefix is greppable.
 func fileSavePointer(charCount int, path string) string {
-	return fmt.Sprintf("\n\n<!-- full-result: %d chars saved to: %s — remote: read_output(name=%q, offset=0); same-host: Read -->",
-		charCount, path, filepath.Base(path))
+	return "\n\n<!-- full-result: " + fileSaveNote(charCount, path) + " -->"
+}
+
+// jsonLadderFloor is the smallest pick budget renderLadderJSON accepts after
+// reserving room for the inline spill field. Below it the reserve is dropped
+// (the spill location still travels in _meta) so the cheapest rung keeps
+// enough room to carry tier, counts and a short warning.
+const jsonLadderFloor = 320
+
+// renderLadderJSON is renderLadder for a tool whose body is ONE JSON object.
+// A trailing XML comment (condensation note, spill pointer) makes such a body
+// unparseable, so the notes travel out of band instead:
+//
+//   - _meta.condensed {rung, of, name} when a rung below the first was chosen,
+//     mirrored as a "condensed" string field inside the object;
+//   - _meta.full_result {name, path, chars, hint} when the full rendering was
+//     spilled, mirrored as a "full_result" string field inside the object only
+//     when it fits the budget — a client that never shows _meta to the model
+//     still sees the pointer, and the ceiling wins over the mirror.
+//
+// Every rung must render a complete JSON object, and the LAST rung must be
+// small enough to fit any budget >= mcpmeta.MinBudget: there is no cut path
+// here, because a document cut mid-field is not JSON (a rung that still does
+// not fit is returned whole and logged). The invariants of renderLadder hold:
+// the full rendering is built once, the spill fires when the ladder condensed,
+// and the returned body never exceeds budget on the normal path.
+func renderLadderJSON(ladder mcpmeta.Ladder, toolName, outputDir string, budget int) (string, mcp.Meta) {
+	noteReserve := 0
+	for i, r := range ladder {
+		if n := len(condensedField(i+1, len(ladder), r.Name)); n > noteReserve {
+			noteReserve = n
+		}
+	}
+	pickBudget := budget - noteReserve
+	if outputDir != "" {
+		maxPath := len(outputDir) + 1 + len(toolName+"_"+strings.Repeat("9", 20)+".txt")
+		spillReserve := len(fullResultField(math.MaxInt, strings.Repeat("x", maxPath)))
+		if pickBudget-spillReserve >= jsonLadderFloor {
+			pickBudget -= spillReserve
+		}
+	}
+	body, full, rung, fits := mcpmeta.PickFittingRaw(ladder, pickBudget)
+	if !fits {
+		slog.Warn("ladder: cheapest JSON rung exceeds budget",
+			slog.String("tool", toolName), slog.Int("budget", budget), slog.Int("len", len(body)))
+	}
+	if rung <= 1 {
+		return body, nil
+	}
+	n := len(ladder)
+	meta := mcp.Meta{"condensed": map[string]any{"rung": rung, "of": n, "name": ladder[rung-1].Name}}
+	body = injectJSONField(body, condensedField(rung, n, ladder[rung-1].Name))
+	if outputDir == "" {
+		return body, meta
+	}
+	path, ok := saveToFile(full, toolName, outputDir)
+	if !ok {
+		slog.Warn("ladder: failed to spill result to file",
+			slog.String("tool", toolName), slog.String("output_dir", outputDir))
+		return body, meta
+	}
+	meta["full_result"] = map[string]any{
+		"name": filepath.Base(path), "path": path, "chars": len(full), "hint": fileSaveNote(len(full), path),
+	}
+	if field := fullResultField(len(full), path); len(body)+len(field) <= budget {
+		body = injectJSONField(body, field)
+	}
+	return body, meta
+}
+
+// condensedField is the `,"condensed":"rung i/n — name"` JSON member.
+func condensedField(i, n int, name string) string {
+	return jsonStringField("condensed", fmt.Sprintf("rung %d/%d — %s", i, n, name))
+}
+
+// fullResultField is the `,"full_result":"<spill note>"` JSON member.
+func fullResultField(charCount int, path string) string {
+	return jsonStringField("full_result", fileSaveNote(charCount, path))
+}
+
+// jsonStringField renders `,"key":"value"` with encoding/json escaping.
+func jsonStringField(key, value string) string {
+	v, err := json.Marshal(value)
+	if err != nil {
+		return ""
+	}
+	return `,"` + key + `":` + string(v)
+}
+
+// injectJSONField appends a `,"k":v` member (as built by jsonStringField) to a
+// JSON object body, just before its closing brace. A body that is not a
+// non-empty object is returned unchanged: the rungs marshal structs, so this
+// is a guard, not a code path.
+func injectJSONField(body, field string) string {
+	trimmed := strings.TrimRight(body, " \n\t")
+	if field == "" || len(trimmed) < 3 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
+		return body
+	}
+	return trimmed[:len(trimmed)-1] + field + "}"
 }

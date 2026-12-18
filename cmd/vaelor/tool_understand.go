@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync/atomic"
+	"unicode/utf8"
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
@@ -77,6 +78,10 @@ func handleUnderstand(ctx context.Context, input UnderstandInput, deps analyze.D
 		if fresh, status := ensureAgeGraphOrStatus(ctx, "understand", graphStore, root, codegraph.GraphNameFor(root), isRemote, codegraph.IndexConfig{}, func(status, message string) *mcp.CallToolResult {
 			return buildUnderstandStatusResponse(input, status, message)
 		}); !fresh {
+			// The status short-circuit is a JSON document (see
+			// buildUnderstandStatusResponse); a not-fresh gate may also return
+			// an error result, which the wrapper never shapes.
+			declareJSONDocument(ctx)
 			return status, nil
 		}
 	}
@@ -101,6 +106,7 @@ func handleUnderstand(ctx context.Context, input UnderstandInput, deps analyze.D
 	}
 
 	if len(matches) > 1 {
+		declareJSONDocument(ctx)
 		return understandAmbiguousResult(input.Symbol, matches, deps.PathMappings)
 	}
 
@@ -130,8 +136,9 @@ func handleUnderstand(ctx context.Context, input UnderstandInput, deps analyze.D
 	// Surface the warm-state note (issue #746): pending → "retry will
 	// return the enhanced tier", failed → "retry cannot help". WarmNote
 	// returns "" when no warm state applies.
-	if n := callgraph.WarmNote(cg.Warm, cg.WarmCause); n != "" {
-		result.Warnings = append(result.Warnings, n)
+	warmNote := callgraph.WarmNote(cg.Warm, cg.WarmCause)
+	if warmNote != "" {
+		result.Warnings = append(result.Warnings, warmNote)
 	}
 
 	// Reverse-map container-internal paths back to host-side paths so callers
@@ -154,8 +161,10 @@ func handleUnderstand(ctx context.Context, input UnderstandInput, deps analyze.D
 	// no-learnings (drop prior_learnings/graph_signals/tested_by — the
 	// enrichment from external stores, the "surrounding context" around the
 	// core call topology) → counts (drop per-ref callee/caller lists, keep
-	// counts + symbol identity + tier + dead_code_score + structural_rank).
-	// renderLadder owns the five invariants so this tool cannot forget one.
+	// counts + symbol identity + tier + dead_code_score + structural_rank,
+	// tier and counts first, warnings shortened) → minimal (tier, counts, name,
+	// one clipped warning — sized to fit the smallest budget).
+	// renderLadderJSON owns the ladder invariants so this tool cannot forget one.
 	//
 	// Rung choice reasoning: understand's primary value is the call topology
 	// (callees/callers). The enrichment (prior_learnings, graph_signals,
@@ -171,18 +180,36 @@ func handleUnderstand(ctx context.Context, input UnderstandInput, deps analyze.D
 	// Budget ownership: the LADDER owns the budget, not the addTool wrapper.
 	// When max_bytes > 0, MarkBudgetApplied appends the budget-applied
 	// sentinel so the wrapper skips re-shaping at DefaultBudget (matches
-	// semantic_search's behaviour).
-	ladder := mcpmeta.Ladder{
-		{Name: "full", Render: func() string { return formatUnderstandFull(result) }},
-		{Name: "no-learnings", Render: func() string { return formatUnderstandNoLearnings(result) }},
-		{Name: "counts", Render: func() string { return formatUnderstandCounts(result) }},
-	}
+	// semantic_search's behaviour). The last rung ("minimal") is sized to fit
+	// any budget >= mcpmeta.MinBudget, so the cut path never runs.
+	ladder := understandLadder(result, warmNote, cg.Warm)
 	budget := mcpmeta.ResolveBudget(input.MaxBytes, mcpmeta.DefaultBudget)
-	body := renderLadder(ladder, "understand", outputDir, budget)
+	// The body is ONE JSON document, so the condensation note and spill
+	// pointer travel in _meta (and as JSON fields), and the wrapper delivers
+	// the provenance envelope in _meta too (renderLadderJSON, issue #975).
+	declareJSONDocument(ctx)
+	body, meta := renderLadderJSON(ladder, "understand", outputDir, budget)
 	if input.MaxBytes > 0 {
 		body = mcpmeta.MarkBudgetApplied(body)
 	}
-	return textResult(body), nil
+	res := textResult(body)
+	res.Meta = meta
+	return res, nil
+}
+
+// understandLadder builds the four-rung ladder for result. Each rung's
+// rendering is inside its closure, so an unreached rung is never rendered.
+func understandLadder(result *compound.UnderstandResult, warmNote string, warm callgraph.WarmState) mcpmeta.Ladder {
+	return mcpmeta.Ladder{
+		{Name: rungFull, Render: func() string { return formatUnderstandFull(result) }},
+		{Name: "no-learnings", Render: func() string { return formatUnderstandNoLearnings(result) }},
+		{Name: rungCounts, Render: func() string {
+			return formatUnderstandCounts(result, shortenWarnings(result.Warnings, warmNote, warm))
+		}},
+		{Name: "minimal", Render: func() string {
+			return formatUnderstandMinimal(result, shortenWarnings(result.Warnings, warmNote, warm))
+		}},
+	}
 }
 
 // filterByFocus narrows a symbol list to those whose file path matches focus.
@@ -314,47 +341,170 @@ func formatUnderstandNoLearnings(result *compound.UnderstandResult) string {
 	return string(data)
 }
 
-// understandCountsResult is ladder rung 3 for understand: the symbol
-// identity + per-symbol counts + tier + dead_code_score + structural_rank,
-// with the per-ref callee/caller lists, body_analysis, prior_learnings,
-// graph_signals, and tested_by all dropped. The cheapest rendering —
-// the agent gets "this symbol has N callees, M callers, dead_code_score X"
-// instead of a hard-truncated JSON fragment when even the no-learnings
-// rendering overflows the budget. (prior_learnings/graph_signals/tested_by
-// are already absent at rung 2; body_analysis and the per-ref lists are the
-// fields rung 3 drops relative to rung 2.)
+// understandCountsResult is ladder rung 3 for understand: tier and counts
+// FIRST, then the symbol identity, dead_code_score and structural_rank, with
+// the per-ref callee/caller lists, body_analysis, prior_learnings,
+// graph_signals, and tested_by all dropped. The cheapest full-identity
+// rendering — the agent gets "this symbol has N callees, M callers" instead
+// of a hard-truncated JSON fragment when even the no-learnings rendering
+// overflows the budget. Field order matters at tiny budgets (#975): whatever
+// a client or a human reads first is the tier and the counts.
 type understandCountsResult struct {
-	Symbol                compound.SymbolInfo `json:"symbol"`
 	Tier                  string              `json:"tier"`
 	CalleesCount          int                 `json:"callees_count"`
 	CallersCount          int                 `json:"callers_count"`
 	ProductionCallerCount int                 `json:"production_caller_count,omitempty"`
+	Symbol                compound.SymbolInfo `json:"symbol"`
 	DeadCodeScore         *float32            `json:"dead_code_score,omitempty"`
 	DeadCodeNote          string              `json:"dead_code_note,omitempty"`
 	StructuralRank        string              `json:"structural_rank,omitempty"`
 	Warnings              []string            `json:"warnings,omitempty"`
+	WarningsOmitted       int                 `json:"warnings_omitted,omitempty"`
 }
 
 // formatUnderstandCounts is ladder rung 3: per-symbol counts with the
-// per-ref lists dropped.
-func formatUnderstandCounts(result *compound.UnderstandResult) string {
+// per-ref lists dropped and the warnings shortened.
+func formatUnderstandCounts(result *compound.UnderstandResult, warnings []string) string {
 	if understandFormatCount != nil {
 		atomic.AddInt64(understandFormatCount, 1)
 	}
+	kept, omitted := capWarnings(warnings, countsMaxWarnings)
 	counts := understandCountsResult{
-		Symbol:                result.Symbol,
 		Tier:                  result.Tier,
-		CalleesCount:          len(result.Callees),
-		CallersCount:          len(result.Callers),
+		CalleesCount:          result.CalleesCount,
+		CallersCount:          result.CallersCount,
 		ProductionCallerCount: result.ProductionCallerCount,
+		Symbol:                result.Symbol,
 		DeadCodeScore:         result.DeadCodeScore,
 		DeadCodeNote:          result.DeadCodeNote,
 		StructuralRank:        result.StructuralRank,
-		Warnings:              result.Warnings,
+		Warnings:              kept,
+		WarningsOmitted:       omitted,
 	}
 	data, err := json.Marshal(&counts)
 	if err != nil {
 		return fmt.Sprintf(`{"error":"marshal: %s"}`, err.Error())
 	}
 	return string(data)
+}
+
+// understandMinimalResult is the last ladder rung: tier, counts, the symbol's
+// name/kind/line and at most one clipped warning. It carries no file path and
+// no free-form text beyond two clipped strings, so it fits any budget the
+// resolver allows (mcpmeta.MinBudget) — the guarantee that lets the ladder
+// skip the mid-document cut path.
+type understandMinimalResult struct {
+	ProductionCallerCount int      `json:"production_caller_count,omitempty"`
+	Tier                  string   `json:"tier"`
+	CalleesCount          int      `json:"callees_count"`
+	CallersCount          int      `json:"callers_count"`
+	Name                  string   `json:"name"`
+	Kind                  string   `json:"kind"`
+	StartLine             uint32   `json:"start_line"`
+	Warnings              []string `json:"warnings,omitempty"`
+	WarningsOmitted       int      `json:"warnings_omitted,omitempty"`
+}
+
+const (
+	// countsMaxWarnings caps the warnings kept by the counts rung.
+	countsMaxWarnings = 3
+	// countsWarningRunes clips each counts-rung warning that has no short form.
+	countsWarningRunes = 120
+	// These limits include JSON escaping and the surrounding quotes.
+	minimalWarningBytes = 100
+	minimalNameBytes    = 64
+)
+
+// formatUnderstandMinimal is the last ladder rung: tier and counts plus a
+// clipped name and first warning.
+func formatUnderstandMinimal(result *compound.UnderstandResult, warnings []string) string {
+	if understandFormatCount != nil {
+		atomic.AddInt64(understandFormatCount, 1)
+	}
+	kept, omitted := capWarnings(warnings, 1)
+	for i := range kept {
+		kept[i] = clipJSONString(kept[i], minimalWarningBytes)
+	}
+	mini := understandMinimalResult{
+		ProductionCallerCount: result.ProductionCallerCount,
+		Tier:                  result.Tier,
+		CalleesCount:          result.CalleesCount,
+		CallersCount:          result.CallersCount,
+		Name:                  clipJSONString(result.Symbol.Name, minimalNameBytes),
+		Kind:                  result.Symbol.Kind,
+		StartLine:             result.Symbol.StartLine,
+		Warnings:              kept,
+		WarningsOmitted:       omitted,
+	}
+	data, err := json.Marshal(&mini)
+	if err != nil {
+		return fmt.Sprintf(`{"error":"marshal: %s"}`, err.Error())
+	}
+	return string(data)
+}
+
+// shortWarmNote is the one-line form of callgraph.WarmNote for the condensed
+// rungs: the state and the action (retry, or nothing to retry) in under 80
+// bytes. Clipping the long note would cut its "retry" tail — the part the
+// agent acts on — so the short form is written out, keyed on the same state.
+func shortWarmNote(s callgraph.WarmState) string {
+	switch s {
+	case callgraph.WarmPending:
+		return "type-aware tier is warming; retry for the enhanced tier"
+	case callgraph.WarmFailed:
+		return "type-aware tier unavailable; the tree-sitter tier is final"
+	default:
+		return ""
+	}
+}
+
+// shortenWarnings returns the warnings for the condensed rungs: the warm-up
+// note (warmNote, appended by the handler) replaced by its short form and
+// every other warning clipped to countsWarningRunes. The warm-up note leads
+// because it is the one the agent can act on.
+func shortenWarnings(warnings []string, warmNote string, warm callgraph.WarmState) []string {
+	out := make([]string, 0, len(warnings))
+	var warmShort string
+	for _, w := range warnings {
+		if warmNote != "" && w == warmNote {
+			warmShort = shortWarmNote(warm)
+			continue
+		}
+		out = append(out, clipRunes(w, countsWarningRunes))
+	}
+	if warmShort != "" {
+		out = append([]string{warmShort}, out...)
+	}
+	return out
+}
+
+// capWarnings keeps the first n warnings and reports how many were dropped.
+func capWarnings(warnings []string, n int) (kept []string, omitted int) {
+	if len(warnings) <= n {
+		return append([]string(nil), warnings...), 0
+	}
+	return append([]string(nil), warnings[:n]...), len(warnings) - n
+}
+
+// clipJSONString bounds the encoded length, including escapes such as
+// \u003c. Only the minimal rung needs this extra work.
+func clipJSONString(s string, limit int) string {
+	for n := limit; n > 0; n /= 2 {
+		candidate := clipRunes(s, n)
+		encoded, err := json.Marshal(candidate)
+		if err == nil && len(encoded) <= limit {
+			return candidate
+		}
+	}
+	return ""
+}
+
+// clipRunes shortens s to at most n runes, ending in an ellipsis when cut,
+// and never splits a multi-byte rune.
+func clipRunes(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:n-1]) + "…"
 }
