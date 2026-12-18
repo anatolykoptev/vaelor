@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/anatolykoptev/go-kit/svcauth"
+	"github.com/anatolykoptev/vaelor/internal/netguard"
 )
 
 const clientTimeout = 30 * time.Second
@@ -24,6 +25,10 @@ type Client struct {
 	baseURL    string
 	httpClient *http.Client
 	sseClient  *http.Client // no Timeout — SSE streams are long-lived
+
+	// checkTarget vets a caller-supplied target URL before it is handed to
+	// ox-browser, which dials it (#853). Defaults to netguard.CheckURL.
+	checkTarget func(ctx context.Context, rawURL string) error
 }
 
 // NewClient creates an ox-browser client. secret is sent to the ox-browser
@@ -43,6 +48,8 @@ func NewClient(baseURL, secret string) (*Client, error) {
 		baseURL:    baseURL,
 		httpClient: httpClient,
 		sseClient:  sseClient,
+
+		checkTarget: netguard.CheckURL,
 	}, nil
 }
 
@@ -96,7 +103,9 @@ type FetchResponse struct {
 	Error  string `json:"error,omitempty"`
 }
 
-// Analyze calls POST /analyze on ox-browser. Not migrated to httputil.Client:
+// Analyze calls POST /analyze on ox-browser. The target url is vetted first
+// (see checkTarget): loopback, private, link-local/metadata and non-http(s)
+// targets are refused without contacting ox-browser. Not migrated to httputil.Client:
 // ox-browser returns HTTP 502 + a JSON body whose Error field carries the
 // failure reason (e.g. target unreachable — see ox-browser
 // crates/js/src/analyze.rs), and httputil discards non-2xx response bodies
@@ -104,6 +113,9 @@ type FetchResponse struct {
 // transport so a 502 still yields a populated AnalyzeResponse.Error instead of
 // a truncated opaque error (same carve-out as internal/fleet/upstream).
 func (c *Client) Analyze(ctx context.Context, url string) (*AnalyzeResponse, error) {
+	if err := c.checkTarget(ctx, url); err != nil {
+		return nil, err
+	}
 	body, _ := json.Marshal(map[string]string{"url": url})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/analyze", bytes.NewReader(body))
 	if err != nil {
@@ -128,6 +140,9 @@ func (c *Client) Analyze(ctx context.Context, url string) (*AnalyzeResponse, err
 // non-2xx-carries-a-decodable-error-body contract as Analyze, so it keeps
 // the same hand-rolled decode-regardless-of-status transport.
 func (c *Client) Fetch(ctx context.Context, url string) (*FetchResponse, error) {
+	if err := c.checkTarget(ctx, url); err != nil {
+		return nil, err
+	}
 	body, _ := json.Marshal(map[string]string{"url": url})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/fetch", bytes.NewReader(body))
 	if err != nil {
@@ -162,6 +177,9 @@ type CrawlInput struct {
 // Events stream, not a single JSON body, which httputil.Client does not
 // support.
 func (c *Client) Crawl(ctx context.Context, input CrawlInput) (*CrawlResponse, error) {
+	if err := c.checkTarget(ctx, input.URL); err != nil {
+		return nil, err
+	}
 	body, _ := json.Marshal(input)
 	ctx, cancel := context.WithTimeout(ctx, crawlTimeout)
 	defer cancel()

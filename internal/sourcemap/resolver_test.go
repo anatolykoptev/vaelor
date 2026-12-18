@@ -88,3 +88,24 @@ func TestIsAllowedURL(t *testing.T) {
 		}
 	}
 }
+
+func TestRedirectPolicy(t *testing.T) {
+	t.Parallel()
+	check := RedirectPolicy([]string{"cdn.example.com"})
+	mk := func(u string) *http.Request {
+		r, _ := http.NewRequest(http.MethodGet, u, nil)
+		return r
+	}
+	if err := check(mk("https://cdn.example.com/b.js.map"), []*http.Request{mk("https://cdn.example.com/a.js.map")}); err != nil {
+		t.Errorf("allowlisted hop refused: %v", err)
+	}
+	for _, off := range []string{"http://169.254.169.254/x", "http://127.0.0.1/x", "https://cdn.example.com.evil.io/x"} {
+		if err := check(mk(off), nil); err == nil {
+			t.Errorf("hop to %s allowed, want refusal", off)
+		}
+	}
+	via := make([]*http.Request, maxRedirects)
+	if err := check(mk("https://cdn.example.com/x"), via); err == nil {
+		t.Error("redirect chain beyond the hop cap allowed")
+	}
+}
