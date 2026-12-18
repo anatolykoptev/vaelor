@@ -69,7 +69,10 @@ type parseResult struct {
 // call_trace-specific (it targets the cgCache entry, not the pipeline result).
 func BuildFromRepo(ctx context.Context, input TraceRepoInput) (*CallGraph, error) {
 	// Check cache first — parsing all repo files is expensive (15-60s on cold start).
-	cacheKey := cgCacheKey(input)
+	cacheKey, err := liveCacheKey(ctx, input)
+	if err != nil {
+		return nil, err
+	}
 	if !input.Refresh {
 		if cached, entryAt, ok := cgCache.getWithAt(cacheKey, input.Root); ok {
 			// The entry's Warm stamp says what was true when it was

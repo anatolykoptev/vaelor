@@ -33,6 +33,7 @@ import (
 	"github.com/anatolykoptev/vaelor/internal/argnorm"
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
 	"github.com/anatolykoptev/vaelor/internal/designmd"
+	"github.com/anatolykoptev/vaelor/internal/ingest"
 	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -162,7 +163,9 @@ func runMCPServe(cfg Config, stdio bool) {
 	slog.SetDefault(slog.New(slogh.NewHandler(slog.NewTextHandler(os.Stderr, nil))))
 
 	reg := kitmetrics.NewPrometheusRegistry(metricsNamespace)
-	startPrometheusScrape(ctx, slog.Default(), cfg.InternalServiceSecret)
+	if !stdio || !ingest.LiveWorktree() {
+		startPrometheusScrape(ctx, slog.Default(), cfg.InternalServiceSecret)
+	}
 
 	server := mcpserver.NewServer(&mcp.Implementation{
 		Name:    serviceName,

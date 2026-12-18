@@ -3,8 +3,11 @@ package callgraph
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/gob"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
@@ -167,6 +170,30 @@ func (c *callGraphCache) set(key string, cg *CallGraph, root string) {
 			_ = l2.Set(context.Background(), key, data, cgCacheTTL)
 		}
 	}
+}
+
+// liveCacheKey takes the stamp before parsing so a concurrent save cannot
+// label an old graph with the next revision. Include the entire source tree
+// because typed dispatch can cross the requested language or focus.
+func liveCacheKey(ctx context.Context, input TraceRepoInput) (string, error) {
+	key := cgCacheKey(input)
+	if !ingest.LiveWorktree() {
+		return key, nil
+	}
+	tree, err := ingest.IngestRepo(ctx, ingest.IngestOpts{Root: input.Root})
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	for _, file := range tree.Files {
+		fmt.Fprintf(h, "%q:%d:%d\n", file.RelPath, file.Size, file.ModTime.UnixNano())
+	}
+	for _, name := range []string{"go.mod", "go.sum", "go.work", "go.work.sum"} {
+		if info, err := os.Lstat(filepath.Join(input.Root, name)); err == nil {
+			fmt.Fprintf(h, "%q:%d:%d\n", name, info.Size(), info.ModTime().UnixNano())
+		}
+	}
+	return fmt.Sprintf("%s::live=%x", key, h.Sum(nil)), nil
 }
 
 // cgCacheKey produces a stable cache key from TraceRepoInput fields
