@@ -34,6 +34,7 @@ type CodeSearchInput struct {
 	Expand        string `json:"expand,omitempty" jsonschema:"Expand matches to enclosing AST symbol: 'function' (enclosing function/method) or 'block' (function/struct/class/impl). Returns full symbol body."`
 	MaxTokens     int    `json:"max_tokens,omitempty" jsonschema:"Maximum token budget for expanded bodies. Matches exceeding this are skipped. Estimate: 1 token ≈ 4 chars."`
 	IncludeBody   bool   `json:"include_body,omitempty" jsonschema:"Return the enclosing declaration body for each match (≈80 line cap per match). Convenience alias for expand=\"function\" with a bounded body budget."`
+	Compact       bool   `json:"compact,omitempty" jsonschema:"Opt-in token-saving rendering (default: false): ONE JSON document with matches grouped by file as \"line: text\" strings (repo-relative paths) plus matches/files totals; context lines are omitted. Under a tight size budget it condenses to line numbers per file, then per-file counts, with the full result saved to a file. Applies to plain grep results; scope, structural and expand responses keep their XML format."`
 }
 
 type xmlSearchResponse struct {
@@ -151,6 +152,9 @@ func handleCodeSearchInner(ctx context.Context, input CodeSearchInput, deps anal
 		if suggestions := semanticSuggest(ctx, sem, root, input.Pattern, input.Language); suggestions != "" {
 			recordEnvelope(ctx, mcpmeta.WithFreshness(mcpmeta.Envelope{},
 				root, deps.IndexedSHA(ctx, codegraph.GraphNameFor(root))))
+			if input.Compact {
+				return codeSearchCompactNoMatch(ctx, input.Pattern, suggestions), nil
+			}
 			return textResult(formatCodeSearchNoMatch(input.Pattern, suggestions)), nil
 		}
 	}
@@ -169,6 +173,11 @@ func handleCodeSearchInner(ctx context.Context, input CodeSearchInput, deps anal
 	env := mcpmeta.Envelope{Hint: hint}
 	env = mcpmeta.WithFreshness(env, root, deps.IndexedSHA(ctx, codegraph.GraphNameFor(root)))
 	recordEnvelope(ctx, env)
+	// compact=true: one JSON document (tool_code_search_compact.go) with its
+	// own JSON ladder; the XML ladder below serves the default format.
+	if input.Compact {
+		return codeSearchCompactResult(ctx, input, matches, root, deps.PathMappings, outputDir), nil
+	}
 	// Progressive result-shortening ladder (#685): try the full result with
 	// context, then matches without context, then a per-file count summary.
 	// renderLadder owns the five invariants (reserve, file-save gate, ceiling,

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"os"
@@ -399,5 +400,294 @@ func TestCallTrace_Rung1Fits_RendersExactlyOne(t *testing.T) {
 
 	if count != 1 {
 		t.Fatalf("rung-1-fits case must render EXACTLY ONE rung (1 convertTraceNodes call for root-only tree), got %d (eager-render regression)", count)
+	}
+}
+
+// --- compact_json opt-in (wave 3) ---
+
+// buildClusteredTraceResult is root → 6 children → 3 grandchildren each (25
+// nodes), with absolute file paths under root, as the tree-sitter path
+// produces. Small enough that the default XML fits the budget whole.
+func buildClusteredTraceResult(root string) *callgraph.TraceResult {
+	rootSym := &parser.Symbol{Name: "Serve", Receiver: "Server", Kind: "method", File: root + "/internal/server/server.go", StartLine: 20, EndLine: 90}
+	children := make([]callgraph.CallChainNode, 6)
+	for i := range children {
+		child := callgraph.CallChainNode{
+			CallLine: uint32(30 + i),
+			Symbol: &parser.Symbol{Name: fmt.Sprintf("handle%d", i), Kind: "function", Signature: "func handle(ctx context.Context) error",
+				File: fmt.Sprintf("%s/internal/server/handlers/handler_%d.go", root, i%3), StartLine: uint32(i*10 + 1), EndLine: uint32(i*10 + 8)},
+		}
+		for j := 0; j < 3; j++ {
+			gc := callgraph.CallChainNode{
+				CallLine: uint32(j + 3), CallerKind: "test",
+				Symbol: &parser.Symbol{Name: fmt.Sprintf("step%d_%d", i, j), Receiver: "Worker", Kind: "method",
+					File: fmt.Sprintf("%s/internal/server/steps/step_%d.go", root, j), StartLine: uint32(j*5 + 1), EndLine: uint32(j*5 + 4)},
+			}
+			if i == 5 && j == 2 {
+				gc.Cycle = true
+			}
+			child.Children = append(child.Children, gc)
+		}
+		children[i] = child
+	}
+	return &callgraph.TraceResult{
+		Root: rootSym, Tree: []callgraph.CallChainNode{{Symbol: rootSym, Children: children}},
+		MaxDepth: 2, TotalNodes: 25, Resolved: 22, Unresolved: 3, Tier: "enhanced",
+	}
+}
+
+func callTraceOverWire(t *testing.T, args map[string]any, deps analyze.Deps, outputDir string) *mcp.CallToolResult {
+	t.Helper()
+	return callToolOverWire(t, "call_trace", func(ctx context.Context, in CallTraceInput) (*mcp.CallToolResult, error) {
+		return handleCallTrace(ctx, in, deps, nil, outputDir, &codegraph.Store{})
+	}, args)
+}
+
+type traceWireNode struct {
+	Name       string          `json:"name"`
+	File       int             `json:"file"`
+	Line       uint32          `json:"line"`
+	CallLine   uint32          `json:"call_line"`
+	CallerKind string          `json:"caller_kind"`
+	Cycle      bool            `json:"cycle"`
+	Children   []traceWireNode `json:"children"`
+}
+
+type traceWireDoc struct {
+	Compact       bool              `json:"compact"`
+	Symbol        string            `json:"symbol"`
+	Direction     string            `json:"direction"`
+	Tier          string            `json:"tier"`
+	TotalNodes    int               `json:"total_nodes"`
+	MaxDepth      int               `json:"max_depth"`
+	Resolved      int               `json:"resolved"`
+	Unresolved    int               `json:"unresolved"`
+	Elided        int               `json:"elided"`
+	Condensed     string            `json:"condensed"`
+	Narrative     string            `json:"narrative"`
+	Files         []string          `json:"files"`
+	Tree          []traceWireNode   `json:"call_tree"`
+	Total         int               `json:"total"`
+	FileCount     int               `json:"file_count"`
+	Immediate     []compactRefGroup `json:"immediate"`
+	ImmediateMore int               `json:"immediate_omitted"`
+}
+
+// walk visits every node with its depth, resolving the file index.
+func (d traceWireDoc) walk(fn func(n traceWireNode, file string, depth int)) {
+	var rec func(nodes []traceWireNode, depth int)
+	rec = func(nodes []traceWireNode, depth int) {
+		for _, n := range nodes {
+			file := ""
+			if n.File >= 0 && n.File < len(d.Files) {
+				file = d.Files[n.File]
+			}
+			fn(n, file, depth)
+			rec(n.Children, depth+1)
+		}
+	}
+	rec(d.Tree, 0)
+}
+
+// TestCallTrace_CompactJSON_SmallerSameFacts runs the SAME trace with the
+// default XML and with compact_json over the wire and pins that compact_json
+// is one JSON document (provenance in _meta), far smaller, keeps every node's
+// name, file, line and depth, the call lines, caller_kind, cycle flag and
+// totals, uses repo-relative paths through a files table, and makes no LLM
+// call. The existing compact=true stays the XML tree without narrative.
+//
+// RED-on-revert: drop the compact_json branch in handleCallTrace and the call
+// returns the default XML.
+func TestCallTrace_CompactJSON_SmallerSameFacts(t *testing.T) {
+	root := t.TempDir()
+	defer setupCallTraceAgeSeam(t, buildClusteredTraceResult(root))()
+	spy := &countingNarrativeLLM{narrative: "the narrative"}
+	deps := analyze.Deps{LLM: spy, LLMHasKey: true}
+	base := map[string]any{"repo": root, "symbol": "Serve"}
+
+	def := textContentOf(t, callTraceOverWire(t, base, deps, ""))
+	if spy.calls != 1 || !strings.Contains(def, "<narrative>") {
+		t.Fatalf("spy not wired: default made %d LLM calls, want 1 with a narrative", spy.calls)
+	}
+	xmlCompact := textContentOf(t, callTraceOverWire(t, map[string]any{"repo": root, "symbol": "Serve", "compact": true}, deps, ""))
+	if !strings.Contains(xmlCompact, "<response>") || strings.Contains(xmlCompact, "<narrative>") || spy.calls != 1 {
+		t.Fatalf("compact=true must stay the XML tree without narrative (calls=%d):\n%s", spy.calls, truncForLog(xmlCompact, 300))
+	}
+
+	res := callTraceOverWire(t, map[string]any{"repo": root, "symbol": "Serve", "compact_json": true}, deps, "")
+	cmp := textContentOf(t, res)
+	if spy.calls != 1 {
+		t.Fatalf("compact_json must make no LLM call, total calls now %d", spy.calls)
+	}
+	if !json.Valid([]byte(cmp)) || strings.Contains(cmp, "<!--") {
+		t.Fatalf("compact_json must be one JSON document:\n%s", truncForLog(cmp, 400))
+	}
+	if _, ok := res.Meta["provenance"]; !ok {
+		t.Fatalf("compact_json must declare a JSON document so provenance travels in _meta, got %#v", res.Meta)
+	}
+	if 2*len(cmp) > len(def) {
+		t.Fatalf("compact_json %d bytes must be <= 50%% of default %d bytes", len(cmp), len(def))
+	}
+	if strings.Contains(cmp, root) {
+		t.Fatalf("compact_json must use repo-relative paths, found the checkout root in:\n%s", cmp)
+	}
+
+	var doc traceWireDoc
+	if err := json.Unmarshal([]byte(cmp), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if !doc.Compact || doc.Symbol != "Serve" || doc.Direction != "callees" || doc.Tier != "enhanced" ||
+		doc.TotalNodes != 25 || doc.MaxDepth != 2 || doc.Resolved != 22 || doc.Unresolved != 3 || doc.Condensed != "" || doc.Narrative != "" {
+		t.Fatalf("marker/identity/stats wrong: %+v", doc)
+	}
+	// Same facts as the default XML tree: (name, file, line, depth) per node.
+	type fact struct {
+		name, file string
+		line       uint32
+		depth      int
+	}
+	want := map[fact]bool{}
+	var walkXML func(nodes []xmlTraceNode, depth int)
+	walkXML = func(nodes []xmlTraceNode, depth int) {
+		for _, n := range nodes {
+			want[fact{n.Name, strings.TrimPrefix(n.File, root+"/"), n.Line, depth}] = true
+			walkXML(n.Children, depth+1)
+		}
+	}
+	var defResp xmlTraceResponse
+	if err := xml.Unmarshal([]byte(def[:strings.Index(def, "<!--")]), &defResp); err != nil {
+		t.Fatalf("parse default: %v", err)
+	}
+	walkXML(defResp.Trace.Nodes, 0)
+	got := map[fact]bool{}
+	var cycles, tests, callLines int
+	doc.walk(func(n traceWireNode, file string, depth int) {
+		name := n.Name
+		if i := strings.LastIndex(name, "."); i >= 0 {
+			name = name[i+1:]
+		}
+		got[fact{name, file, n.Line, depth}] = true
+		if n.Cycle {
+			cycles++
+		}
+		if n.CallerKind == "test" {
+			tests++
+		}
+		if n.CallLine > 0 {
+			callLines++
+		}
+	})
+	if len(want) != 25 || len(got) != 25 {
+		t.Fatalf("default has %d nodes, compact %d, want 25/25", len(want), len(got))
+	}
+	for f := range want {
+		if !got[f] {
+			t.Errorf("compact lost node %+v", f)
+		}
+	}
+	if cycles != 1 || tests != 18 || callLines != 24 {
+		t.Errorf("cycle/caller_kind/call_line lost: cycles=%d tests=%d callLines=%d, want 1/18/24", cycles, tests, callLines)
+	}
+	if doc.Tree[0].Name != "Server.Serve" {
+		t.Errorf("root must carry its receiver, got %q", doc.Tree[0].Name)
+	}
+	if strings.Contains(cmp, "signature") || strings.Contains(cmp, "end") {
+		t.Errorf("compact_json must drop signature/end line:\n%s", truncForLog(cmp, 300))
+	}
+}
+
+// TestCallTrace_CompactJSON_Condensed_CompleteJSONWithSpill pins the compact
+// ladder at the wire: a tree too big for DefaultBudget condenses to a
+// complete JSON depth-1 document that states how many nodes were elided,
+// names the condensation in the body and in _meta, and points at the spill.
+func TestCallTrace_CompactJSON_Condensed_CompleteJSONWithSpill(t *testing.T) {
+	root := t.TempDir()
+	defer setupCallTraceAgeSeam(t, buildLargeTraceResult())()
+	outDir := t.TempDir()
+	res := callTraceOverWire(t, map[string]any{"repo": root, "symbol": "HandleRequest", "compact_json": true}, callTraceLadderDeps(), outDir)
+	text := textContentOf(t, res)
+	if !json.Valid([]byte(text)) || len(text) > mcpmeta.DefaultBudget {
+		t.Fatalf("condensed compact_json must be valid JSON within %d bytes, got %d:\n%s", mcpmeta.DefaultBudget, len(text), truncForLog(text, 400))
+	}
+	var doc traceWireDoc
+	if err := json.Unmarshal([]byte(text), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(doc.Condensed, "depth-1") || doc.Elided != 250 || doc.TotalNodes != 301 || len(doc.Tree) != 1 || len(doc.Tree[0].Children) != 50 {
+		t.Fatalf("want depth-1 with 250 elided of 301 and 50 children, got condensed=%q elided=%d total=%d tree=%+v", doc.Condensed, doc.Elided, doc.TotalNodes, doc.Tree)
+	}
+	for _, c := range doc.Tree[0].Children {
+		if len(c.Children) != 0 {
+			t.Fatalf("depth-1 must drop grandchildren: %+v", c)
+		}
+	}
+	if metaMap(t, res, "condensed")["name"] != "depth-1" {
+		t.Fatalf("_meta.condensed.name wrong: %#v", res.Meta)
+	}
+	if path, _ := metaMap(t, res, "full_result")["path"].(string); path == "" {
+		t.Fatalf("_meta.full_result.path missing: %#v", res.Meta)
+	} else if _, err := os.Stat(path); err != nil {
+		t.Fatalf("spill file: %v", err)
+	}
+}
+
+// TestCallTrace_CompactJSON_EveryRungCompleteJSON walks the budget down from
+// large to the 512-byte floor and pins that every compact rung — full,
+// depth-1, counts, minimal — is reached, is complete JSON inside its budget
+// (also with a long spill directory), and keeps the symbol and the totals.
+func TestCallTrace_CompactJSON_EveryRungCompleteJSON(t *testing.T) {
+	res := buildLargeTraceResult()
+	out := callTraceOutput{
+		Symbol: strings.Repeat("Receiver.", 12) + "HandleRequest", Direction: "callers", CallTree: res.Tree,
+		Stats: traceStats{TotalNodes: 301, MaxDepth: 2, Resolved: 301}, Tier: "basic",
+		Warm: callgraph.WarmPending, ProductionCallerCount: 50,
+	}
+	outDir := t.TempDir() + strings.Repeat("/spill-dir", 6)
+	budgets := []int{mcpmeta.MinBudget}
+	for b := 60000; b > mcpmeta.MinBudget; b = b*9/10 - 1 {
+		budgets = append(budgets, b)
+	}
+	seen := map[string]bool{}
+	for _, budget := range budgets {
+		body, meta := renderCallTraceCompact(out, "", nil, outDir, budget)
+		if !json.Valid([]byte(body)) || len(body) > budget {
+			t.Fatalf("budget=%d: want complete JSON within budget, got %d bytes:\n%s", budget, len(body), body)
+		}
+		var doc traceWireDoc
+		if err := json.Unmarshal([]byte(body), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if !doc.Compact || doc.Symbol == "" || doc.Direction != "callers" {
+			t.Fatalf("budget=%d: identity lost: %s", budget, body)
+		}
+		name := "full"
+		if c, ok := meta["condensed"].(map[string]any); ok {
+			name, _ = c["name"].(string)
+		}
+		seen[name] = true
+	}
+	for _, name := range []string{"full", "depth-1", "counts", "minimal"} {
+		if !seen[name] {
+			t.Errorf("rung %q never reached across the budget sweep: %v", name, seen)
+		}
+	}
+}
+
+// TestCallTrace_CompactJSON_StatusAndAmbiguityAreJSON pins that the
+// building-status short-circuit is JSON for a compact_json client and is
+// declared a JSON document (so no XML footer follows it).
+func TestCallTrace_CompactJSON_StatusAndAmbiguityAreJSON(t *testing.T) {
+	ctx := seedProvenanceSlot(context.Background())
+	res := callTraceStatusResult(ctx, CallTraceInput{Symbol: "Serve", CompactJSON: true}, "building", "graph is building; retry")
+	var doc struct{ Symbol, Status, Message string }
+	if err := json.Unmarshal([]byte(textContentOf(t, res)), &doc); err != nil || doc.Status != "building" || doc.Symbol != "Serve" || doc.Message == "" {
+		t.Fatalf("status must be JSON for compact_json: %v %+v", err, doc)
+	}
+	if !jsonDocumentDeclared(ctx) {
+		t.Fatal("status response must declare a JSON document")
+	}
+	plain := callTraceStatusResult(seedProvenanceSlot(context.Background()), CallTraceInput{Symbol: "Serve"}, "building", "x")
+	if got := textContentOf(t, plain); !strings.Contains(got, "<response>") {
+		t.Fatalf("default status must stay XML, got %s", got)
 	}
 }
