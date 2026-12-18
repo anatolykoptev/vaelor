@@ -274,7 +274,8 @@ func TestUnderstand_CeilingHolds(t *testing.T) {
 
 // TestUnderstand_CondensationNote_PresentBelowRung1_AbsentOnRung1 verifies
 // that the condensation note is present when the ladder condenses (rung > 1)
-// and absent when the full rendering fits (rung 1).
+// and absent when the full rendering fits (rung 1). The note is a JSON field
+// plus _meta.condensed — never an XML comment after the document (#975).
 func TestUnderstand_CondensationNote_PresentBelowRung1_AbsentOnRung1(t *testing.T) {
 	deps := analyze.Deps{}
 
@@ -296,7 +297,7 @@ func TestUnderstand_CondensationNote_PresentBelowRung1_AbsentOnRung1(t *testing.
 		t.Fatalf("handleUnderstand small: %v", err)
 	}
 	smallText := understandResultText(t, smallRes)
-	if strings.Contains(smallText, "<!-- condensed:") {
+	if strings.Contains(smallText, `"condensed"`) || smallRes.Meta["condensed"] != nil {
 		t.Fatalf("rung 1 must NOT carry a condensation note, got (first 200):\n%s", truncForLog(smallText, 200))
 	}
 
@@ -312,8 +313,14 @@ func TestUnderstand_CondensationNote_PresentBelowRung1_AbsentOnRung1(t *testing.
 		t.Fatalf("handleUnderstand large: %v", err)
 	}
 	largeText := understandResultText(t, largeRes)
-	if !strings.Contains(largeText, "<!-- condensed:") {
-		t.Fatalf("condensed rung must carry a condensation note, got (first 200):\n%s", truncForLog(largeText, 200))
+	var doc struct {
+		Condensed string `json:"condensed"`
+	}
+	if err := json.Unmarshal([]byte(largeText), &doc); err != nil || doc.Condensed == "" {
+		t.Fatalf("condensed rung must carry a condensed field inside the JSON (err=%v), got (first 200):\n%s", err, truncForLog(largeText, 200))
+	}
+	if largeRes.Meta["condensed"] == nil {
+		t.Fatalf("condensed rung must carry _meta.condensed, got %v", largeRes.Meta)
 	}
 }
 
@@ -380,22 +387,37 @@ func TestUnderstand_LargeResultWithOutputDir_FileSaved(t *testing.T) {
 	}
 	text := understandResultText(t, res)
 
-	// 1. The returned text must reference the saved file.
-	if !strings.Contains(text, "full-result:") || !strings.Contains(text, "saved to:") {
-		t.Fatalf("returned text must reference the saved file, got (first 400 chars):\n%s", truncForLog(text, 400))
+	// 1. The returned JSON must reference the saved file in a field, and the
+	// same location must travel in _meta (spill access without the text).
+	var inline struct {
+		FullResult string `json:"full_result"`
+	}
+	if err := json.Unmarshal([]byte(text), &inline); err != nil {
+		t.Fatalf("returned text must be one JSON document, got err=%v (first 400 chars):\n%s", err, truncForLog(text, 400))
+	}
+	if !strings.Contains(inline.FullResult, "saved to:") || !strings.Contains(inline.FullResult, "read_output(") {
+		t.Fatalf("full_result must name the file and read_output, got %q", inline.FullResult)
+	}
+	spill, _ := res.Meta["full_result"].(map[string]any)
+	metaPath, _ := spill["path"].(string)
+	if metaPath == "" {
+		t.Fatalf("_meta.full_result.path missing, got %v", res.Meta)
 	}
 
-	// 2. Extract the file path.
-	pathStart := strings.Index(text, "saved to: ")
+	// 2. Extract the file path from the inline pointer and agree with _meta.
+	pathStart := strings.Index(inline.FullResult, "saved to: ")
 	if pathStart < 0 {
 		t.Fatal("cannot find 'saved to:' in pointer")
 	}
 	pathStart += len("saved to: ")
-	pathEnd := strings.Index(text[pathStart:], " —")
+	pathEnd := strings.Index(inline.FullResult[pathStart:], " —")
 	if pathEnd < 0 {
 		t.Fatal("cannot find end of path in pointer")
 	}
-	savedPath := text[pathStart : pathStart+pathEnd]
+	savedPath := inline.FullResult[pathStart : pathStart+pathEnd]
+	if savedPath != metaPath {
+		t.Fatalf("inline path %q and _meta path %q must agree", savedPath, metaPath)
+	}
 
 	// 3. The file MUST exist with the full rendering.
 	fileContent, err := os.ReadFile(savedPath)
@@ -654,8 +676,8 @@ func TestUnderstand_Rung2DropsEnrichment_IsRung2ValidSmaller(t *testing.T) {
 	}
 
 	// 3. Condensation note present and names the rung (HOW it was shortened).
-	if !strings.Contains(rung2Text, "<!-- condensed:") {
-		t.Fatalf("rung 2 must carry a condensation note, got (first 200):\n%s", truncForLog(rung2Text, 200))
+	if _, ok := keys["condensed"]; !ok {
+		t.Fatalf("rung 2 must carry a condensed field, got (first 200):\n%s", truncForLog(rung2Text, 200))
 	}
 	if !strings.Contains(rung2Text, "no-learnings") {
 		t.Fatalf("condensation note must name the rung (no-learnings = HOW), got (first 300):\n%s", truncForLog(rung2Text, 300))
@@ -687,4 +709,181 @@ func mapKeys(m map[string]json.RawMessage) []string {
 		}
 	}
 	return out
+}
+
+// callUnderstandOverWire drives handleUnderstand through the REAL addTool
+// wrapper and an in-memory MCP client, so the text and _meta asserted on are
+// exactly what a client receives (argnorm, SDK result rebuild and every
+// wrapper footer included). A recorded StaleWarning gives the response a
+// provenance signal, the footer the wrapper used to append after the JSON.
+func callUnderstandOverWire(t *testing.T, input UnderstandInput, outputDir string) *mcp.CallToolResult {
+	t.Helper()
+	saved := registeredToolInputs
+	t.Cleanup(func() { registeredToolInputs = saved })
+
+	server := newTestServer(t)
+	addTool(server, &mcp.Tool{Name: "understand", Description: "understand wire probe"},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in UnderstandInput) (*mcp.CallToolResult, error) {
+			recordEnvelope(ctx, mcpmeta.Envelope{StaleWarning: "index is behind the checkout"})
+			return handleUnderstand(ctx, in, analyze.Deps{}, nil, nil, outputDir)
+		})
+
+	ctx := t.Context()
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	go func() { _, _ = server.Connect(ctx, serverTransport, nil) }()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0"}, nil)
+	cs, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatalf("client connect: %v", err)
+	}
+	defer cs.Close()
+
+	args := map[string]any{"repo": input.Repo, "symbol": input.Symbol}
+	if input.IncludeCallers {
+		args["include_callers"] = true
+	}
+	if input.MaxBytes > 0 {
+		args["max_bytes"] = input.MaxBytes
+	}
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "understand", Arguments: args})
+	if err != nil {
+		t.Fatalf("CallTool: %v", err)
+	}
+	return res
+}
+
+// assertCompleteJSONOverWire checks the shape every condensed understand
+// response must have at the client: one JSON document, within budget, no
+// trailing comment / footer text, tier and counts leading, condensation named
+// inside the JSON and in _meta, a took_ms number and the provenance signal in
+// _meta. Returns the decoded document for further assertions.
+func assertCompleteJSONOverWire(t *testing.T, res *mcp.CallToolResult, budget int) (doc struct {
+	Tier         string   `json:"tier"`
+	CalleesCount *int     `json:"callees_count"`
+	CallersCount *int     `json:"callers_count"`
+	Warnings     []string `json:"warnings"`
+	Condensed    string   `json:"condensed"`
+}) {
+	t.Helper()
+	text := textContentOf(t, res)
+	if !json.Valid([]byte(text)) {
+		t.Fatalf("final MCP text must be valid JSON as received, got:\n%s", text)
+	}
+	if len(text) > budget {
+		t.Fatalf("final text must honour the %d-byte budget, got %d bytes:\n%s", budget, len(text), text)
+	}
+	for _, banned := range []string{"<!--", "took_ms", "[truncated:", "[budget-applied]"} {
+		if strings.Contains(text, banned) {
+			t.Fatalf("final text must not carry %q:\n%s", banned, text)
+		}
+	}
+	if err := json.Unmarshal([]byte(text), &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if doc.Tier == "" || doc.CalleesCount == nil || doc.CallersCount == nil {
+		t.Fatalf("tier and both counts must survive, got %+v\n%s", doc, text)
+	}
+	if *doc.CalleesCount != 20 || *doc.CallersCount != 20 {
+		t.Fatalf("counts = %d/%d, want 20/20", *doc.CalleesCount, *doc.CallersCount)
+	}
+	// Tier and counts lead the document, ahead of every free-text field.
+	for _, key := range []string{`"symbol"`, `"name"`, `"warnings"`} {
+		if i := strings.Index(text, key); i >= 0 && strings.Index(text, `"callers_count"`) > i {
+			t.Fatalf("tier/counts must precede %s in the document:\n%s", key, text)
+		}
+	}
+	if doc.Condensed == "" || res.Meta["condensed"] == nil {
+		t.Fatalf("a condensed result must say so in the JSON and in _meta, got meta %v:\n%s", res.Meta, text)
+	}
+	if took, ok := res.Meta["took_ms"].(float64); !ok || took < 1 {
+		t.Fatalf("_meta.took_ms must be a number >= 1, got %#v", res.Meta["took_ms"])
+	}
+	if res.Meta["provenance"] == nil {
+		t.Fatalf("_meta.provenance missing (the stale_warning signal): %#v", res.Meta)
+	}
+	return doc
+}
+
+// TestUnderstand_TinyBudget_FinalTextIsCompleteJSON is the #975 item 3 /
+// #1143 regression: with include_callers=true and a small max_bytes the text a
+// client receives must be ONE complete JSON document that leads with the tier
+// and counts and keeps the actionable part of the warm-up warning. Timing,
+// the condensation note, the spill pointer and the provenance footer travel
+// out of band (_meta, or a JSON field), never as text after the document.
+//
+// RED-on-revert: before the fix the counts rung carried the full ~250-byte
+// WarmNote, the effective budget floored at 512, PickFitting took the cut
+// path and sliced the JSON mid-warning, and the wrapper appended
+// "<!-- meta -->" and "took_ms=N" after it.
+func TestUnderstand_TinyBudget_FinalTextIsCompleteJSON(t *testing.T) {
+	for _, withSpill := range []bool{true, false} {
+		for _, maxBytes := range []int{512, 600, 1024, 0} {
+			t.Run(fmt.Sprintf("spill=%v/max_bytes=%d", withSpill, maxBytes), func(t *testing.T) {
+				root := t.TempDir()
+				cg := buildLargeUnderstandCallGraph(root)
+				cg.Warm = callgraph.WarmPending
+				cg.WarmCause = callgraph.WarmCausePriming
+				defer setupUnderstandBuildSeam(t, cg)()
+				outputDir := ""
+				if withSpill {
+					outputDir = t.TempDir()
+				}
+
+				res := callUnderstandOverWire(t, UnderstandInput{
+					Repo: root, Symbol: "Foo", IncludeCallers: true, MaxBytes: maxBytes,
+				}, outputDir)
+				budget := mcpmeta.ResolveBudget(maxBytes, mcpmeta.DefaultBudget)
+				doc := assertCompleteJSONOverWire(t, res, budget)
+				if len(doc.Warnings) == 0 || !strings.Contains(doc.Warnings[0], "retry") {
+					t.Fatalf("a short warning that still says what to do (retry) must survive, got %q", doc.Warnings)
+				}
+
+				if !withSpill {
+					if res.Meta["full_result"] != nil {
+						t.Fatalf("no outputDir: nothing was spilled, got %v", res.Meta)
+					}
+					return
+				}
+				// Spill access survives at every budget through _meta.
+				spill, _ := res.Meta["full_result"].(map[string]any)
+				name, _ := spill["name"].(string)
+				if name == "" {
+					t.Fatalf("_meta.full_result.name missing, spill access lost: %#v", res.Meta)
+				}
+				if _, err := os.Stat(outputDir + "/" + name); err != nil {
+					t.Fatalf("spill file named in _meta must exist: %v", err)
+				}
+			})
+		}
+	}
+}
+
+// TestUnderstand_ManyLongWarnings_MinimalRungStaysValid pushes past the
+// counts rung: several long warnings and a long symbol path at the smallest
+// budget. The last rung must still be a complete, in-budget JSON document
+// with tier, counts and the symbol name — the cut path must be unreachable.
+func TestUnderstand_ManyLongWarnings_MinimalRungStaysValid(t *testing.T) {
+	root := t.TempDir()
+	cg := buildLargeUnderstandCallGraph(root)
+	defer setupUnderstandBuildSeam(t, cg)()
+	origCompound := understandCompound
+	understandCompound = func(ctx context.Context, sym *parser.Symbol, g *callgraph.CallGraph, opts compound.UnderstandOpts) *compound.UnderstandResult {
+		r := origCompound(ctx, sym, g, opts)
+		for i := 0; i < 6; i++ {
+			r.Warnings = append(r.Warnings, fmt.Sprintf("warning %d: %s", i, strings.Repeat("ünïcode-heavy filler text ", 12)))
+		}
+		return r
+	}
+	defer func() { understandCompound = origCompound }()
+
+	res := callUnderstandOverWire(t, UnderstandInput{
+		Repo: root, Symbol: "Foo", IncludeCallers: true, MaxBytes: 512,
+	}, t.TempDir())
+	doc := assertCompleteJSONOverWire(t, res, 512)
+	if !strings.Contains(doc.Condensed, "minimal") {
+		t.Fatalf("this fixture must fall through to the minimal rung, got condensed=%q", doc.Condensed)
+	}
+	if text := textContentOf(t, res); !strings.Contains(text, `"name":"Foo"`) {
+		t.Fatalf("the minimal rung must keep the symbol name:\n%s", text)
+	}
 }
