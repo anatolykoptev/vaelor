@@ -826,3 +826,19 @@ func TestCodeSearch_Compact_NoMatches_JSON(t *testing.T) {
 		t.Fatalf("zero-match totals wrong: %+v", doc)
 	}
 }
+
+func TestCompactGrepSkipsUnusedContext(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(root+"/sample.go", []byte("package sample\nfunc MatchMe() {}\n// after\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, compact := range []bool{true, false} {
+		hits, err := grepSearch(t.Context(), CodeSearchInput{Pattern: "MatchMe", Compact: compact}, root, nil)
+		if err != nil || len(hits) != 1 {
+			t.Fatalf("grep: %v %+v", err, hits)
+		}
+		if (len(hits[0].Context) == 0) != compact {
+			t.Errorf("compact=%t unexpected context: %+v", compact, hits[0])
+		}
+	}
+}

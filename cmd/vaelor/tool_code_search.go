@@ -197,6 +197,10 @@ func handleCodeSearchInner(ctx context.Context, input CodeSearchInput, deps anal
 // grepSearch runs grep via ox-codes with fallback to Go codesearch.
 func grepSearch(ctx context.Context, input CodeSearchInput, root string, client *oxcodes.Client) ([]codesearch.SearchMatch, error) {
 	searchInput := buildCodeSearchInput(input, root)
+	if input.Compact {
+		// Only plain compact grep omits context. Expanded search has its own path.
+		searchInput.ContextLines = 0
+	}
 
 	if client != nil {
 		oxResult, err := client.Search(ctx, oxcodes.SearchInput{

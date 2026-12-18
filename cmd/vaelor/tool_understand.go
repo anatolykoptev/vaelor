@@ -313,6 +313,13 @@ type understandStatusResponse struct {
 
 // buildUnderstandStatusResponse builds a JSON status response for understand.
 func buildUnderstandStatusResponse(input UnderstandInput, status, message string) *mcp.CallToolResult {
+	if status == ageGraphStatusBuilding {
+		// Literal search is usable while the call graph is still being built.
+		name := input.Symbol[strings.LastIndexByte(input.Symbol, '.')+1:]
+		if name != "" {
+			message += fmt.Sprintf(". For source locations now, use code_search with the same repo, pattern=%q and compact=true. Text matches do not establish caller relationships.", name)
+		}
+	}
 	resp := understandStatusResponse{
 		Status:  status,
 		Message: message,

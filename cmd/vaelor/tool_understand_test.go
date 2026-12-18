@@ -164,6 +164,9 @@ func TestUnderstand_ColdGraph_ReturnsBuildingStatus(t *testing.T) {
 	if status.Status != "building" {
 		t.Errorf("expected status 'building', got %q", status.Status)
 	}
+	if !strings.Contains(status.Message, "code_search") || !strings.Contains(status.Message, "Foo") {
+		t.Errorf("missing immediate alternative: %s", status.Message)
+	}
 	if !strings.Contains(status.Message, "retry") {
 		t.Errorf("expected retry hint in message, got %q", status.Message)
 	}
