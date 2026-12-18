@@ -1012,7 +1012,7 @@ func TestUnderstand_Compact_SmallerSameFacts(t *testing.T) {
 	if !doc.Compact || doc.Tier != "basic" || doc.Callees != 20 || doc.Callers != 20 {
 		t.Fatalf("compact marker/tier/counts wrong: %+v", doc)
 	}
-	if doc.Symbol.Name != "Foo" || doc.Symbol.Line != 12 || !strings.HasSuffix(doc.Symbol.File, "internal/service/handlers/foo.go") {
+	if doc.Symbol.Name != "Foo" || doc.Symbol.Line != 12 || doc.Symbol.File != "internal/service/handlers/foo.go" {
 		t.Fatalf("symbol identity lost: %+v", doc.Symbol)
 	}
 
@@ -1041,7 +1041,7 @@ func TestUnderstand_Compact_SmallerSameFacts(t *testing.T) {
 			t.Fatalf("%s: default has %d, compact has %d, want 20/20", c.kind, len(c.want), len(c.got))
 		}
 		for _, r := range c.want {
-			if key := fmt.Sprintf("%s|%s:%d", r.File, r.Name, r.Line); !c.got[key] {
+			if key := fmt.Sprintf("%s|%s:%d", strings.TrimPrefix(r.File, root+"/"), r.Name, r.Line); !c.got[key] {
 				t.Errorf("%s: compact lost %s", c.kind, key)
 			}
 		}

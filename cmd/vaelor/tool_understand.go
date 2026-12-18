@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"unicode/utf8"
@@ -26,7 +27,7 @@ type UnderstandInput struct {
 	Language       string `json:"language,omitempty" jsonschema:"Limit to files of this language"`
 	IncludeCallers bool   `json:"include_callers,omitempty" jsonschema:"Include who calls this symbol (default: false)"`
 	FieldAccess    bool   `json:"field_access,omitempty" jsonschema:"When true, include heuristic argument-reference call sites (struct field accesses, identifier args) as callees even when they don't resolve to a known function — legacy permissive behaviour. Default false: only true call expressions and resolved function references are reported."`
-	Compact        bool   `json:"compact,omitempty" jsonschema:"Opt-in token-saving rendering for context-limited clients (default: false). Same facts, shorter: callees/callers are grouped by file as name:line strings, and body_analysis, prior_learnings, graph_signals and per-symbol detail (signature, complexity) are omitted. Tier, counts, warnings and the symbol's name/file/line stay. Uses the same max_bytes ladder and spill file."`
+	Compact        bool   `json:"compact,omitempty" jsonschema:"Opt-in token-saving rendering for context-limited clients (default: false). In-repo paths are relative to the repository root. Callees/callers are grouped by file as name:line strings, and body_analysis, prior_learnings, graph_signals and per-symbol detail (signature, complexity) are omitted. Tier, counts, warnings and the symbol's name/file/line stay. Uses the same max_bytes ladder and spill file."`
 	MaxBytes       int    `json:"max_bytes,omitempty" jsonschema:"Response budget in bytes (default 8192). When the response exceeds this, a progressively condensed rendering is returned with a note saying how it was shortened."`
 }
 
@@ -143,17 +144,7 @@ func handleUnderstand(ctx context.Context, input UnderstandInput, deps analyze.D
 		result.Warnings = append(result.Warnings, warmNote)
 	}
 
-	// Reverse-map container-internal paths back to host-side paths so callers
-	// see clickable file locations matching their local checkout.
-	if len(deps.PathMappings) > 0 {
-		result.Symbol.File = reverseToHost(result.Symbol.File, deps.PathMappings)
-		for i := range result.Callees {
-			result.Callees[i].File = reverseToHost(result.Callees[i].File, deps.PathMappings)
-		}
-		for i := range result.Callers {
-			result.Callers[i].File = reverseToHost(result.Callers[i].File, deps.PathMappings)
-		}
-	}
+	mapUnderstandPaths(result, root, input.Compact, deps.PathMappings)
 
 	// understand is a terminal call — no chaining hint.
 	env := mcpmeta.Envelope{}
@@ -197,6 +188,28 @@ func handleUnderstand(ctx context.Context, input UnderstandInput, deps analyze.D
 	res := textResult(body)
 	res.Meta = meta
 	return res, nil
+}
+
+// Compact output uses repo-relative paths. Files outside the checkout
+// keep their host mapping, just as in the default rendering.
+func mapUnderstandPaths(result *compound.UnderstandResult, root string, compact bool, mappings []analyze.PathMapping) {
+	if !compact && len(mappings) == 0 {
+		return
+	}
+	render := func(file string) string {
+		if compact && filepath.IsAbs(file) {
+			if rel, err := filepath.Rel(root, file); err == nil && filepath.IsLocal(rel) {
+				return filepath.ToSlash(rel)
+			}
+		}
+		return reverseToHost(file, mappings)
+	}
+	result.Symbol.File = render(result.Symbol.File)
+	for _, refs := range [][]compound.CallRef{result.Callees, result.Callers} {
+		for i := range refs {
+			refs[i].File = render(refs[i].File)
+		}
+	}
 }
 
 // understandLadder builds the four-rung ladder for result. Each rung's
