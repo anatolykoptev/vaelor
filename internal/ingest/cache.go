@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/gob"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -14,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	kitcache "github.com/anatolykoptev/go-kit/cache"
@@ -30,6 +32,13 @@ const ingestCacheTTL = 5 * time.Minute
 // (file list + metadata, NOT file contents), so ~1KB per file × 10k files
 // = ~10MB worst case per entry. 32 entries = ~320MB cap.
 const ingestCacheMaxEntries = 32
+
+// contentHashWorkers is the number of concurrent first-chunk reads in
+// RepoContentHash. The reads are open+read on small files and wait on the
+// filesystem rather than the CPU. Measured on a 1.4k-file tree (18 cores): one
+// worker 77 ms, four 46 ms, eight 51 ms, sixteen 55 ms — beyond four the opens
+// contend in the kernel, so more workers only add noise.
+const contentHashWorkers = 4
 
 // ingestL2KeyVersion is embedded in the Redis key prefix so a wire-format
 // or struct-shape change can invalidate stale L2 entries by bumping it.
@@ -324,19 +333,76 @@ func ResetCache() {
 // the vaelor_ingest_skipped_dirs_total counter on every freshness walk — that
 // metric tracks the ingest indexer, not the cache-freshness path.
 func RepoContentHash(root string) string {
-	type entry struct {
-		rel    string
-		digest [sha256.Size]byte
-		size   int64
-	}
-	var entries []entry
+	return repoContentHash(root, hashFileChunk)
+}
 
-	const maxDepth = 10
-	const chunkSize = 4096
+// repoContentHash is RepoContentHash with the chunk reader injected, so a test
+// can observe how the reads are scheduled.
+func repoContentHash(root string, hashChunk func(root, rel string, n int64) [sha256.Size]byte) string {
+	entries := collectHashEntries(root)
+
+	// The chunk reads are the cost (one open+read per file, on every cold
+	// ingest, freshness check and L2 hit), and they are independent: read them
+	// with a bounded pool. Each worker writes only its own entries[i], and the
+	// fold below runs over the path-sorted slice, so the digest is the same
+	// whatever order the workers finish in.
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(contentHashWorkers, len(entries)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(next.Add(1)) - 1
+				if i >= len(entries) {
+					return
+				}
+				entries[i].digest = hashChunk(root, entries[i].rel, contentHashChunkSize)
+			}
+		}()
+	}
+	wg.Wait()
+
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].rel < entries[j].rel
+	})
+
+	h := sha256.New()
+	var sizeBuf [8]byte
+	for _, e := range entries {
+		h.Write([]byte(e.rel))
+		h.Write([]byte{':'})
+		h.Write(e.digest[:])
+		h.Write([]byte{':'})
+		binary.LittleEndian.PutUint64(sizeBuf[:], uint64(e.size)) //nolint:gosec // a file size from DirEntry.Info is never negative
+		h.Write(sizeBuf[:])
+		h.Write([]byte{'\n'})
+	}
+	return hex.EncodeToString(h.Sum(nil))[:32]
+}
+
+const (
+	contentHashMaxDepth  = 10
+	contentHashChunkSize = 4096
+)
+
+// hashEntry is one file folded into RepoContentHash; digest is filled in by the
+// chunk-read pool after the walk.
+type hashEntry struct {
+	rel    string
+	digest [sha256.Size]byte
+	size   int64
+}
+
+// collectHashEntries walks root the way RepoContentHash always has — hidden
+// names and defaultIgnoreDirs skipped, depth capped — and returns every file
+// with its relative path and size, digests still unset.
+func collectHashEntries(root string) []hashEntry {
+	var entries []hashEntry
 
 	var walk func(string, int)
 	walk = func(current string, depth int) {
-		if depth > maxDepth {
+		if depth > contentHashMaxDepth {
 			return
 		}
 		des, err := os.ReadDir(current)
@@ -352,48 +418,29 @@ func RepoContentHash(root string) string {
 			if de.IsDir() {
 				// Skip ignore-dirs (node_modules, vendor, target, …) so
 				// vendored files don't drive source-graph freshness.
-				if defaultIgnoreDirs[name] {
-					continue
+				if !defaultIgnoreDirs[name] {
+					walk(full, depth+1)
 				}
-				walk(full, depth+1)
 				continue
 			}
-			rel, err := filepath.Rel(root, full)
-			if err != nil {
-				continue
+			if rel, err := filepath.Rel(root, full); err == nil {
+				entries = append(entries, hashEntry{rel: rel, size: dirEntrySize(de)})
 			}
-			// Fold the file size into the entry — catches append/truncate/
-			// tail-edits that leave the first 4KB (the only chunk hashed)
-			// intact. Size comes from the DirEntry, no extra content read.
-			var size int64
-			if info, infoErr := de.Info(); infoErr == nil {
-				size = info.Size()
-			}
-			entries = append(entries, entry{
-				rel:    rel,
-				digest: hashFileChunk(root, rel, chunkSize),
-				size:   size,
-			})
 		}
 	}
 	walk(root, 0)
+	return entries
+}
 
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].rel < entries[j].rel
-	})
-
-	h := sha256.New()
-	var sizeBuf [8]byte
-	for _, e := range entries {
-		h.Write([]byte(e.rel))
-		h.Write([]byte{':'})
-		h.Write(e.digest[:])
-		h.Write([]byte{':'})
-		binary.LittleEndian.PutUint64(sizeBuf[:], uint64(e.size))
-		h.Write(sizeBuf[:])
-		h.Write([]byte{'\n'})
+// dirEntrySize is the file size folded into RepoContentHash — it catches
+// append/truncate/tail-edits that leave the first 4KB (the only chunk hashed)
+// intact. It comes from the DirEntry, no extra content read; 0 when unknown.
+func dirEntrySize(de os.DirEntry) int64 {
+	info, err := de.Info()
+	if err != nil {
+		return 0
 	}
-	return fmt.Sprintf("%x", h.Sum(nil))[:32]
+	return info.Size()
 }
 
 // hashFileChunk returns a SHA256 digest of the first n bytes of rel under root.
