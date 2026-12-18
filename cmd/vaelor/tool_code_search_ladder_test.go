@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
+	"github.com/anatolykoptev/vaelor/internal/codesearch"
 	"github.com/anatolykoptev/vaelor/internal/mcpmeta"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -577,5 +579,249 @@ func TestCodeSearch_Rung1Fits_RendersExactlyOne(t *testing.T) {
 	// Laziness check: exactly one render for a rung-1-fits result.
 	if count != 1 {
 		t.Fatalf("rung-1-fits case must render EXACTLY ONE rung, got %d (eager-render regression)", count)
+	}
+}
+
+// --- compact opt-in (wave 3) ---
+
+// callToolOverWire drives a handler through the REAL addTool wrapper and an
+// in-memory MCP client, so the text and _meta asserted on are exactly what a
+// client receives. A recorded StaleWarning gives the response a provenance
+// signal — the footer the wrapper appends after a body that did not declare
+// itself a JSON document.
+func callToolOverWire[In any](t *testing.T, name string, h func(context.Context, In) (*mcp.CallToolResult, error), args map[string]any) *mcp.CallToolResult {
+	t.Helper()
+	saved := registeredToolInputs
+	t.Cleanup(func() { registeredToolInputs = saved })
+
+	server := newTestServer(t)
+	addTool(server, &mcp.Tool{Name: name, Description: name + " wire probe"},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, error) {
+			recordEnvelope(ctx, mcpmeta.Envelope{StaleWarning: "index is behind the checkout"})
+			return h(ctx, in)
+		})
+
+	ctx := t.Context()
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	go func() { _, _ = server.Connect(ctx, serverTransport, nil) }()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0"}, nil)
+	cs, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatalf("client connect: %v", err)
+	}
+	defer cs.Close()
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		t.Fatalf("CallTool %s: %v", name, err)
+	}
+	if res.IsError {
+		t.Fatalf("CallTool %s returned an error result: %s", name, textContentOf(t, res))
+	}
+	return res
+}
+
+// metaMap returns res._meta[key] as a JSON object, failing when absent.
+func metaMap(t *testing.T, res *mcp.CallToolResult, key string) map[string]any {
+	t.Helper()
+	m, ok := res.Meta[key].(map[string]any)
+	if !ok {
+		t.Fatalf("_meta.%s missing or not an object: %#v", key, res.Meta)
+	}
+	return m
+}
+
+// writeCompactSearchRepo writes files x hitsPerFile MARKER lines under nested
+// directories, so paths are long enough for compact grouping to matter.
+func writeCompactSearchRepo(t *testing.T, files, hitsPerFile int) string {
+	t.Helper()
+	repoDir := t.TempDir()
+	for f := 0; f < files; f++ {
+		dir := filepath.Join(repoDir, "internal", "service", fmt.Sprintf("pkg_%02d", f))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var sb strings.Builder
+		sb.WriteString("package pkg\n")
+		for i := 0; i < hitsPerFile; i++ {
+			fmt.Fprintf(&sb, "// padding before %d\n// MARKER hit %d with some padding text to give the line weight\n// padding after %d\n", i, i, i)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "file.go"), []byte(sb.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return repoDir
+}
+
+type compactSearchDoc struct {
+	Compact   bool   `json:"compact"`
+	Pattern   string `json:"pattern"`
+	Matches   int    `json:"matches"`
+	Files     int    `json:"files"`
+	Condensed string `json:"condensed"`
+	Results   []struct {
+		File  string   `json:"file"`
+		Hits  []string `json:"hits"`
+		Lines []int    `json:"lines"`
+		Count int      `json:"count"`
+	} `json:"results"`
+	FilesOmitted int `json:"files_omitted"`
+}
+
+func codeSearchOverWire(t *testing.T, args map[string]any, outputDir string) *mcp.CallToolResult {
+	t.Helper()
+	return callToolOverWire(t, "code_search", func(ctx context.Context, in CodeSearchInput) (*mcp.CallToolResult, error) {
+		return handleCodeSearchInner(ctx, in, analyze.Deps{}, &SemanticDeps{}, outputDir)
+	}, args)
+}
+
+// TestCodeSearch_Compact_SmallerSameFacts runs the SAME query with and
+// without compact over the wire and pins that compact is one JSON document
+// (provenance in _meta, no XML comment), is far smaller, names every
+// file:line the default result lists, carries the totals and uses
+// repo-relative paths. The default stays XML and carries no compact marker.
+//
+// RED-on-revert: drop the compact branch in handleCodeSearchInner and the
+// compact call returns the default XML.
+func TestCodeSearch_Compact_SmallerSameFacts(t *testing.T) {
+	repoDir := writeCompactSearchRepo(t, 4, 5)
+	base := map[string]any{"repo": repoDir, "pattern": "MARKER"}
+	def := textContentOf(t, codeSearchOverWire(t, base, ""))
+	res := codeSearchOverWire(t, map[string]any{"repo": repoDir, "pattern": "MARKER", "compact": true}, "")
+	cmp := textContentOf(t, res)
+
+	if strings.Contains(def, `"compact"`) || !strings.Contains(def, "<search") {
+		t.Fatalf("default must stay XML without a compact marker:\n%s", truncForLog(def, 300))
+	}
+	if !json.Valid([]byte(cmp)) || strings.Contains(cmp, "<!--") {
+		t.Fatalf("compact must be one JSON document with no trailing comment:\n%s", truncForLog(cmp, 400))
+	}
+	if _, ok := res.Meta["provenance"]; !ok {
+		t.Fatalf("compact must declare a JSON document so provenance travels in _meta, got %#v", res.Meta)
+	}
+	if 2*len(cmp) > len(def) {
+		t.Fatalf("compact %d bytes must be <= 50%% of default %d bytes", len(cmp), len(def))
+	}
+	if strings.Contains(cmp, repoDir) {
+		t.Fatalf("compact must use repo-relative paths, found the checkout root in:\n%s", cmp)
+	}
+
+	var doc compactSearchDoc
+	if err := json.Unmarshal([]byte(cmp), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if !doc.Compact || doc.Pattern != "MARKER" || doc.Matches != 20 || doc.Files != 4 || doc.Condensed != "" {
+		t.Fatalf("compact marker/pattern/totals wrong: %+v", doc)
+	}
+	var want xmlSearchResponse
+	if err := xml.Unmarshal([]byte(def[:strings.Index(def, "<!--")]), &want); err != nil {
+		t.Fatalf("parse default: %v", err)
+	}
+	wantRefs := map[string]bool{}
+	for _, m := range want.Search.Items {
+		wantRefs[fmt.Sprintf("%s:%d", m.File, m.Line)] = true
+	}
+	gotRefs := map[string]bool{}
+	for _, g := range doc.Results {
+		for _, h := range g.Hits {
+			num, text, ok := strings.Cut(h, ": ")
+			if !ok || !strings.Contains(text, "MARKER hit") {
+				t.Fatalf("hit %q is not \"line: text\"", h)
+			}
+			gotRefs[g.File+":"+num] = true
+		}
+	}
+	if len(wantRefs) != 20 || len(gotRefs) != len(wantRefs) {
+		t.Fatalf("default lists %d refs, compact %d, want 20/20", len(wantRefs), len(gotRefs))
+	}
+	for ref := range wantRefs {
+		if !gotRefs[ref] {
+			t.Errorf("compact lost %s", ref)
+		}
+	}
+}
+
+// TestCodeSearch_Compact_Condensed_CompleteJSONWithSpill pins the ladder for
+// compact: a result too big for DefaultBudget condenses to a complete JSON
+// document that keeps every file:line (the "lines" rung), names the
+// condensation inside the body and in _meta, honours the budget and points
+// at the spill file.
+func TestCodeSearch_Compact_Condensed_CompleteJSONWithSpill(t *testing.T) {
+	repoDir := writeCompactSearchRepo(t, 20, 10)
+	outDir := t.TempDir()
+	res := codeSearchOverWire(t, map[string]any{"repo": repoDir, "pattern": "MARKER", "compact": true, "max_results": 200}, outDir)
+	text := textContentOf(t, res)
+	if !json.Valid([]byte(text)) || len(text) > mcpmeta.DefaultBudget {
+		t.Fatalf("condensed compact must be valid JSON within %d bytes, got %d:\n%s", mcpmeta.DefaultBudget, len(text), truncForLog(text, 400))
+	}
+	var doc compactSearchDoc
+	if err := json.Unmarshal([]byte(text), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(doc.Condensed, "rung 2/") || doc.Matches != 200 || doc.Files != 20 {
+		t.Fatalf("want rung 2 (lines) with 200 matches over 20 files, got condensed=%q matches=%d files=%d", doc.Condensed, doc.Matches, doc.Files)
+	}
+	lines := 0
+	for _, g := range doc.Results {
+		lines += len(g.Lines)
+		if len(g.Hits) != 0 || g.File == "" {
+			t.Fatalf("lines rung must carry file + line numbers only: %+v", g)
+		}
+	}
+	if lines != 200 {
+		t.Fatalf("lines rung must keep every line number, got %d of 200", lines)
+	}
+	if got := metaMap(t, res, "condensed")["name"]; got != "lines" {
+		t.Fatalf("_meta.condensed.name = %v, want lines", got)
+	}
+	full := metaMap(t, res, "full_result")
+	if path, _ := full["path"].(string); path == "" {
+		t.Fatalf("_meta.full_result has no path: %#v", full)
+	} else if st, err := os.Stat(path); err != nil || st.Size() < 8192 {
+		t.Fatalf("spill file %q missing or too small: %v", path, err)
+	}
+}
+
+// TestCodeSearch_Compact_TinyBudget_CompleteJSON pins that the cheapest
+// compact rungs stay complete JSON inside the budget however long the paths,
+// the pattern and the spill directory are, and that the totals survive.
+func TestCodeSearch_Compact_TinyBudget_CompleteJSON(t *testing.T) {
+	var matches []codesearch.SearchMatch
+	for i := 0; i < 200; i++ {
+		matches = append(matches, codesearch.SearchMatch{
+			File: fmt.Sprintf("internal/very/deeply/nested/package_%03d/with/a/long/path/file_%03d.go", i, i),
+			Line: i + 1, Text: "x := MARKER()",
+		})
+	}
+	input := CodeSearchInput{Pattern: strings.Repeat("MARKER|", 60), IsRegex: true}
+	outDir := filepath.Join(t.TempDir(), strings.Repeat("spill-dir-", 8))
+	for _, budget := range []int{512, 700, 1024, 2048} {
+		for _, dir := range []string{"", outDir} {
+			body, meta := renderCodeSearchCompact(input, matches, "", nil, dir, budget)
+			if !json.Valid([]byte(body)) || len(body) > budget {
+				t.Fatalf("budget=%d outputDir=%q: want complete JSON within budget, got %d bytes:\n%s", budget, dir, len(body), body)
+			}
+			var doc compactSearchDoc
+			if err := json.Unmarshal([]byte(body), &doc); err != nil {
+				t.Fatal(err)
+			}
+			if !doc.Compact || doc.Matches != 200 || doc.Files != 200 || meta["condensed"] == nil {
+				t.Fatalf("budget=%d: marker/totals/condensation lost: %s", budget, body)
+			}
+		}
+	}
+}
+
+// TestCodeSearch_Compact_NoMatches_JSON pins the zero-match response: still
+// one JSON document, with the zero total, so a JSON client never gets XML.
+func TestCodeSearch_Compact_NoMatches_JSON(t *testing.T) {
+	repoDir := writeCompactSearchRepo(t, 1, 1)
+	res := codeSearchOverWire(t, map[string]any{"repo": repoDir, "pattern": "NO_SUCH_TOKEN_ANYWHERE", "compact": true}, "")
+	text := textContentOf(t, res)
+	var doc compactSearchDoc
+	if err := json.Unmarshal([]byte(text), &doc); err != nil {
+		t.Fatalf("zero-match compact must be JSON: %v\n%s", err, text)
+	}
+	if !doc.Compact || doc.Matches != 0 || doc.Files != 0 {
+		t.Fatalf("zero-match totals wrong: %+v", doc)
 	}
 }
