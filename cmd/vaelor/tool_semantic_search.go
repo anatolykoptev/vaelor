@@ -319,7 +319,7 @@ func handleSemanticSearch(
 	// the stale-hit guard already is, with byte-identical production behavior.
 	if invalidator != nil {
 		if repoIsIndexed(softCtx, deps, repoKey, root, activeModel) {
-			return semanticSearchNoMatchResponse(input), nil
+			return semanticSearchNoMatchResponse(softCtx, input, deps, repoKey, root), nil
 		}
 		if invalidator.IsIndexing(repoKey) {
 			done, total, _ := invalidator.IndexProgress(repoKey)
@@ -398,11 +398,28 @@ func repoIsIndexed(ctx context.Context, deps SemanticDeps, repoKey, root, active
 // and does NOT schedule a background index. The message tells the caller
 // plainly that the repo is indexed and the query matched nothing, and suggests
 // actions that can actually change the outcome — not a retry that cannot.
-func semanticSearchNoMatchResponse(input SemanticSearchInput) *mcp.CallToolResult {
-	return textResult(buildStatusResponse(input, "no_match",
-		"Repository is indexed but the query matched nothing. "+
-			"Widen the query, drop the language= filter, or raise max_distance. "+
-			"A retry will not change this result."))
+func semanticSearchNoMatchResponse(ctx context.Context, input SemanticSearchInput, deps SemanticDeps, repoKey, root string) *mcp.CallToolResult {
+	msg := "Repository is indexed but the query matched nothing. " +
+		"Widen the query, drop the language= filter, or raise max_distance. " +
+		"A retry will not change this result."
+	searcher := deps.nameSearcher()
+	keys := embeddings.ExtractQueryKeywords(input.Query)
+	if searcher != nil && len(keys) > 0 && ctx.Err() == nil {
+		// A miss is still a miss. Offer lexical candidates separately, without
+		// inventing vector distances or starting a second embedding request.
+		lookup, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+		defer cancel()
+		const maxHints = 3
+		hints, err := searcher.SearchBySymbolName(lookup, repoKey, keys, input.Language, maxHints)
+		if err == nil && len(hints) > 0 {
+			msg += " Possible name or path matches:"
+			for _, h := range hints[:min(len(hints), maxHints)] {
+				file := compactPath(root, h.FilePath, deps.AnalyzeDeps.PathMappings)
+				msg += fmt.Sprintf(" %s (%s:%d)", h.SymbolName, file, h.StartLine)
+			}
+		}
+	}
+	return textResult(buildStatusResponse(input, "no_match", msg))
 }
 
 // handleSemanticHits handles the path where semantic search returned results:
