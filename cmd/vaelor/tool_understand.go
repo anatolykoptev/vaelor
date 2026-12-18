@@ -21,8 +21,8 @@ import (
 // UnderstandInput is the input schema for the understand tool.
 type UnderstandInput struct {
 	Repo           string `json:"repo" jsonschema:"Use owner/repo, GitHub URL, registered checkout name or absolute path visible to Vaelor. Client-only paths require local Vaelor"`
-	Symbol         string `json:"symbol" jsonschema:"Function or method name to analyze in depth"`
-	Focus          string `json:"focus,omitempty" jsonschema:"Subdirectory path to limit scope"`
+	Symbol         string `json:"symbol" jsonschema:"Function or method name, optionally Receiver.Method. For types and variables use symbol_search"`
+	Focus          string `json:"focus,omitempty" jsonschema:"File or subdirectory to disambiguate the target. Callers outside it stay visible"`
 	Language       string `json:"language,omitempty" jsonschema:"Limit to files of this language"`
 	IncludeCallers bool   `json:"include_callers,omitempty" jsonschema:"Include who calls this symbol (default: false)"`
 	FieldAccess    bool   `json:"field_access,omitempty" jsonschema:"When true, include heuristic argument-reference call sites (struct field accesses, identifier args) as callees even when they don't resolve to a known function — legacy permissive behaviour. Default false: only true call expressions and resolved function references are reported."`
@@ -51,7 +51,7 @@ func registerUnderstand(server *mcp.Server, cfg Config, deps analyze.Deps, sem *
 			"Suggests similar symbols when the target is not found. " +
 			"When a code_graph snapshot exists: shows tested_by (test functions covering this symbol) " +
 			"and dead_code_score (CE reranker confidence that this function is unused, if applicable). " +
-			"compact=true returns the same facts in a much smaller document for context-limited clients.",
+			"compact=true keeps locations and counts while omitting detailed analysis.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input UnderstandInput) (*mcp.CallToolResult, error) {
 		return handleUnderstand(ctx, input, deps, sem, graphStore, outputDir)
 	})
@@ -97,11 +97,19 @@ func handleUnderstand(ctx context.Context, input UnderstandInput, deps analyze.D
 		return errResult(fmt.Sprintf("build call graph: %s", err)), nil
 	}
 
-	matches := filterByFocus(compound.FindSymbol(cg.Symbols, input.Symbol), input.Focus)
-
+	all := compound.FindSymbol(cg.Symbols, input.Symbol)
+	matches := filterByFocus(all, input.Focus)
 	if len(matches) == 0 {
-		msg := fmt.Sprintf("symbol %q not found in repository", input.Symbol)
-		if suggestions := semanticSuggest(ctx, sem, root, input.Symbol, input.Language); suggestions != "" {
+		msg := lookupHint(input, all, cg.Symbols, root, deps.PathMappings)
+		var suggestions string
+		if msg == "" {
+			msg = fmt.Sprintf("symbol %q not found in repository", input.Symbol)
+			suggestions = semanticSuggest(ctx, sem, root, input.Symbol, input.Language)
+		}
+		if input.Compact {
+			return compactMissingSymbol(ctx, input.Symbol, msg, suggestions), nil
+		}
+		if suggestions != "" {
 			return textResult(formatToolErrorWithSuggestions("understand", msg, suggestions)), nil
 		}
 		return errResult(msg), nil
@@ -234,6 +242,32 @@ func understandLadder(result *compound.UnderstandResult, warmNote string, warm c
 	}
 }
 
+// lookupHint uses declarations already in the graph before asking the
+// embedding store. A candidate never replaces a requested target.
+func lookupHint(input UnderstandInput, all, symbols []*parser.Symbol, root string, mappings []analyze.PathMapping) string {
+	location := func(sym *parser.Symbol) string {
+		return fmt.Sprintf("%s:%d", compactPath(root, sym.File, mappings), sym.StartLine)
+	}
+	if len(all) > 0 {
+		return fmt.Sprintf("%q exists outside focus, e.g. %s. Change or omit focus.", input.Symbol, location(all[0]))
+	}
+	if dot := strings.LastIndexByte(input.Symbol, '.'); dot >= 0 {
+		bare := input.Symbol[dot+1:]
+		candidates := filterByFocus(compound.FindSymbol(symbols, bare), input.Focus)
+		if len(candidates) > 0 {
+			sym := candidates[0]
+			name := compactTraceName(sym.Receiver, sym.Name)
+			return fmt.Sprintf("%q not found. Found %d declaration(s) named %q, e.g. %s at %s.", input.Symbol, len(candidates), bare, name, location(sym))
+		}
+	}
+	for _, sym := range symbols {
+		if sym.Name == input.Symbol {
+			return fmt.Sprintf("%q is a %s at %s. Use symbol_search for declarations. understand accepts functions and methods.", input.Symbol, sym.Kind, location(sym))
+		}
+	}
+	return ""
+}
+
 // filterByFocus narrows a symbol list to those whose file path matches focus.
 // Strategy: exact → suffix → substring. Empty focus returns all symbols unchanged.
 func filterByFocus(symbols []*parser.Symbol, focus string) []*parser.Symbol {
@@ -251,7 +285,7 @@ func filterByFocus(symbols []*parser.Symbol, focus string) []*parser.Symbol {
 	}
 	var suffix []*parser.Symbol
 	for _, sym := range symbols {
-		if strings.HasSuffix(sym.File, focus) {
+		if strings.HasSuffix(sym.File, "/"+focus) {
 			suffix = append(suffix, sym)
 		}
 	}
@@ -260,7 +294,7 @@ func filterByFocus(symbols []*parser.Symbol, focus string) []*parser.Symbol {
 	}
 	var sub []*parser.Symbol
 	for _, sym := range symbols {
-		if strings.Contains(sym.File, focus) {
+		if strings.Contains("/"+sym.File, "/"+focus) {
 			sub = append(sub, sym)
 		}
 	}

@@ -383,3 +383,41 @@ func TestUnderstand_PythonTierNoteSurvivesLadder(t *testing.T) {
 		}
 	}
 }
+
+func TestUnderstandLookupRecovery(t *testing.T) {
+	root := t.TempDir()
+	orig := understandBuildFromRepo
+	defer func() { understandBuildFromRepo = orig }()
+	understandBuildFromRepo = func(context.Context, callgraph.TraceRepoInput) (*callgraph.CallGraph, error) {
+		sym := makeTestSym("Save", filepath.Join(root, "pkg", "store.go"))
+		sym.Kind, sym.Receiver = parser.KindMethod, "Store"
+		typ := makeTestSym("Store", sym.File)
+		typ.Kind = parser.KindClass
+		return &callgraph.CallGraph{Symbols: []*parser.Symbol{sym, typ}}, nil
+	}
+	for _, tc := range []struct{ symbol, focus, hint string }{
+		{"Other.Save", "", "Store.Save"},
+		{"Store.Save", "wrong", "pkg/store.go"},
+		{"Store", "", "symbol_search"},
+		{"Missing", "", "not found"},
+	} {
+		ctx := seedProvenanceSlot(t.Context())
+		res, err := handleUnderstand(ctx, UnderstandInput{Repo: root, Symbol: tc.symbol, Focus: tc.focus, Compact: true}, analyze.Deps{}, nil, nil, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct{ Error string }
+		body := textContentOf(t, res)
+		if json.Unmarshal([]byte(body), &doc) != nil || !strings.Contains(doc.Error, tc.hint) || strings.Contains(body, root) || !jsonDocumentDeclared(ctx) {
+			t.Errorf("%s: expected JSON recovery hint %q, got %s", tc.symbol, tc.hint, body)
+		}
+	}
+}
+
+func TestFilterByFocusFileBoundary(t *testing.T) {
+	syms := []*parser.Symbol{makeTestSym("Save", "/repo/backup_store.go"), makeTestSym("Save", "/repo/pkg/store.go")}
+	got := filterByFocus(syms, "store.go")
+	if len(got) != 1 || got[0] != syms[1] {
+		t.Fatalf("file focus matched %d declarations", len(got))
+	}
+}
