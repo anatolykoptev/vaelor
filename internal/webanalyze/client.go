@@ -113,38 +113,25 @@ type FetchResponse struct {
 // transport so a 502 still yields a populated AnalyzeResponse.Error instead of
 // a truncated opaque error (same carve-out as internal/fleet/upstream).
 func (c *Client) Analyze(ctx context.Context, url string) (*AnalyzeResponse, error) {
-	if err := c.checkTarget(ctx, url); err != nil {
-		return nil, err
-	}
-	body, _ := json.Marshal(map[string]string{"url": url})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/analyze", bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("analyze request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	var result AnalyzeResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, fmt.Errorf("decode response: %w", err)
-	}
-	return &result, nil
+	return postTarget[AnalyzeResponse](ctx, c, "analyze", url)
 }
 
 // Fetch calls POST /fetch on ox-browser to download a single URL. Same
 // non-2xx-carries-a-decodable-error-body contract as Analyze, so it keeps
 // the same hand-rolled decode-regardless-of-status transport.
 func (c *Client) Fetch(ctx context.Context, url string) (*FetchResponse, error) {
-	if err := c.checkTarget(ctx, url); err != nil {
+	return postTarget[FetchResponse](ctx, c, "fetch", url)
+}
+
+// postTarget is the shared body of Analyze and Fetch: it vets target (see
+// checkTarget) BEFORE any request leaves for ox-browser, POSTs {"url": target}
+// to /<op>, and decodes the JSON body regardless of HTTP status.
+func postTarget[T any](ctx context.Context, c *Client, op, target string) (*T, error) {
+	if err := c.checkTarget(ctx, target); err != nil {
 		return nil, err
 	}
-	body, _ := json.Marshal(map[string]string{"url": url})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/fetch", bytes.NewReader(body))
+	body, _ := json.Marshal(map[string]string{"url": target})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/"+op, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
 	}
@@ -152,11 +139,11 @@ func (c *Client) Fetch(ctx context.Context, url string) (*FetchResponse, error) 
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fetch request: %w", err)
+		return nil, fmt.Errorf("%s request: %w", op, err)
 	}
 	defer resp.Body.Close()
 
-	var result FetchResponse
+	var result T
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
