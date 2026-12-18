@@ -140,6 +140,15 @@ func handleUnderstand(ctx context.Context, input UnderstandInput, deps analyze.D
 	// return the enhanced tier", failed → "retry cannot help". WarmNote
 	// returns "" when no warm state applies.
 	warmNote := callgraph.WarmNote(cg.Warm, cg.WarmCause)
+	if matches[0].Language == "python" {
+		// The go/types warm-up concerns Go modules only: it is irrelevant to a
+		// Python answer even in a mixed repo. Say instead that Python calls are
+		// matched by name (#968). Leading, so every condensed rung keeps it.
+		warmNote = ""
+		if note := callgraph.PythonTierNote(cg); note != "" {
+			result.Warnings = append([]string{note}, result.Warnings...)
+		}
+	}
 	if warmNote != "" {
 		result.Warnings = append(result.Warnings, warmNote)
 	}

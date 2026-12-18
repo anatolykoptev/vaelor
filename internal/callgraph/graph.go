@@ -83,12 +83,13 @@ func BuildCallGraphWithOpts(symbols []*parser.Symbol, calls []parser.CallSite, o
 	byFile := indexByFile(symbols)
 	byDir := indexByDir(symbols)
 	gr := newGoResolver(byFile, byDir, byName)
+	py := newPyResolver(byFile)
 
 	edges := make([]CallEdge, 0, len(calls))
 	for i := range calls {
 		cs := &calls[i]
 		caller := findCaller(byFile[cs.File], cs.Line)
-		callee := resolveCall(cs, byFile, byDir, byName, gr)
+		callee := resolveCall(cs, byFile, byDir, byName, gr, py)
 
 		if cs.IsArgRef {
 			if callee != nil {
@@ -145,21 +146,31 @@ func findCaller(fileSymbols []*parser.Symbol, line uint32) *parser.Symbol {
 // symbol that shares a builtin's name is not the call's target. Same-file
 // and same-package resolution still run first, so a package that genuinely
 // shadows a builtin keeps working.
-func resolveCall(cs *parser.CallSite, byFile, byDir, byName map[string][]*parser.Symbol, gr *goResolver) *parser.Symbol {
-	if parser.DetectLanguageFromPath(cs.File) == langGo {
+func resolveCall(cs *parser.CallSite, byFile, byDir, byName map[string][]*parser.Symbol, gr *goResolver, py *pyResolver) *parser.Symbol {
+	lang := parser.DetectLanguageFromPath(cs.File)
+	if lang == langGo {
 		return gr.resolve(cs)
 	}
 	name := cs.Name
+	admit := isFuncOrMethod
+	if lang == langPython {
+		// A qualified Python call binds only a symbol its qualifier can reach
+		// (graph_python.go); a stdlib-module qualifier binds nothing in the repo.
+		if py.external(cs) {
+			return nil
+		}
+		admit = func(sym *parser.Symbol) bool { return isFuncOrMethod(sym) && py.admit(cs, sym) }
+	}
 
 	if syms, ok := byFile[cs.File]; ok {
-		if found := findByName(syms, name); found != nil {
+		if found := findByNameWhere(syms, name, admit); found != nil {
 			return found
 		}
 	}
 
 	dir := filepath.Dir(cs.File)
 	if syms, ok := byDir[dir]; ok {
-		if found := findByName(syms, name); found != nil {
+		if found := findByNameWhere(syms, name, admit); found != nil {
 			return found
 		}
 	}
@@ -176,7 +187,7 @@ func resolveCall(cs *parser.CallSite, byFile, byDir, byName map[string][]*parser
 	// merges call sites of unrelated `Close`/`main`/`handle` symbols —
 	// the edge poisons PageRank, who_calls and surprises far more than a
 	// missing edge does.
-	if cands := byName[name]; len(cands) == 1 {
+	if cands := byName[name]; len(cands) == 1 && (lang != langPython || py.admit(cs, cands[0])) {
 		return cands[0]
 	}
 
@@ -184,9 +195,11 @@ func resolveCall(cs *parser.CallSite, byFile, byDir, byName map[string][]*parser
 }
 
 func findByName(symbols []*parser.Symbol, name string) *parser.Symbol {
-	return findByNameWhere(symbols, name, func(sym *parser.Symbol) bool {
-		return sym.Kind == parser.KindFunction || sym.Kind == parser.KindMethod
-	})
+	return findByNameWhere(symbols, name, isFuncOrMethod)
+}
+
+func isFuncOrMethod(sym *parser.Symbol) bool {
+	return sym.Kind == parser.KindFunction || sym.Kind == parser.KindMethod
 }
 
 // findByNameWhere returns the first symbol called name that satisfies ok.
