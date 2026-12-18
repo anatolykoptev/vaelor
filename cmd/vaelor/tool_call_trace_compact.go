@@ -76,30 +76,7 @@ type compactTraceCounts struct {
 	ImmediateMore int               `json:"immediate_omitted,omitempty"`
 }
 
-// compactTraceBuilder converts a call tree, interning file paths.
-type compactTraceBuilder struct {
-	root     string
-	mappings []analyze.PathMapping
-	files    []string
-	index    map[string]int
-}
-
-func (b *compactTraceBuilder) fileIndex(file string) int {
-	if file == "" {
-		return -1
-	}
-	file = compactPath(b.root, file, b.mappings)
-	i, ok := b.index[file]
-	if !ok {
-		if b.index == nil {
-			b.index = map[string]int{}
-		}
-		i = len(b.files)
-		b.index[file] = i
-		b.files = append(b.files, file)
-	}
-	return i
-}
+type compactTraceBuilder struct{ compactFileTable }
 
 func (b *compactTraceBuilder) nodes(in []callgraph.CallChainNode) []compactTraceNode {
 	out := make([]compactTraceNode, len(in))
@@ -162,7 +139,7 @@ type traceRef struct{ file, ref string }
 func renderCallTraceCompact(output callTraceOutput, root string, mappings []analyze.PathMapping, outputDir string, budget int) (string, mcp.Meta) {
 	warming := warmingAttr(output.Warm, output.WarmCause)
 	tree := func(src []callgraph.CallChainNode, elided int) string {
-		b := compactTraceBuilder{root: root, mappings: mappings}
+		b := compactTraceBuilder{compactFileTable{root: root, mappings: mappings}}
 		doc := compactTraceDoc{
 			Compact: true, Symbol: output.Symbol, Direction: output.Direction, Tier: output.Tier,
 			TotalNodes: output.Stats.TotalNodes, MaxDepth: output.Stats.MaxDepth,

@@ -20,6 +20,7 @@ import (
 
 // SemanticSearchInput is the input schema for the semantic_search tool.
 type SemanticSearchInput struct {
+	Compact     bool    `json:"compact,omitempty" jsonschema:"Return ranked hits and statuses as compact JSON. File indices start at zero. Omits language, source and PageRank. A tight max_bytes keeps the highest ranked hits and reports omissions."`
 	Repo        string  `json:"repo,omitempty" jsonschema:"Use owner/repo, GitHub URL, registered checkout name or absolute path visible to Vaelor. Client-only paths require local Vaelor. Required in practice — omitting it returns a short error naming recently-indexed repos."`
 	Query       string  `json:"query" jsonschema:"Natural language description of what you're looking for (e.g. 'function that validates JWT tokens', 'error handling for database connections')"`
 	Language    string  `json:"language,omitempty" jsonschema:"Filter by language (e.g. go, python, typescript)"`
@@ -156,9 +157,9 @@ func handleSemanticSearch(
 		return errResult("query is required"), nil
 	}
 	if deps.Client == nil || deps.QueryClient == nil || (deps.Store == nil && deps.storeSearcherSeam == nil) {
-		return textResult(buildStatusResponse(input, "disabled",
+		return semanticStatusResult(ctx, input, "disabled",
 			"Semantic search is not available: embedding service not configured. "+
-				"Set EMBED_URL and EMBED_MODEL environment variables to enable.")), nil
+				"Set EMBED_URL and EMBED_MODEL environment variables to enable."), nil
 	}
 
 	topK := input.TopK
@@ -198,6 +199,9 @@ func handleSemanticSearch(
 	vector, err := deps.QueryClient.EmbedQuery(softCtx, input.Query)
 	if err != nil {
 		if softCtx.Err() != nil {
+			if input.Compact {
+				return semanticStatusResult(ctx, input, "partial", "Deadline reached during query embedding. No ranked results available."), nil
+			}
 			return softDeadlineResult(
 				fmt.Sprintf("semantic_search: timed out during query embedding after %s — retry with a simpler query.", time.Since(t0).Round(time.Second)),
 				"query embedding, vector search, hybrid merge (soft deadline)",
@@ -234,6 +238,9 @@ func handleSemanticSearch(
 	})
 	if err != nil {
 		if softCtx.Err() != nil {
+			if input.Compact {
+				return semanticStatusResult(ctx, input, "partial", "Deadline reached during vector search. No ranked results available."), nil
+			}
 			return softDeadlineResult(
 				fmt.Sprintf("semantic_search: timed out during vector search after %s — query was embedded but pgvector search exceeded the soft deadline.", time.Since(t0).Round(time.Second)),
 				"vector search, hybrid merge (soft deadline)",
@@ -282,10 +289,10 @@ func handleSemanticSearch(
 						msg = fmt.Sprintf("Re-indexing in progress (model changed): %d/%d symbols. %s %s",
 							done, total, semanticSearchGraphHint, semanticSearchRetryHint)
 					}
-					return semanticSearchIndexingResponse(input, msg), nil
+					return semanticSearchIndexingResponse(ctx, input, msg), nil
 				}
 				invalidator.IndexRepoAsyncWithTool("semantic_search", repoKey, root)
-				return semanticSearchIndexingResponse(input,
+				return semanticSearchIndexingResponse(ctx, input,
 					"Embedding model changed — re-indexing started. "+
 						semanticSearchGraphHint+" "+semanticSearchRetryHint), nil
 			}
@@ -329,17 +336,17 @@ func handleSemanticSearch(
 				msg = fmt.Sprintf("Indexing in progress: %d/%d symbols embedded. %s %s",
 					done, total, semanticSearchGraphHint, semanticSearchRetryHint)
 			}
-			return semanticSearchIndexingResponse(input, msg), nil
+			return semanticSearchIndexingResponse(ctx, input, msg), nil
 		}
 		invalidator.IndexRepoAsyncWithTool("semantic_search", repoKey, root)
-		return semanticSearchIndexingResponse(input,
+		return semanticSearchIndexingResponse(ctx, input,
 			"Repository indexing started in the background. "+
 				semanticSearchGraphHint+" "+semanticSearchRetryHint), nil
 	}
 
-	return textResult(buildStatusResponse(input, "not_indexed",
+	return semanticStatusResult(ctx, input, "not_indexed",
 		"No indexed code found and embedding pipeline is not configured. "+
-			"Ensure EMBED_URL is set and retry.")), nil
+			"Ensure EMBED_URL is set and retry."), nil
 }
 
 // repoIsIndexed reports whether the repo is genuinely indexed for repoKey, so
@@ -419,7 +426,7 @@ func semanticSearchNoMatchResponse(ctx context.Context, input SemanticSearchInpu
 			}
 		}
 	}
-	return textResult(buildStatusResponse(input, "no_match", msg))
+	return semanticStatusResult(ctx, input, "no_match", msg)
 }
 
 // handleSemanticHits handles the path where semantic search returned results:
@@ -681,6 +688,9 @@ func finalResult(
 		env.GraphStaleAgeS = graphStaleAgeS
 	}
 	recordEnvelope(ctx, env)
+	if input.Compact {
+		return compactSemanticResult(ctx, input, reranked, root, deps.AnalyzeDeps.PathMappings, outputDir), nil
+	}
 	// Progressive result-shortening ladder (#685 part 2): full → compact
 	// (drop auxiliary attrs) → counts (per-file hit counts). renderLadder
 	// owns the five invariants so this tool cannot forget one.
@@ -857,9 +867,9 @@ func formatSemanticResultsCounts(input SemanticSearchInput, results []embeddings
 // semanticSearchIndexingResponse returns an "indexing" status result and bumps
 // vaelor_tool_cold_return_total{tool="semantic_search",status="indexing"} so
 // cold-start rates are comparable across tools.
-func semanticSearchIndexingResponse(input SemanticSearchInput, message string) *mcp.CallToolResult {
+func semanticSearchIndexingResponse(ctx context.Context, input SemanticSearchInput, message string) *mcp.CallToolResult {
 	recordToolColdReturn("semantic_search", "indexing")
-	return textResult(buildStatusResponse(input, "indexing", message))
+	return semanticStatusResult(ctx, input, "indexing", message)
 }
 
 func buildStatusResponse(input SemanticSearchInput, status, message string) string {

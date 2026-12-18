@@ -38,3 +38,28 @@ func compactMissingSymbol(ctx context.Context, symbol, message, suggestions stri
 	res.IsError = suggestions == ""
 	return res
 }
+
+// compactFileTable interns paths in first-seen order.
+type compactFileTable struct {
+	root     string
+	mappings []analyze.PathMapping
+	files    []string
+	index    map[string]int
+}
+
+func (b *compactFileTable) fileIndex(file string) int {
+	if file == "" {
+		return -1
+	}
+	file = compactPath(b.root, file, b.mappings)
+	i, ok := b.index[file]
+	if !ok {
+		if b.index == nil {
+			b.index = map[string]int{}
+		}
+		i = len(b.files)
+		b.index[file] = i
+		b.files = append(b.files, file)
+	}
+	return i
+}
