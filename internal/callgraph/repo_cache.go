@@ -34,7 +34,8 @@ const cgL2KeyVersion = "v1"
 //	1: bare-name resolution for every language
 //	2: Go call sites resolved under Go's scoping rules (graph_go.go)
 //	3: Go `h.field.Method()` resolved through the field's declared type (graph_go_field.go)
-const ResolverVersion = 3
+//	4: Go methods promoted from an embedded interface field dispatch to its implementers (goanalysis/resolver_dispatch.go)
+const ResolverVersion = 4
 
 // cgL2Prefix carries the resolver version so entries cached by an older resolver
 // are never read back.

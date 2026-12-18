@@ -451,6 +451,9 @@ func CallDot() { DotFn() }
 // Shared L2 entries built by an older resolver must not be read back by this
 // binary: the resolver version is part of the key prefix.
 func TestCGL2PrefixCarriesResolverVersion(t *testing.T) {
+	if ResolverVersion < 4 { // 4: embedded-interface-field dispatch (#835)
+		t.Errorf("ResolverVersion = %d: edges changed for unchanged source, graphs cached by version 3 must be ignored", ResolverVersion)
+	}
 	want := "r" + strconv.Itoa(ResolverVersion) + ":"
 	if !strings.HasSuffix(cgL2Prefix, want) {
 		t.Errorf("cgL2Prefix = %q, want suffix %q", cgL2Prefix, want)
@@ -624,4 +627,46 @@ func useFake(w *Worker) { w.saver.Save() }
 			}
 		}
 	})
+}
+
+// #835: a method called through an EMBEDDED interface field (`type Embedder
+// struct{ store }`, `e.Upsert(...)`) reaches the concrete type implementing
+// the interface in another package. A same-named method with another
+// signature is no implementer, whatever its name. The typed pass is the only
+// leg that can know this; the tree-sitter tier keeps its baseline.
+func TestBuildFromRepo_GoEmbeddedInterfaceFieldDispatch(t *testing.T) {
+	dir := writeGoFixture(t, true, map[string]string{
+		"db/db.go": `package db
+
+type Postgres struct{}
+
+func (p *Postgres) Upsert(slug, body string) error { return nil }
+`,
+		"other/other.go": `package other
+
+type Wrong struct{}
+
+func (w *Wrong) Upsert(slug string) error { return nil }
+`,
+		"emb/emb.go": `package emb
+
+import "example.com/scoped/db"
+
+type store interface{ Upsert(slug, body string) error }
+
+type Embedder struct{ store }
+
+func (e *Embedder) Write() { _ = e.Upsert("a", "b") }
+
+func New(p *db.Postgres) *Embedder { return &Embedder{store: p} }
+`,
+	})
+	cg := buildTier(t, dir, "enhanced")
+	got := resolvedCallees(t, cg, "Write")
+	if !got["Upsert@db"] {
+		t.Errorf("Write must reach db.Postgres.Upsert through the embedded interface; edges=%v", got)
+	}
+	if got["Upsert@other"] {
+		t.Errorf("same-name wrong-signature other.Wrong.Upsert is not an implementer; edges=%v", got)
+	}
 }
