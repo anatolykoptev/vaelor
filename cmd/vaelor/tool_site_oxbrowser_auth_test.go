@@ -160,9 +160,13 @@ func newPathRecorder(t *testing.T, analyze webanalyze.AnalyzeResponse) (*httptes
 		rec.mu.Unlock()
 		switch r.URL.Path {
 		case "/analyze":
-			json.NewEncoder(w).Encode(analyze)
+			if err := json.NewEncoder(w).Encode(analyze); err != nil {
+				t.Errorf("encode analyze response: %v", err)
+			}
 		case "/fetch":
-			json.NewEncoder(w).Encode(webanalyze.FetchResponse{Status: 200, Body: "console.log(1)"})
+			if err := json.NewEncoder(w).Encode(webanalyze.FetchResponse{Status: 200, Body: "console.log(1)"}); err != nil {
+				t.Errorf("encode fetch response: %v", err)
+			}
 		case "/crawl":
 			w.Header().Set("Content-Type", "text/event-stream")
 			fmt.Fprint(w, "event: done\ndata: {\"pages_crawled\":0,\"errors\":0,\"elapsed_ms\":1}\n\n")

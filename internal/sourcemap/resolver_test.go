@@ -93,7 +93,11 @@ func TestRedirectPolicy(t *testing.T) {
 	t.Parallel()
 	check := RedirectPolicy([]string{"cdn.example.com"})
 	mk := func(u string) *http.Request {
-		r, _ := http.NewRequest(http.MethodGet, u, nil)
+		t.Helper()
+		r, err := http.NewRequestWithContext(t.Context(), http.MethodGet, u, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		return r
 	}
 	if err := check(mk("https://cdn.example.com/b.js.map"), []*http.Request{mk("https://cdn.example.com/a.js.map")}); err != nil {
