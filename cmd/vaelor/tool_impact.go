@@ -122,7 +122,11 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 
 	if !result.Found {
 		msg := fmt.Sprintf("symbol %q not found in repository", input.Symbol)
-		if suggestions := semanticSuggest(ctx, sem, root, input.Symbol, input.Language); suggestions != "" {
+		suggestions := semanticSuggest(ctx, sem, root, input.Symbol, input.Language)
+		if input.Compact {
+			return compactMissingSymbol(ctx, input.Symbol, msg, suggestions), nil
+		}
+		if suggestions != "" {
 			return textResult(formatToolErrorWithSuggestions("impact_analysis", msg, suggestions)), nil
 		}
 		return errResult(msg), nil

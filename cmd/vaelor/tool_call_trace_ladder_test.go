@@ -691,3 +691,26 @@ func TestCallTrace_CompactJSON_StatusAndAmbiguityAreJSON(t *testing.T) {
 		t.Fatalf("default status must stay XML, got %s", got)
 	}
 }
+
+func TestCompactMissingSymbol(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(root+"/test.py", []byte("def present(): pass\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := seedProvenanceSlot(context.Background())
+	trace, err := handleCallTrace(ctx, CallTraceInput{Repo: root, Symbol: "absent", CompactJSON: true}, callTraceLadderDeps(), nil, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imp, err := handleImpact(ctx, ImpactInput{Repo: root, Symbol: "absent", Compact: true}, impactLadderDeps(), nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, res := range map[string]*mcp.CallToolResult{"trace": trace, "impact": imp} {
+		var doc struct{ Symbol, Error string }
+		body := textContentOf(t, res)
+		if !res.IsError || json.Unmarshal([]byte(body), &doc) != nil || doc.Symbol != "absent" || doc.Error == "" {
+			t.Errorf("%s: want JSON error for missing symbol, got %s", name, body)
+		}
+	}
+}

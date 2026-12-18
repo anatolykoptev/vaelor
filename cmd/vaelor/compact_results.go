@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"path/filepath"
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // compactPath is the path a compact rendering shows for file: repo-relative
@@ -21,4 +23,18 @@ func compactPath(root, file string, mappings []analyze.PathMapping) string {
 		}
 	}
 	return reverseToHost(file, mappings)
+}
+
+// compactMissingSymbol keeps the original tool error flag: a response with
+// semantic suggestions is a usable result, an empty miss is an error.
+func compactMissingSymbol(ctx context.Context, symbol, message, suggestions string) *mcp.CallToolResult {
+	declareJSONDocument(ctx)
+	res := textResult(marshalCompact(struct {
+		Compact     bool   `json:"compact"`
+		Symbol      string `json:"symbol"`
+		Error       string `json:"error"`
+		Suggestions string `json:"suggestions,omitempty"`
+	}{true, symbol, message, suggestions}))
+	res.IsError = suggestions == ""
+	return res
 }

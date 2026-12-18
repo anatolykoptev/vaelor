@@ -400,7 +400,11 @@ func handleCallTrace(ctx context.Context, input CallTraceInput, deps analyze.Dep
 
 	if result.Root == nil {
 		msg := fmt.Sprintf("symbol %q not found in repository", input.Symbol)
-		if suggestions := semanticSuggest(ctx, sem, root, input.Symbol, input.Language); suggestions != "" {
+		suggestions := semanticSuggest(ctx, sem, root, input.Symbol, input.Language)
+		if input.CompactJSON {
+			return compactMissingSymbol(ctx, input.Symbol, msg, suggestions), nil
+		}
+		if suggestions != "" {
 			return textResult(formatToolErrorWithSuggestions("call_trace", msg, suggestions)), nil
 		}
 		return errResult(msg), nil

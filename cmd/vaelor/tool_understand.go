@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"unicode/utf8"
@@ -206,10 +205,8 @@ func mapUnderstandPaths(result *compound.UnderstandResult, root string, compact 
 		return
 	}
 	render := func(file string) string {
-		if compact && filepath.IsAbs(file) {
-			if rel, err := filepath.Rel(root, file); err == nil && filepath.IsLocal(rel) {
-				return filepath.ToSlash(rel)
-			}
+		if compact {
+			return compactPath(root, file, mappings)
 		}
 		return reverseToHost(file, mappings)
 	}
