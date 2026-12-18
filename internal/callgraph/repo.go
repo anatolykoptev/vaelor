@@ -241,12 +241,9 @@ func EnrichWithTypedResolution(ctx context.Context, root string, base *CallGraph
 // later request for the module joining the stale result), and so the arena is
 // dropped before the SCIP leg — which can run for minutes — starts.
 func enrichWithGoTypes(ctx context.Context, root string, cg *CallGraph, symbols []*parser.Symbol) *CallGraph {
-	warmCtx, warmCancel := context.WithTimeout(context.Background(), syncLoadBudget)
+	warmCtx, warmCancel := context.WithTimeout(context.WithoutCancel(ctx), syncLoadBudget)
 	lr, release, loadErr := loadTypedShared(warmCtx, root, goanalysis.LoadOpts{Tests: true})
 	warmCancel()
-	// This call now holds its own reference to the load (or has given up on
-	// it): the one BuildAndEnrich took when it started the load early can go.
-	releaseEarlyTypedLoad(ctx)
 	if loadErr != nil {
 		// Cold cache: the go/packages LOAD failed. Stamp the graph
 		// WarmPending — BuildFromRepo reconciles it against the warm

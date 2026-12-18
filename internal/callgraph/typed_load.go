@@ -285,6 +285,10 @@ var (
 // budget wording matching the phase it gave up in (issue #894).
 func loadTypedShared(ctx context.Context, root string, opts goanalysis.LoadOpts) (*goanalysis.LoadResult, func(), error) {
 	f := joinTypedLoad(root, opts)
+	// A file edit during ingest can change the fingerprint and start a new
+	// flight. Return the early reference before waiting so a stale load
+	// cannot hold the entire memory budget needed by its replacement.
+	releaseEarlyTypedLoad(ctx)
 
 	select {
 	case <-f.done:

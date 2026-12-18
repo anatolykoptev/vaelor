@@ -538,7 +538,7 @@ func TestStartTypedLoadEarly_FinishedLoadIsJoinedNotRepeated(t *testing.T) {
 // when BuildAndEnrich returns.
 //
 // Mutation that must turn it RED: delete releaseEarlyTypedLoad(ctx) in
-// enrichWithGoTypes (repo.go).
+// loadTypedShared (typed_load.go).
 func TestEnrichWithTypedResolution_DropsEarlyLoadReference(t *testing.T) {
 	withBudget(t, 64*mib, func(context.Context, string, goanalysis.LoadOpts) (*goanalysis.LoadResult, error) {
 		return &goanalysis.LoadResult{}, nil
@@ -638,4 +638,26 @@ func TestScanModule_NestedModuleFilesNotCounted(t *testing.T) {
 	assert.Equal(t, 1, scan.files, "nested-module Go files are not counted")
 	assert.NotEmpty(t, scan.fingerprint)
 	assert.Equal(t, scan.fingerprint, scanModule(dir).fingerprint, "fingerprint is stable across calls")
+}
+
+// A changed checkout gets a different flight. With room for one load,
+// waiting for that flight while holding the old one would block admission.
+func TestTypedLoadChangedDuringIngest(t *testing.T) {
+	var loads atomic.Int32
+	withBudget(t, minLoadWeight, func(context.Context, string, goanalysis.LoadOpts) (*goanalysis.LoadResult, error) {
+		loads.Add(1)
+		return &goanalysis.LoadResult{}, nil
+	})
+	dir := goModDir(t)
+	opts := goanalysis.LoadOpts{Tests: true}
+	ctx, release := startTypedLoadEarly(context.Background(), dir, opts)
+	defer release()
+	eventually(t, func() bool { return loads.Load() == 1 }, "first load must own the budget")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "new.go"), []byte("package t\n"), 0o600))
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	_, drop, err := loadTypedShared(ctx, dir, opts)
+	require.NoError(t, err, "new revision must be admitted without waiting for the old reference")
+	drop()
+	assert.EqualValues(t, 2, loads.Load())
 }
