@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/anatolykoptev/vaelor/internal/netguard"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -198,8 +200,8 @@ func TestSiteTools_RefuseBlockedSeed_EndToEnd(t *testing.T) {
 
 	for _, tool := range []string{"site_analyze", "site_crawl"} {
 		res := callSiteTool(t, server, tool, map[string]any{"url": metadata})
-		if !res.IsError {
-			t.Errorf("%s accepted %s, want an error result", tool, metadata)
+		if !res.IsError || !strings.Contains(textContentOf(t, res), netguard.ErrBlocked.Error()) {
+			t.Errorf("%s: expected blocked seed, got %s", tool, textContentOf(t, res))
 		}
 	}
 	if paths, _ := rec.snapshot(); len(paths) != 0 {

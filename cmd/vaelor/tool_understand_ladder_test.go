@@ -927,14 +927,16 @@ func TestUnderstand_TotalsBeyondPreview(t *testing.T) {
 // callees spread over 4 files and 20 callers spread over 5 files, as real
 // code clusters references by file. The default rendering repeats the file
 // path on every reference; compact states it once per file.
-func buildClusteredUnderstandCallGraph(root string) *callgraph.CallGraph {
-	target := &parser.Symbol{Name: "Foo", Kind: parser.KindFunction, File: root + "/internal/service/handlers/foo.go", StartLine: 12, EndLine: 80}
+// Use repository-relative fixture paths so a long temporary directory cannot
+// force the default 9000-byte response down to a counts-only rung.
+func buildClusteredUnderstandCallGraph() *callgraph.CallGraph {
+	target := &parser.Symbol{Name: "Foo", Kind: parser.KindFunction, File: "internal/service/handlers/foo.go", StartLine: 12, EndLine: 80}
 	symbols := []*parser.Symbol{target}
 	var edges []callgraph.CallEdge
 	for i := 0; i < 20; i++ {
 		callee := &parser.Symbol{
 			Name: fmt.Sprintf("helper%02d", i), Kind: parser.KindFunction,
-			File:      fmt.Sprintf("%s/internal/service/helpers/util_%d.go", root, i%4),
+			File:      fmt.Sprintf("internal/service/helpers/util_%d.go", i%4),
 			StartLine: uint32(i*7 + 1),
 		}
 		symbols = append(symbols, callee)
@@ -943,7 +945,7 @@ func buildClusteredUnderstandCallGraph(root string) *callgraph.CallGraph {
 	for i := 0; i < 20; i++ {
 		caller := &parser.Symbol{
 			Name: fmt.Sprintf("caller%02d", i), Kind: parser.KindFunction,
-			File:      fmt.Sprintf("%s/internal/service/routes/route_%d.go", root, i%5),
+			File:      fmt.Sprintf("internal/service/routes/route_%d.go", i%5),
 			StartLine: uint32(i*9 + 1),
 		}
 		symbols = append(symbols, caller)
@@ -985,7 +987,7 @@ type compactDoc struct {
 // call returns the default document (no "compact" key, no size saving).
 func TestUnderstand_Compact_SmallerSameFacts(t *testing.T) {
 	root := t.TempDir()
-	cg := buildClusteredUnderstandCallGraph(root)
+	cg := buildClusteredUnderstandCallGraph()
 	defer setupUnderstandBuildSeam(t, cg)()
 
 	in := UnderstandInput{Repo: root, Symbol: "Foo", IncludeCallers: true, MaxBytes: 9000}
@@ -1001,10 +1003,6 @@ func TestUnderstand_Compact_SmallerSameFacts(t *testing.T) {
 	if !json.Valid([]byte(cmp)) {
 		t.Fatalf("compact must be one JSON document:\n%s", cmp)
 	}
-	if len(cmp)*10 > len(def)*6 {
-		t.Fatalf("compact %d bytes must be <= 60%% of default %d bytes", len(cmp), len(def))
-	}
-
 	var doc compactDoc
 	if err := json.Unmarshal([]byte(cmp), &doc); err != nil {
 		t.Fatalf("unmarshal compact: %v", err)
@@ -1041,11 +1039,15 @@ func TestUnderstand_Compact_SmallerSameFacts(t *testing.T) {
 			t.Fatalf("%s: default has %d, compact has %d, want 20/20", c.kind, len(c.want), len(c.got))
 		}
 		for _, r := range c.want {
-			if key := fmt.Sprintf("%s|%s:%d", strings.TrimPrefix(r.File, root+"/"), r.Name, r.Line); !c.got[key] {
+			if key := fmt.Sprintf("%s|%s:%d", r.File, r.Name, r.Line); !c.got[key] {
 				t.Errorf("%s: compact lost %s", c.kind, key)
 			}
 		}
 	}
+	if len(cmp)*10 > len(def)*6 {
+		t.Fatalf("compact %d bytes must be <= 60%% of default %d bytes", len(cmp), len(def))
+	}
+
 	// A path appears once per file, not once per reference.
 	if n := strings.Count(cmp, "util_0.go"); n != 1 {
 		t.Errorf("util_0.go appears %d times in compact, want 1", n)
@@ -1058,6 +1060,25 @@ func TestUnderstand_Compact_SmallerSameFacts(t *testing.T) {
 // leads with tier and counts, keeps the actionable warning, names its rung in
 // the JSON and in _meta, and keeps the spill reachable through _meta.
 func TestUnderstand_Compact_TinyBudget_CompleteJSON(t *testing.T) {
+	t.Run("ambiguous", func(t *testing.T) {
+		root := t.TempDir()
+		cg := buildClusteredUnderstandCallGraph()
+		for _, sym := range cg.Symbols {
+			sym.Name = "Foo"
+			sym.Receiver = fmt.Sprintf("Receiver%d", sym.StartLine)
+		}
+		defer setupUnderstandBuildSeam(t, cg)()
+		res := callUnderstandOverWire(t, UnderstandInput{Repo: root, Symbol: "Foo", MaxBytes: 512, Compact: true}, "")
+		body := textContentOf(t, res)
+		var doc struct {
+			Total, Omitted int
+			Matches        []json.RawMessage
+		}
+		if len(body) > 512 || json.Unmarshal([]byte(body), &doc) != nil || doc.Total != len(cg.Symbols) || doc.Omitted+len(doc.Matches) != doc.Total || len(doc.Matches) == 0 {
+			t.Fatalf("invalid ambiguity page (%d bytes): %.220s", len(body), body)
+		}
+	})
+
 	for _, withSpill := range []bool{true, false} {
 		for _, maxBytes := range []int{512, 600} {
 			t.Run(fmt.Sprintf("spill=%v/max_bytes=%d", withSpill, maxBytes), func(t *testing.T) {

@@ -3,6 +3,8 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -12,14 +14,15 @@ import (
 // is NOT allowlisted; the redirect target must never be contacted.
 // Mutation gate: build the resolver client without the redirect policy → red.
 func TestResolveFrame_RedirectToUnlistedHostRefused(t *testing.T) {
-	outsideHits := 0
+	var listedHits, outsideHits atomic.Int32
 	outside := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		outsideHits++
+		outsideHits.Add(1)
 		_, _ = w.Write([]byte(resolveTestMap))
 	}))
 	defer outside.Close()
 
 	listed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		listedHits.Add(1)
 		http.Redirect(w, r, outside.URL+r.URL.Path, http.StatusFound)
 	}))
 	defer listed.Close()
@@ -33,10 +36,10 @@ func TestResolveFrame_RedirectToUnlistedHostRefused(t *testing.T) {
 	res := callSiteTool(t, server, "resolve_frame", map[string]any{
 		"url": listed.URL + "/app.js", "line": 1, "column": 9,
 	})
-	if !res.IsError {
-		t.Errorf("resolve_frame followed a redirect off the allowlist and succeeded: %s", textContentOf(t, res))
+	if listedHits.Load() != 1 || !res.IsError || !strings.Contains(textContentOf(t, res), "host not in allowlist") {
+		t.Errorf("expected a refused redirect after one allowed request, got %s", textContentOf(t, res))
 	}
-	if outsideHits != 0 {
+	if outsideHits := outsideHits.Load(); outsideHits != 0 {
 		t.Errorf("non-allowlisted redirect target was contacted %d time(s), want 0", outsideHits)
 	}
 }

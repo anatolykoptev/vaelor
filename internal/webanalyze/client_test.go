@@ -3,11 +3,15 @@ package webanalyze
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync"
 	"testing"
+
+	"github.com/anatolykoptev/vaelor/internal/netguard"
 )
 
 func TestAnalyze(t *testing.T) {
@@ -78,8 +82,9 @@ func TestAnalyze_Error(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = c.Analyze(context.Background(), "https://8.8.8.8")
-	if err == nil {
-		t.Error("expected error for unreachable server")
+	var transportErr *url.Error
+	if !errors.As(err, &transportErr) || transportErr.Op != "Post" {
+		t.Errorf("expected transport error for unreachable server, got %v", err)
 	}
 }
 
@@ -253,14 +258,14 @@ func TestClientRefusesBlockedTargets(t *testing.T) {
 				t.Fatal(err)
 			}
 			ctx := context.Background()
-			if _, err := c.Analyze(ctx, target); err == nil {
-				t.Errorf("Analyze(%q) = nil error, want refusal", target)
+			if _, err := c.Analyze(ctx, target); !errors.Is(err, netguard.ErrBlocked) {
+				t.Errorf("Analyze(%q) error = %v, want ErrBlocked", target, err)
 			}
-			if _, err := c.Fetch(ctx, target); err == nil {
-				t.Errorf("Fetch(%q) = nil error, want refusal", target)
+			if _, err := c.Fetch(ctx, target); !errors.Is(err, netguard.ErrBlocked) {
+				t.Errorf("Fetch(%q) error = %v, want ErrBlocked", target, err)
 			}
-			if _, err := c.Crawl(ctx, CrawlInput{URL: target}); err == nil {
-				t.Errorf("Crawl(%q) = nil error, want refusal", target)
+			if _, err := c.Crawl(ctx, CrawlInput{URL: target}); !errors.Is(err, netguard.ErrBlocked) {
+				t.Errorf("Crawl(%q) error = %v, want ErrBlocked", target, err)
 			}
 			mu.Lock()
 			defer mu.Unlock()
