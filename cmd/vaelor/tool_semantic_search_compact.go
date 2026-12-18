@@ -57,9 +57,10 @@ func semanticStatusResult(ctx context.Context, input SemanticSearchInput, status
 	}
 	declareJSONDocument(ctx)
 	budget := mcpmeta.ResolveBudget(input.MaxBytes, mcpmeta.DefaultBudget)
+	const statusEnvelopeBytes = 96 // JSON keys, status, delimiters and quotes
 	return textResult(marshalCompact(struct {
 		Compact bool   `json:"compact"`
 		Status  string `json:"status"`
 		Message string `json:"message"`
-	}{true, status, clipJSONString(message, budget-96)}))
+	}{true, status, clipJSONString(message, budget-statusEnvelopeBytes)}))
 }

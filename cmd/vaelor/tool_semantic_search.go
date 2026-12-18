@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -414,16 +415,19 @@ func semanticSearchNoMatchResponse(ctx context.Context, input SemanticSearchInpu
 	if searcher != nil && len(keys) > 0 && ctx.Err() == nil {
 		// A miss is still a miss. Offer lexical candidates separately, without
 		// inventing vector distances or starting a second embedding request.
-		lookup, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+		const hintTimeout = 250 * time.Millisecond
+		lookup, cancel := context.WithTimeout(ctx, hintTimeout)
 		defer cancel()
 		const maxHints = 3
 		hints, err := searcher.SearchBySymbolName(lookup, repoKey, keys, input.Language, maxHints)
 		if err == nil && len(hints) > 0 {
-			msg += " Possible name or path matches:"
+			var names strings.Builder
+			names.WriteString(" Possible name or path matches:")
 			for _, h := range hints[:min(len(hints), maxHints)] {
 				file := compactPath(root, h.FilePath, deps.AnalyzeDeps.PathMappings)
-				msg += fmt.Sprintf(" %s (%s:%d)", h.SymbolName, file, h.StartLine)
+				fmt.Fprintf(&names, " %s (%s:%d)", h.SymbolName, file, h.StartLine)
 			}
+			msg += names.String()
 		}
 	}
 	return semanticStatusResult(ctx, input, "no_match", msg)
