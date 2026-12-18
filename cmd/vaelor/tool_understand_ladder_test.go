@@ -887,3 +887,33 @@ func TestUnderstand_ManyLongWarnings_MinimalRungStaysValid(t *testing.T) {
 		t.Fatalf("the minimal rung must keep the symbol name:\n%s", text)
 	}
 }
+
+func TestUnderstand_TotalsBeyondPreview(t *testing.T) {
+	root := t.TempDir()
+	cg := buildLargeUnderstandCallGraph(root)
+	target := cg.Symbols[0]
+	extra := &parser.Symbol{Name: "Extra", File: "more.go", Kind: parser.KindFunction}
+	cg.Symbols = append(cg.Symbols, extra)
+	for range 2 {
+		cg.Edges = append(cg.Edges, callgraph.CallEdge{Caller: extra, Callee: target, CalleeName: target.Name}, callgraph.CallEdge{Caller: target, Callee: extra, CalleeName: extra.Name})
+	}
+	defer setupUnderstandBuildSeam(t, cg)()
+	for _, budget := range []int{512, 32000} {
+		res := callUnderstandOverWire(t, UnderstandInput{Repo: root, Symbol: "Foo", IncludeCallers: true, MaxBytes: budget}, t.TempDir())
+		var doc struct {
+			CallersCount int                `json:"callers_count"`
+			CalleesCount int                `json:"callees_count"`
+			Production   int                `json:"production_caller_count"`
+			Callers      []compound.CallRef `json:"callers"`
+		}
+		if err := json.Unmarshal([]byte(textContentOf(t, res)), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if doc.CallersCount != 21 || doc.CalleesCount != 21 || doc.Production != 21 {
+			t.Errorf("budget %d: got callers=%d callees=%d production=%d, want 21 each", budget, doc.CallersCount, doc.CalleesCount, doc.Production)
+		}
+		if budget == 32000 && len(doc.Callers) != 20 {
+			t.Errorf("preview has %d entries, want 20", len(doc.Callers))
+		}
+	}
+}

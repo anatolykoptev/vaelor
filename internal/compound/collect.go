@@ -7,14 +7,11 @@ import (
 )
 
 // collectCallees walks the call graph for edges where sym is the caller and
-// returns up to max unique callee references.
-func collectCallees(cg *callgraph.CallGraph, sym *parser.Symbol, max int) []CallRef {
+// counts unique callees while retaining only the first max references.
+func collectCallees(cg *callgraph.CallGraph, sym *parser.Symbol, max int) ([]CallRef, int) {
 	var out []CallRef
 	seen := make(map[string]struct{})
 	for _, edge := range cg.Edges {
-		if len(out) >= max {
-			break
-		}
 		if edge.Caller != sym {
 			continue
 		}
@@ -27,6 +24,9 @@ func collectCallees(cg *callgraph.CallGraph, sym *parser.Symbol, max int) []Call
 			continue
 		}
 		seen[key] = struct{}{}
+		if len(out) >= max {
+			continue
+		}
 		out = append(out, CallRef{
 			Name:     edge.CalleeName,
 			File:     file,
@@ -34,18 +34,16 @@ func collectCallees(cg *callgraph.CallGraph, sym *parser.Symbol, max int) []Call
 			Receiver: edge.Receiver,
 		})
 	}
-	return out
+	return out, len(seen)
 }
 
 // collectCallers walks the call graph for edges where sym is the callee and
-// returns up to max unique caller references.
-func collectCallers(cg *callgraph.CallGraph, sym *parser.Symbol, max int) []CallRef {
+// counts unique callers and production callers independently of the preview.
+func collectCallers(cg *callgraph.CallGraph, sym *parser.Symbol, max int) ([]CallRef, int, int) {
+	production := 0
 	var out []CallRef
 	seen := make(map[string]struct{})
 	for _, edge := range cg.Edges {
-		if len(out) >= max {
-			break
-		}
 		if edge.Callee != sym || edge.Caller == nil {
 			continue
 		}
@@ -60,6 +58,12 @@ func collectCallers(cg *callgraph.CallGraph, sym *parser.Symbol, max int) []Call
 		} else {
 			kind = langutil.CallerKind(edge.Caller.Name, edge.Caller.File)
 		}
+		if kind == langutil.CallerKindProduction {
+			production++
+		}
+		if len(out) >= max {
+			continue
+		}
 		out = append(out, CallRef{
 			Name:       edge.Caller.Name,
 			File:       edge.Caller.File,
@@ -68,5 +72,5 @@ func collectCallers(cg *callgraph.CallGraph, sym *parser.Symbol, max int) []Call
 			CallerKind: kind,
 		})
 	}
-	return out
+	return out, len(seen), production
 }

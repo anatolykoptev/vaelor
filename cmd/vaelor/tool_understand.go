@@ -371,8 +371,8 @@ func formatUnderstandCounts(result *compound.UnderstandResult, warnings []string
 	kept, omitted := capWarnings(warnings, countsMaxWarnings)
 	counts := understandCountsResult{
 		Tier:                  result.Tier,
-		CalleesCount:          len(result.Callees),
-		CallersCount:          len(result.Callers),
+		CalleesCount:          result.CalleesCount,
+		CallersCount:          result.CallersCount,
 		ProductionCallerCount: result.ProductionCallerCount,
 		Symbol:                result.Symbol,
 		DeadCodeScore:         result.DeadCodeScore,
@@ -394,14 +394,15 @@ func formatUnderstandCounts(result *compound.UnderstandResult, warnings []string
 // resolver allows (mcpmeta.MinBudget) — the guarantee that lets the ladder
 // skip the mid-document cut path.
 type understandMinimalResult struct {
-	Tier            string   `json:"tier"`
-	CalleesCount    int      `json:"callees_count"`
-	CallersCount    int      `json:"callers_count"`
-	Name            string   `json:"name"`
-	Kind            string   `json:"kind"`
-	StartLine       uint32   `json:"start_line"`
-	Warnings        []string `json:"warnings,omitempty"`
-	WarningsOmitted int      `json:"warnings_omitted,omitempty"`
+	ProductionCallerCount int      `json:"production_caller_count,omitempty"`
+	Tier                  string   `json:"tier"`
+	CalleesCount          int      `json:"callees_count"`
+	CallersCount          int      `json:"callers_count"`
+	Name                  string   `json:"name"`
+	Kind                  string   `json:"kind"`
+	StartLine             uint32   `json:"start_line"`
+	Warnings              []string `json:"warnings,omitempty"`
+	WarningsOmitted       int      `json:"warnings_omitted,omitempty"`
 }
 
 const (
@@ -425,14 +426,15 @@ func formatUnderstandMinimal(result *compound.UnderstandResult, warnings []strin
 		kept[i] = clipJSONString(kept[i], minimalWarningBytes)
 	}
 	mini := understandMinimalResult{
-		Tier:            result.Tier,
-		CalleesCount:    len(result.Callees),
-		CallersCount:    len(result.Callers),
-		Name:            clipJSONString(result.Symbol.Name, minimalNameBytes),
-		Kind:            result.Symbol.Kind,
-		StartLine:       result.Symbol.StartLine,
-		Warnings:        kept,
-		WarningsOmitted: omitted,
+		ProductionCallerCount: result.ProductionCallerCount,
+		Tier:                  result.Tier,
+		CalleesCount:          result.CalleesCount,
+		CallersCount:          result.CallersCount,
+		Name:                  clipJSONString(result.Symbol.Name, minimalNameBytes),
+		Kind:                  result.Symbol.Kind,
+		StartLine:             result.Symbol.StartLine,
+		Warnings:              kept,
+		WarningsOmitted:       omitted,
 	}
 	data, err := json.Marshal(&mini)
 	if err != nil {
