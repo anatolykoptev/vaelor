@@ -36,7 +36,8 @@ const cgL2KeyVersion = "v1"
 //	3: Go `h.field.Method()` resolved through the field's declared type (graph_go_field.go)
 //	4: Go methods promoted from an embedded interface field dispatch to its implementers (goanalysis/resolver_dispatch.go)
 //	5: Merged graphs preserve distinct same-file method declarations.
-const ResolverVersion = 5
+//	6: Python qualified calls account for module and class receivers.
+const ResolverVersion = 6
 
 // cgL2Prefix carries the resolver version so entries cached by an older resolver
 // are never read back.

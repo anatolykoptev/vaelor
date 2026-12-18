@@ -434,9 +434,13 @@ func TestBuildCallGraph_PythonQualifiedCallPrecision(t *testing.T) {
 	got := map[string]bool{}
 	for _, e := range g.Edges {
 		got[pyEdge(e)] = true
+		if e.Receiver == "self" && e.CalleeName == "helper" && e.Callee != nil && e.Callee.Receiver != "Service" {
+			t.Errorf("self.helper resolved to %q, want Service", e.Callee.Receiver)
+		}
 	}
 
 	mustHave := []string{
+		"record -> self.append => app.py:append:method",
 		// self.m() is a method call: the class method wins over a same-named
 		// module-level function that comes first in the file.
 		"run -> self.helper => app.py:helper:method",
@@ -447,6 +451,7 @@ func TestBuildCallGraph_PythonQualifiedCallPrecision(t *testing.T) {
 		// same-dir tiers).
 		"main -> arrays.array => arrays.py:array:function",
 		"main -> utils.util_fn => utils.py:util_fn:function",
+		"main -> helpers.util_fn => utils.py:util_fn:function",
 	}
 	for _, want := range mustHave {
 		if !got[want] {
@@ -455,6 +460,7 @@ func TestBuildCallGraph_PythonQualifiedCallPrecision(t *testing.T) {
 	}
 
 	mustNot := []string{
+		"collect -> items.append => app.py:append:method",
 		// stdlib json is not the repo's dumps (function or method).
 		"dumps -> json.dumps => app.py:dumps:function",
 		"dumps -> json.dumps => app.py:dumps:method",

@@ -117,7 +117,7 @@ func BuildAndEnrich(ctx context.Context, opts PipelineOpts) (*PipelineResult, er
 		IncludeFieldAccess: opts.IncludeFieldAccess,
 	})
 	cg.TypeRels = allRels
-	cg.Tier = "basic"
+	cg.Tier = tierBasic
 	cg.Backend = BackendTreeSitter
 
 	if opts.TypedEnrich {

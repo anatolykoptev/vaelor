@@ -224,10 +224,10 @@ func EnrichWithTypedResolution(ctx context.Context, root string, base *CallGraph
 	}
 
 	// Attempt SCIP resolution for non-Go languages (or when go/types failed).
-	if cg.Tier == "basic" {
+	if cg.Tier == tierBasic {
 		if scipCG := trySCIPResolution(ctx, root, files, symbols); scipCG != nil {
 			cg = MergeCallGraphs(cg, scipCG)
-			cg.Tier = "enhanced"
+			cg.Tier = tierEnhanced
 			cg.Backend = BackendSCIP
 		}
 	}
@@ -270,7 +270,7 @@ func enrichWithGoTypes(ctx context.Context, root string, cg *CallGraph, symbols 
 	typedCG := tryGoTypesResolution(lr, symbols)
 	if typedCG != nil {
 		cg = MergeCallGraphs(cg, typedCG)
-		cg.Tier = "enhanced"
+		cg.Tier = tierEnhanced
 		cg.Backend = BackendGoTypes
 	}
 	// When typedCG is nil, the load succeeded with zero typed CALL edges — Tier
@@ -432,7 +432,7 @@ func warmGoTypesCache(root string, symbols []*parser.Symbol, cacheKey string) {
 	var upgraded *CallGraph
 	if typedCG != nil {
 		upgraded = MergeCallGraphs(cached, typedCG)
-		upgraded.Tier = "enhanced"
+		upgraded.Tier = tierEnhanced
 		upgraded.Backend = BackendGoTypes
 	} else {
 		cp := *cached

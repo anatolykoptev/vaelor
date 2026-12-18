@@ -9,10 +9,8 @@ import (
 
 // findTarget returns the first function/method with the given name.
 func findTarget(symbols []*parser.Symbol, name string) *parser.Symbol {
-	for _, sym := range symbols {
-		if sym.Name == name && (sym.Kind == parser.KindFunction || sym.Kind == parser.KindMethod) {
-			return sym
-		}
+	if matches := callgraph.FindSymbols(symbols, name); len(matches) > 0 {
+		return matches[0]
 	}
 	return nil
 }

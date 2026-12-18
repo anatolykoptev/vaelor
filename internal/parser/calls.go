@@ -9,10 +9,13 @@ import (
 
 // CallSite represents a single function/method call extracted from source code.
 type CallSite struct {
-	Name     string // called function or method name
-	Receiver string // qualifier for method calls (e.g. "fmt" in "fmt.Println"), empty for plain calls
-	Line     uint32 // 1-based line number
-	File     string // absolute file path
+	// ReceiverModule is the module for a Python import alias or builtin literal.
+	// Keep Receiver as written for displays and source lookups.
+	ReceiverModule string
+	Name           string // called function or method name
+	Receiver       string // qualifier for method calls (e.g. "fmt" in "fmt.Println"), empty for plain calls
+	Line           uint32 // 1-based line number
+	File           string // absolute file path
 	// IsArgRef is true when this site comes from a heuristic argument-position
 	// or struct-literal-value capture (e.g. `Register("x", handler)` —
 	// `handler`). Most of these are plain values, not function references, so
@@ -115,6 +118,11 @@ func runCallQuery(q *sitter.Query, root *sitter.Node, source []byte, path string
 	defer qc.Close()
 	qc.Exec(q, root)
 
+	var aliases map[string]string
+	python := filepath.Ext(path) == ".py"
+	if python {
+		aliases = pythonModuleAliases(root, source)
+	}
 	var calls []CallSite
 	for {
 		match, ok := qc.NextMatch()
@@ -133,11 +141,17 @@ func runCallQuery(q *sitter.Query, root *sitter.Node, source []byte, path string
 					File: path,
 				})
 			case captureCallMethod:
+				recv := extractCallReceiver(node, source)
+				var module string
+				if python {
+					module = pythonReceiverModule(node, source, aliases)
+				}
 				calls = append(calls, CallSite{
-					Name:     node.Content(source),
-					Receiver: extractCallReceiver(node, source),
-					Line:     node.StartPoint().Row + 1,
-					File:     path,
+					Name:           node.Content(source),
+					Receiver:       recv,
+					ReceiverModule: module,
+					Line:           node.StartPoint().Row + 1,
+					File:           path,
 				})
 			case captureCallArgRef:
 				calls = append(calls, CallSite{

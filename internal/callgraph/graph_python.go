@@ -18,7 +18,7 @@ const langPython = "python"
 // and third-party packages are not listed because that needs the file's imports.
 // Anything not listed keeps the pre-existing name matching.
 var pyExternalModules = setOf(
-	"abc", "argparse", "ast", "asyncio", "base64", "binascii", "bisect",
+	"abc", "argparse", "ast", "asyncio", "base64", "binascii", "bisect", "builtins",
 	"collections", "concurrent", "configparser", "contextlib", "csv", "ctypes",
 	"dataclasses", "datetime", "decimal", "difflib", "email", "enum", "errno",
 	"fnmatch", "fractions", "functools", "glob", "gzip", "hashlib", "heapq",
@@ -90,16 +90,14 @@ func (p *pyResolver) external(cs *parser.CallSite) bool {
 // every candidate. A qualified call `recv.name()` is an attribute lookup, so a
 // module-level function is the target only when recv is that function's own
 // module (`utils.helper()` → utils.py); `self.m()` / `cls.m()` target a method.
-// Aliased imports (`import pkg.mod as m; m.f()`) therefore do not bind a
-// module-level function — without import data the receiver cannot be tied to
-// the module, and a missing edge is cheaper than a wrong one.
-func (p *pyResolver) admit(cs *parser.CallSite, sym *parser.Symbol) bool {
+func (p *pyResolver) admit(cs *parser.CallSite, caller, sym *parser.Symbol) bool {
 	if cs.Receiver == "" {
 		return true
 	}
 	switch cs.Receiver {
 	case "self", "cls":
-		return sym.Kind == parser.KindMethod
+		return sym.Kind == parser.KindMethod && (caller == nil || caller.Receiver == "" ||
+			(sym.File == caller.File && sym.Receiver == caller.Receiver))
 	}
 	if sym.Kind == parser.KindFunction {
 		return pyModuleName(sym.File) == cs.Receiver
@@ -123,7 +121,7 @@ func PythonTierNote(cg *CallGraph) string {
 	if cg == nil || cg.Backend == BackendSCIP {
 		return ""
 	}
-	if cg.Tier == "basic" || (cg.Tier == "enhanced" && cg.Backend == BackendGoTypes) {
+	if cg.Tier == tierBasic || (cg.Tier == tierEnhanced && cg.Backend == BackendGoTypes) {
 		return pythonTierNoteText
 	}
 	return ""

@@ -4,6 +4,7 @@ import os
 import numpy as np
 
 import utils
+import utils as helpers
 from sub import arrays
 
 
@@ -19,6 +20,11 @@ def helper():
 class Codec:
     def dumps(self, obj):
         return json.dumps(obj)
+
+
+class Other:
+    def helper(self):
+        return 3
 
 
 class Service:
@@ -37,4 +43,19 @@ def main():
     np.array([1])
     arrays.array([1])
     utils.util_fn()
+    helpers.util_fn()
     helper()
+
+
+class Journal:
+    def append(self, value):
+        return value
+
+    def record(self, value):
+        self.append(value)
+
+
+def collect(value):
+    items = []
+    items.append(value)
+    return items
