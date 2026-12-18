@@ -73,8 +73,9 @@ type BuildOpts struct {
 	// CallSite.File) to the bytes the parse step already read. The Go resolver
 	// takes a file's header and declarations from here instead of opening the
 	// file again; a file not in the map is read from disk, as when it is nil.
-	// Only pass files that were ingested (ingest skips symlinks and special
-	// files, which is what the disk read refuses too).
+	// Pass only bytes the parse step itself read: that adds no read of a
+	// repo-controlled path, and the resolver then sees the same bytes the
+	// symbols came from.
 	Sources map[string][]byte
 }
 

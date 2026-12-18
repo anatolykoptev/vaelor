@@ -74,9 +74,9 @@ type goResolver struct {
 	asts                  map[string]*goParsedFile    // full parses for typed-field resolution; nil value = unreadable
 	// sources holds the bytes the parse step already read, by file path. A file
 	// found here is not opened again; any other file is read from disk through
-	// readRepoFilePrefix, as before. Only a caller that ingested the files hands
-	// them over (BuildOpts.Sources), and ingest never reads a symlink or special
-	// file, which is the policy the disk read enforces.
+	// readRepoFilePrefix (confined, regular files only), as before. Reusing the
+	// parse step's bytes adds no read of a repo-controlled path and keeps the
+	// header consistent with the symbols parsed from the same bytes.
 	sources map[string][]byte
 }
 
