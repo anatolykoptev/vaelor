@@ -181,7 +181,7 @@ func handleUnderstand(ctx context.Context, input UnderstandInput, deps analyze.D
 	// pointer travel in _meta (and as JSON fields), and the wrapper delivers
 	// the provenance envelope in _meta too (renderLadderJSON, issue #975).
 	declareJSONDocument(ctx)
-	body, meta := renderLadderJSON(ladder, "understand", outputDir, budget)
+	body, meta := renderLadderJSON(ladder, "understand", outputDir, budget, input.Compact)
 	if input.MaxBytes > 0 {
 		body = mcpmeta.MarkBudgetApplied(body)
 	}

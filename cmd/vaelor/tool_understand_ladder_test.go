@@ -1088,6 +1088,9 @@ func TestUnderstand_Compact_TinyBudget_CompleteJSON(t *testing.T) {
 				if name == "" {
 					t.Fatalf("spill access lost: %#v", res.Meta)
 				}
+				if text := textContentOf(t, res); !strings.Contains(text, name) || !strings.Contains(text, "read_output(") || strings.Contains(text, outputDir) {
+					t.Errorf("want only the short retrieval hint in compact text: %s", text)
+				}
 				if _, err := os.Stat(outputDir + "/" + name); err != nil {
 					t.Fatalf("spill file must exist: %v", err)
 				}

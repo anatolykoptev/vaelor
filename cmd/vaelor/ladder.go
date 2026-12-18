@@ -156,7 +156,7 @@ const jsonLadderFloor = 320
 // not fit is returned whole and logged). The invariants of renderLadder hold:
 // the full rendering is built once, the spill fires when the ladder condensed,
 // and the returned body never exceeds budget on the normal path.
-func renderLadderJSON(ladder mcpmeta.Ladder, toolName, outputDir string, budget int) (string, mcp.Meta) {
+func renderLadderJSON(ladder mcpmeta.Ladder, toolName, outputDir string, budget int, compact bool) (string, mcp.Meta) {
 	noteReserve := 0
 	for i, r := range ladder {
 		if n := len(condensedField(i+1, len(ladder), r.Name)); n > noteReserve {
@@ -165,8 +165,8 @@ func renderLadderJSON(ladder mcpmeta.Ladder, toolName, outputDir string, budget 
 	}
 	pickBudget := budget - noteReserve
 	if outputDir != "" {
-		maxPath := len(outputDir) + 1 + len(toolName+"_"+strings.Repeat("9", 20)+".txt")
-		spillReserve := len(fullResultField(math.MaxInt, strings.Repeat("x", maxPath)))
+		maxPath := filepath.Join(outputDir, toolName+"_"+strings.Repeat("9", 20)+".txt")
+		spillReserve := len(fullResultField(math.MaxInt, maxPath, compact))
 		if pickBudget-spillReserve >= jsonLadderFloor {
 			pickBudget -= spillReserve
 		}
@@ -194,7 +194,7 @@ func renderLadderJSON(ladder mcpmeta.Ladder, toolName, outputDir string, budget 
 	meta["full_result"] = map[string]any{
 		"name": filepath.Base(path), "path": path, "chars": len(full), "hint": fileSaveNote(len(full), path),
 	}
-	if field := fullResultField(len(full), path); len(body)+len(field) <= budget {
+	if field := fullResultField(len(full), path, compact); len(body)+len(field) <= budget {
 		body = injectJSONField(body, field)
 	}
 	return body, meta
@@ -206,7 +206,10 @@ func condensedField(i, n int, name string) string {
 }
 
 // fullResultField is the `,"full_result":"<spill note>"` JSON member.
-func fullResultField(charCount int, path string) string {
+func fullResultField(charCount int, path string, compact bool) string {
+	if compact {
+		return jsonStringField("full_result", fmt.Sprintf("read_output(name=%q)", filepath.Base(path)))
+	}
 	return jsonStringField("full_result", fileSaveNote(charCount, path))
 }
 
