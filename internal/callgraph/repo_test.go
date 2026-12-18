@@ -1614,7 +1614,13 @@ func TestLiveWorktreeEdits(t *testing.T) {
 	}
 	write(file, "original")
 	load("original", true)
+	if !ReadyForBuild(TraceRepoInput{Root: root}) {
+		t.Error("review gate did not recognize the cached live graph")
+	}
 	write(file, "replaced")
+	if ReadyForBuild(TraceRepoInput{Root: root}) {
+		t.Error("review gate accepted a graph from before the edit")
+	}
 	load("original", false)
 	load("replaced", true)
 	extra := filepath.Join(root, "extra.py")

@@ -26,7 +26,11 @@ var prefetchGroup singleflight.Group
 // means the call would hold the MCP request for the whole build, so they
 // answer with a building status and Prefetch instead (issue #905).
 func ReadyForBuild(input TraceRepoInput) bool {
-	_, _, ok := cgCache.getWithAt(cgCacheKey(input), input.Root)
+	key, err := liveCacheKey(context.Background(), input)
+	if err != nil {
+		return false
+	}
+	_, _, ok := cgCache.getWithAt(key, input.Root)
 	return ok
 }
 
@@ -36,6 +40,8 @@ func ReadyForBuild(input TraceRepoInput) bool {
 // half-warm; failures and panics are logged, never propagated — a later
 // call simply sees the cache still cold and re-arms the prefetch.
 func Prefetch(input TraceRepoInput) {
+	// Coalesce by scope even during edits. BuildFromRepo stamps the revision
+	// in the background, and ReadyForBuild checks that stamp on each retry.
 	// DoChan runs the build detached; duplicate keys join the in-flight
 	// call and their channel is simply discarded — callers never wait on
 	// the result, the gate already answered them "building".
