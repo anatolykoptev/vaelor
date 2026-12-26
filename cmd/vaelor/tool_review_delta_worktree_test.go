@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +19,7 @@ import (
 	"github.com/anatolykoptev/vaelor/internal/analyze"
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
 	"github.com/anatolykoptev/vaelor/internal/mcpmeta"
+	"github.com/anatolykoptev/vaelor/internal/oxcodes"
 )
 
 // deltaTestGitRepo builds a temp git repo with a main branch and a feature
@@ -267,5 +271,47 @@ func TestDeltaAnalysisRootExcludesLocalEdits(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+func TestReviewDeltaPolicyAndQualityUseCommittedTree(t *testing.T) {
+	dir := deltaTestGitRepo(t)
+	deltaGit(t, dir, "checkout", "feature")
+	commitDeltaFile(t, dir, ".go-code.yaml", "rules:\n  forbidden_imports:\n    - pattern: unsafe\n      reason: test rule\n")
+	const source = "package main\nimport _ \"unsafe\"\nfunc CommittedOnly() {}\n"
+	commitDeltaFile(t, dir, "sample.go", source)
+	if err := os.WriteFile(filepath.Join(dir, "sample.go"), []byte("package main\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOCODE_DEFAULT_POLICY", "")
+	saved := reviewDeltaBuildFromRepo
+	t.Cleanup(func() { reviewDeltaBuildFromRepo = saved })
+	reviewDeltaBuildFromRepo = func(context.Context, callgraph.TraceRepoInput) (*callgraph.CallGraph, error) {
+		return &callgraph.CallGraph{Tier: "basic"}, nil
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/dataflow/analyze" {
+			var in oxcodes.DataflowInput
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+				t.Error(err)
+				http.Error(w, "request", http.StatusBadRequest)
+				return
+			}
+			got, err := os.ReadFile(filepath.Join(in.Root, "sample.go"))
+			if err != nil || string(got) != source {
+				t.Errorf("quality read %q instead of committed source: %v", got, err)
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer srv.Close()
+	res, err := runReviewDelta(t.Context(), ReviewDeltaInput{Repo: dir, Base: "main", Head: "HEAD", Language: "go"}, analyze.Deps{OxCodes: oxcodes.NewClient(srv.URL)}, nil, "", deltaCLI)
+	if err != nil || res.IsError {
+		t.Fatalf("review: %v %v", res, err)
+	}
+	out := textContentOf(t, res)
+	if !strings.Contains(out, "policy:forbidden_import sample.go:2") || !strings.Contains(out, "<dataflow") {
+		t.Fatalf("missing committed policy or dataflow: %s", out)
 	}
 }

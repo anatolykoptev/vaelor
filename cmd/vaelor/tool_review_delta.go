@@ -238,7 +238,8 @@ func runReviewDelta(ctx context.Context, input ReviewDeltaInput, deps analyze.De
 		return errResult(fmt.Sprintf("delta review: %s", err)), nil
 	}
 
-	findings := applyPolicy(ctx, root, result)
+	// Policy files and quality probes must see the same revision as the graph.
+	findings := applyPolicy(ctx, analysisRoot, result)
 	for _, f := range findings {
 		result.Risk.Flags = append(result.Risk.Flags, fmt.Sprintf("policy:%s %s:%d %s", f.Rule, f.Path, f.Line, f.Message))
 	}
@@ -246,7 +247,7 @@ func runReviewDelta(ctx context.Context, input ReviewDeltaInput, deps analyze.De
 	annotateDeltaRemovals(ctx, root, graphStore, result)
 
 	resp := buildDeltaXML(result)
-	resp.Quality = collectQualitySignals(ctx, root, input.Language, deps.OxCodes, localOnly)
+	resp.Quality = collectQualitySignals(ctx, analysisRoot, input.Language, deps.OxCodes, localOnly)
 	oxred.linkExecutions(result.ExecutionMatches)
 	resp.OxRed = oxred
 
@@ -441,12 +442,12 @@ func tryHeadWorktree(ctx context.Context, root, headRef string) (wt *review.PRWo
 	headSHA, err := resolveRef(ctx, root, headRef)
 	if err != nil {
 		return nil, false, "note: could not resolve head=" + headRef + " for worktree (" + err.Error() +
-			"); impact and static test links reflect the current working tree — use review_pr for a full no-checkout branch review"
+			"); impact, static test links, policy and quality reflect the current working tree — use review_pr for a full no-checkout branch review"
 	}
 	curSHA, err := review.GitExec(ctx, root, "rev-parse", "HEAD")
 	if err != nil {
 		return nil, false, "note: could not resolve checkout HEAD (" + err.Error() +
-			"); impact and static test links reflect the current working tree — use review_pr for a full no-checkout branch review"
+			"); impact, static test links, policy and quality reflect the current working tree — use review_pr for a full no-checkout branch review"
 	}
 	if strings.TrimSpace(headSHA) == strings.TrimSpace(curSHA) {
 		// A matching SHA says nothing about files on disk. Include ignored
@@ -459,7 +460,7 @@ func tryHeadWorktree(ctx context.Context, root, headRef string) (wt *review.PRWo
 	wt, err = review.CreatePRWorktree(ctx, root, strings.TrimSpace(headSHA))
 	if err != nil {
 		return nil, false, "note: head=" + headRef + " worktree creation failed (" + err.Error() +
-			"); impact and static test links reflect the current working tree — use review_pr for a full no-checkout branch review"
+			"); impact, static test links, policy and quality reflect the current working tree — use review_pr for a full no-checkout branch review"
 	}
 	return wt, true, ""
 }
