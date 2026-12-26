@@ -17,6 +17,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
+// LiveWorktree reports whether this process works on saved editor changes.
+func LiveWorktree() bool { return os.Getenv("VAELOR_LIVE_WORKTREE") == "1" }
+
 // Refusal reasons: a bounded label set for vaelor_repo_file_refused_total.
 const (
 	ReasonNotRegular = "not_regular"

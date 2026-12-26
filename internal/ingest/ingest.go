@@ -7,11 +7,11 @@ import (
 	"context"
 	"io/fs"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/anatolykoptev/vaelor/internal/fsutil"
 	"github.com/anatolykoptev/vaelor/internal/parser"
 )
 
@@ -108,7 +108,7 @@ func effectiveMaxFiles(optsMaxFiles int) int {
 
 // LiveWorktree enables request-time discovery of saved edits and new files.
 // A local editor session has no external indexer to invalidate its caches.
-func LiveWorktree() bool { return os.Getenv("VAELOR_LIVE_WORKTREE") == "1" }
+func LiveWorktree() bool { return fsutil.LiveWorktree() }
 
 // IngestRepo walks a local repository directory and returns all source files
 // that match the given options.

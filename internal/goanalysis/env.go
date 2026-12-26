@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/anatolykoptev/vaelor/internal/fsutil"
 	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -74,7 +75,7 @@ const (
 // GoCacheDir lets editors share an existing cache. A missing external drive
 // must not cause Go to recreate the mount path on the internal disk.
 func GoCacheDir() string {
-	if os.Getenv("VAELOR_LIVE_WORKTREE") == "1" {
+	if fsutil.LiveWorktree() {
 		if dir := os.Getenv("GOCACHE"); filepath.IsAbs(dir) {
 			if st, err := os.Stat(dir); err == nil && st.IsDir() {
 				return dir
