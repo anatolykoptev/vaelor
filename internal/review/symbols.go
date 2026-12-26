@@ -167,7 +167,7 @@ func movableGo(s *parser.Symbol) bool {
 }
 
 func goDeclarationOf(c ChangedSymbol) goDeclaration {
-	return goDeclaration{dir: path.Dir(c.FileDiff.Path), testFile: langutil.IsTestFile(c.FileDiff.Path), symbolKey: keyOf(c.Symbol)}
+	return goDeclaration{dir: path.Dir(c.FileDiff.Path), testFile: isReviewTestFile(c.FileDiff.Path), symbolKey: keyOf(c.Symbol)}
 }
 
 // graphDeclaration finds sym among the call-graph symbols of its file,

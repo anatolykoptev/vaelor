@@ -233,6 +233,15 @@ func changedImpact(ctx context.Context, cg *callgraph.CallGraph, input DeltaInpu
 	return results, dedup(impacted)
 }
 
+// Go selects test files by suffix. A test_ prefix or a tests directory
+// does not exclude a declaration from the regular build.
+func isReviewTestFile(file string) bool {
+	if strings.HasSuffix(file, ".go") {
+		return strings.HasSuffix(file, "_test.go")
+	}
+	return langutil.IsTestFile(file)
+}
+
 // computeUntestedSymbols returns the names of changed PRODUCTION symbols that
 // have no detected test. Symbols defined in test files are excluded: a test
 // function or a test-only helper is not "untested production code", and
@@ -242,7 +251,7 @@ func computeUntestedSymbols(changed []ChangedSymbol, testedSet map[string]bool, 
 	var matches []ExecutionMatch
 	var out []string
 	for _, cs := range changed {
-		if cs.ChangeType == ChangeRemoved || langutil.IsTestFile(cs.Symbol.File) {
+		if cs.ChangeType == ChangeRemoved || isReviewTestFile(cs.Symbol.File) {
 			continue
 		}
 		// Evidence belongs to this declaration only. Never mutate the shared
@@ -281,7 +290,7 @@ func buildTestedSet(symbols []*parser.Symbol) map[string]bool {
 			// Only *_test.go symbols are test markers. A production symbol that
 			// merely starts with "Test"/"Example" (e.g. an ExampleConfig type)
 			// must not mark another symbol as tested.
-			if !langutil.IsTestFile(s.File) {
+			if !isReviewTestFile(s.File) {
 				break
 			}
 			for _, prefix := range []string{"Test_", "Test", "Benchmark", "Fuzz", "Example"} {
@@ -353,7 +362,7 @@ func enrichTestedSetViaOxCodes(ctx context.Context, oc *oxcodes.Client, root str
 			continue
 		}
 		for _, m := range resp.Matches {
-			if langutil.IsTestFile(m.File) {
+			if isReviewTestFile(m.File) {
 				testedSet[cs.Symbol.Name] = true
 				break
 			}

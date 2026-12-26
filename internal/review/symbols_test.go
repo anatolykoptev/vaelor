@@ -187,7 +187,7 @@ func TestDeltaReview_RejectsOptionLikeRef(t *testing.T) {
 
 func TestDeltaReviewMoveToTestFile(t *testing.T) {
 	const src = "package p\nfunc Helper(){}\n"
-	for _, paths := range [][2]string{{"p/a.go", "p/a_test.go"}, {"p/a_test.go", "p/a.go"}} {
+	for _, paths := range [][2]string{{"p/a.go", "p/a_test.go"}, {"p/a_test.go", "p/a.go"}, {"p/test_execution.go", "p/test_execution_test.go"}, {"p/tests/a_test.go", "p/tests/a.go"}} {
 		dir := revisionRepo(t, map[string]string{paths[0]: src}, map[string]string{paths[1]: src})
 		got := changeSet(t, reviewFeature(t, dir, &callgraph.CallGraph{}).ChangedSymbols)
 		if len(got) != 2 || got[paths[0]+" .Helper"] != ChangeRemoved || got[paths[1]+" .Helper"] != ChangeAdded {
