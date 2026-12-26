@@ -192,3 +192,21 @@ func TestConvertToEdges_MultiDocument(t *testing.T) {
 		t.Errorf("CalleeFile: got %q, want %q", e.CalleeFile, "a.go")
 	}
 }
+
+func TestConvertToEdges_TypedRanges(t *testing.T) {
+	const mainSym, greetSym = "go . testpkg main().", "go . testpkg greet()."
+	def := int32(sciplib.SymbolRole_Definition)
+	row := func(line int32) sciplib.Range {
+		return sciplib.Range{Start: sciplib.Position{Line: line}, End: sciplib.Position{Line: line, Character: 5}}
+	}
+	doc := &sciplib.Document{RelativePath: "main.go", Occurrences: []*sciplib.Occurrence{
+		{Symbol: mainSym, SymbolRoles: def, TypedRange: row(1).AsTypedRange(), Range: []int32{15, 2, 6}, TypedEnclosingRange: sciplib.Range{Start: row(1).Start, End: row(4).End}.AsTypedEnclosingRange()},
+		{Symbol: greetSym, SymbolRoles: def, TypedRange: row(8).AsTypedRange()},
+		{Symbol: greetSym, TypedRange: row(2).AsTypedRange()},
+		{Symbol: greetSym, TypedRange: row(6).AsTypedRange()},
+	}}
+	edges := gocodescip.ConvertToEdges(&gocodescip.Index{Documents: []*sciplib.Document{doc}})
+	if len(edges) != 1 || edges[0].CallerLine != 2 || edges[0].Line != 3 || edges[0].CalleeFile != "main.go" {
+		t.Fatalf("typed ranges: %+v", edges)
+	}
+}

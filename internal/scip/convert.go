@@ -10,10 +10,6 @@ import (
 // scipLineToOneBased converts a SCIP 0-indexed line to 1-indexed.
 const scipLineOffset uint32 = 1
 
-// minEnclosingRangeLen is the minimum length of an EnclosingRange to extract end line.
-// SCIP enclosing ranges: [startLine, startChar, endLine, endChar].
-const minEnclosingRangeLen = 4
-
 // ConvertToEdges converts a SCIP Index into a slice of TypedEdge call edges.
 // It performs two passes:
 //  1. Build a definition map (symbol → defInfo) and per-file function ranges.
@@ -61,10 +57,11 @@ func buildDefMap(docs []*sciplib.Document, symTables []map[string]*sciplib.Symbo
 			if sciplib.IsLocalSymbol(occ.Symbol) {
 				continue
 			}
-			if len(occ.Range) == 0 {
+			pos, ok := occ.SourceRange()
+			if !ok || pos.Start.Line < 0 {
 				continue
 			}
-			line := uint32(occ.Range[0]) + scipLineOffset //nolint:gosec // SCIP lines ≥ 0
+			line := uint32(pos.Start.Line) + scipLineOffset //nolint:gosec // SCIP lines ≥ 0
 			name := parseSymbolName(occ.Symbol)
 			if si, ok := symLookup[occ.Symbol]; ok && si.DisplayName != "" {
 				name = si.DisplayName
@@ -98,15 +95,16 @@ func buildFuncRanges(docs []*sciplib.Document, symTables []map[string]*sciplib.S
 			if !isFuncOcc(occ, symLookup) {
 				continue
 			}
-			if len(occ.Range) == 0 {
+			pos, ok := occ.SourceRange()
+			if !ok || pos.Start.Line < 0 {
 				continue
 			}
 			fr := funcRange{
 				Name:      defMap[occ.Symbol].Name,
-				StartLine: uint32(occ.Range[0]) + 1, //nolint:gosec
+				StartLine: uint32(pos.Start.Line) + 1, //nolint:gosec
 			}
-			if len(occ.EnclosingRange) >= minEnclosingRangeLen {
-				fr.EndLine = uint32(occ.EnclosingRange[2]) + scipLineOffset //nolint:gosec
+			if span, ok := occ.EnclosingSourceRange(); ok && span.End.Line >= pos.Start.Line {
+				fr.EndLine = uint32(span.End.Line) + scipLineOffset //nolint:gosec
 			}
 			funcs = append(funcs, fr)
 		}
@@ -140,11 +138,12 @@ func extractDocEdges(doc *sciplib.Document, defMap map[string]defInfo, funcRange
 		if sciplib.IsLocalSymbol(occ.Symbol) {
 			continue
 		}
-		if len(occ.Range) == 0 {
+		pos, ok := occ.SourceRange()
+		if !ok || pos.Start.Line < 0 {
 			continue
 		}
 
-		callLine := uint32(occ.Range[0]) + scipLineOffset //nolint:gosec
+		callLine := uint32(pos.Start.Line) + scipLineOffset //nolint:gosec
 		caller := enclosingFuncRange(ranges, callLine)
 		if caller == nil {
 			continue
@@ -250,8 +249,11 @@ func extractImplEdges(docs []*sciplib.Document, symTables []map[string]*sciplib.
 			}
 			line := uint32(0)
 			for _, occ := range doc.Occurrences {
-				if occ.Symbol == sym.Symbol && isDefinition(occ) && len(occ.Range) > 0 {
-					line = uint32(occ.Range[0]) + scipLineOffset
+				if occ.Symbol != sym.Symbol || !isDefinition(occ) {
+					continue
+				}
+				if pos, ok := occ.SourceRange(); ok && pos.Start.Line >= 0 {
+					line = uint32(pos.Start.Line) + scipLineOffset
 					break
 				}
 			}
@@ -290,11 +292,14 @@ func extractImplEdges(docs []*sciplib.Document, symTables []map[string]*sciplib.
 				name = parseSymbolName(sym.Symbol)
 			}
 			for _, occ := range doc.Occurrences {
-				if occ.Symbol == sym.Symbol && isDefinition(occ) && len(occ.Range) > 0 {
+				if occ.Symbol != sym.Symbol || !isDefinition(occ) {
+					continue
+				}
+				if pos, ok := occ.SourceRange(); ok && pos.Start.Line >= 0 {
 					td := typeDef{
 						Sym:  sym.Symbol,
 						Name: name,
-						Line: uint32(occ.Range[0]) + scipLineOffset,
+						Line: uint32(pos.Start.Line) + scipLineOffset,
 					}
 					typeDefsByFile[doc.RelativePath] = append(typeDefsByFile[doc.RelativePath], td)
 					break
@@ -334,10 +339,11 @@ func extractImplEdges(docs []*sciplib.Document, symTables []map[string]*sciplib.
 			if !isTrait {
 				continue
 			}
-			if len(occ.Range) == 0 {
+			pos, ok := occ.SourceRange()
+			if !ok || pos.Start.Line < 0 {
 				continue
 			}
-			traitLine := uint32(occ.Range[0]) + scipLineOffset
+			traitLine := uint32(pos.Start.Line) + scipLineOffset
 
 			// Find the nearest type def at or before the trait reference line.
 			bestIdx := -1
