@@ -23,7 +23,7 @@ builds:
           - CGO_ENABLED=1
           - CC=x86_64-linux-gnu-gcc
     ldflags:
-      - -s -w
+      - -s -w -X main.version={{ .Version }} -X main.buildSHA={{ .Commit }}
     goos:
       - linux
     goarch:
