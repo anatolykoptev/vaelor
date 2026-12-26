@@ -281,7 +281,10 @@ func prepareDeltaRange(ctx context.Context, input ReviewDeltaInput, root string,
 		oxred.Source, oxred.Trust = oxRedSourceLocal, "process"
 	}
 	// Never fetch missing refs as a side effect of a local review.
-	if localOnly && input.Head != "" && !strings.EqualFold(input.Head, "HEAD") {
+	if input.Head == "" {
+		input.Head = "HEAD"
+	}
+	if localOnly {
 		input.Head, err = localCommit(ctx, root, input.Head)
 		if err != nil {
 			return input, nil, fmt.Errorf("resolve local head: %w", err)
@@ -295,8 +298,8 @@ func prepareDeltaRange(ctx context.Context, input ReviewDeltaInput, root string,
 // impact. If checkout fails, keep the static diff and report the fallback.
 func deltaAnalysisRoot(ctx context.Context, root, head string) (string, string, func()) {
 	noop := func() {}
-	if head == "" || strings.EqualFold(head, "HEAD") {
-		return root, "", noop
+	if head == "" {
+		head = "HEAD"
 	}
 	wt, ok, note := tryHeadWorktree(ctx, root, head)
 	if !ok {
@@ -423,13 +426,13 @@ func boundTexts(items []string) []string {
 }
 
 // tryHeadWorktree resolves headRef to a SHA, compares it to the current
-// checkout HEAD, and — when they differ — creates an isolated worktree at
+// checkout HEAD, and unless the checkout is clean and identical, creates an isolated worktree at
 // headRef (mirroring review_pr's CreatePRWorktree) so tree-walking analysis
 // sees head's tree instead of the warm checkout.
 //
 // Returns:
 //   - (wt, true, "")  on success — caller MUST defer wt.Cleanup().
-//   - (nil, false, "")  when head equals the checkout (fast path: no worktree
+//   - (nil, false, "")  when head equals the clean checkout (fast path: no worktree
 //     needed, impacted symbols reflect head's tree via the live checkout).
 //   - (nil, false, note)  when the worktree could not be created (unknown ref,
 //     fetch failed, worktree add failed) — caller appends `note` to the
@@ -438,22 +441,25 @@ func tryHeadWorktree(ctx context.Context, root, headRef string) (wt *review.PRWo
 	headSHA, err := resolveRef(ctx, root, headRef)
 	if err != nil {
 		return nil, false, "note: could not resolve head=" + headRef + " for worktree (" + err.Error() +
-			"); impacted symbols reflect the current working tree — use review_pr for a full no-checkout branch review"
+			"); impact and static test links reflect the current working tree — use review_pr for a full no-checkout branch review"
 	}
 	curSHA, err := review.GitExec(ctx, root, "rev-parse", "HEAD")
 	if err != nil {
 		return nil, false, "note: could not resolve checkout HEAD (" + err.Error() +
-			"); impacted symbols reflect the current working tree — use review_pr for a full no-checkout branch review"
+			"); impact and static test links reflect the current working tree — use review_pr for a full no-checkout branch review"
 	}
 	if strings.TrimSpace(headSHA) == strings.TrimSpace(curSHA) {
-		// Checkout already at head — impacted symbols reflect head's tree via
-		// the live checkout. No worktree, no note.
-		return nil, false, ""
+		// A matching SHA says nothing about files on disk. Include ignored
+		// files too: a generated test can be visible to the graph walker.
+		status, statusErr := review.GitExec(ctx, root, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=normal", "--ignored=matching")
+		if statusErr == nil && status == "" {
+			return nil, false, ""
+		}
 	}
 	wt, err = review.CreatePRWorktree(ctx, root, strings.TrimSpace(headSHA))
 	if err != nil {
 		return nil, false, "note: head=" + headRef + " worktree creation failed (" + err.Error() +
-			"); impacted symbols reflect the current working tree — use review_pr for a full no-checkout branch review"
+			"); impact and static test links reflect the current working tree — use review_pr for a full no-checkout branch review"
 	}
 	return wt, true, ""
 }

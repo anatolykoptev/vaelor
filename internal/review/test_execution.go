@@ -24,6 +24,7 @@ type ExecutionMatch struct {
 	Start, End               uint32
 	Lines                    []int
 	Static, Applied          bool
+	trusted                  bool // Local evidence can identify gaps even for an existing static link.
 }
 
 // Go declarations can share a line separated by a semicolon. A line-only
@@ -33,33 +34,7 @@ type boundary struct {
 	line int
 }
 
-func sharedBoundaries(changed []ChangedSymbol, runs map[string][]TestExecution) map[boundary]bool {
-	if len(runs) == 0 {
-		return nil
-	}
-	seen := make(map[boundary]bool)
-	shared := make(map[boundary]bool)
-	for _, cs := range changed {
-		if cs.ChangeType == ChangeRemoved || len(runs[cs.FileDiff.Path]) == 0 {
-			continue
-		}
-		s := cs.Symbol
-		add := func(line int) {
-			key := boundary{cs.FileDiff.Path, line}
-			if seen[key] {
-				shared[key] = true
-			}
-			seen[key] = true
-		}
-		add(int(s.StartLine))
-		if s.EndLine != s.StartLine {
-			add(int(s.EndLine))
-		}
-	}
-	return shared
-}
-
-func matchExecutions(cs ChangedSymbol, runs []TestExecution, static bool, shared map[boundary]bool) []ExecutionMatch {
+func matchExecutions(cs ChangedSymbol, runs []TestExecution, static bool) []ExecutionMatch {
 	s := cs.Symbol
 	if len(runs) == 0 || s.Language != languageGo || (s.Kind != parser.KindFunction && s.Kind != parser.KindMethod) {
 		return nil
@@ -80,14 +55,17 @@ func matchExecutions(cs ChangedSymbol, runs []TestExecution, static bool, shared
 			// statement in this function must never create a link.
 			ranges := cs.FileDiff.LineRanges
 			i := sort.Search(len(ranges), func(i int) bool { return ranges[i].End >= n })
-			if i < len(ranges) && ranges[i].Start <= n && !shared[boundary{cs.FileDiff.Path, n}] {
+			if (cs.sharedStart && n == int(s.StartLine)) || (cs.sharedEnd && n == int(s.EndLine)) {
+				continue
+			}
+			if i < len(ranges) && ranges[i].Start <= n {
 				lines = append(lines, n)
 			}
 		}
 		if len(lines) > 0 {
 			matches = append(matches, ExecutionMatch{Unit: run.Unit, Test: run.Test,
 				File: cs.FileDiff.Path, Symbol: name, Start: s.StartLine, End: s.EndLine, Lines: lines,
-				Static: static, Applied: run.Resolve && !static})
+				Static: static, Applied: run.Resolve && !static, trusted: run.Resolve})
 		}
 	}
 	return matches
@@ -106,7 +84,7 @@ func matchedGaps(matches []ExecutionMatch, gaps map[string][]ExecutionGap) []str
 	seen := make(map[boundary]bool)
 	for _, m := range matches {
 		k := boundary{m.File, int(m.Start)}
-		if !m.Applied || seen[k] {
+		if !m.trusted || seen[k] {
 			continue
 		}
 		seen[k] = true

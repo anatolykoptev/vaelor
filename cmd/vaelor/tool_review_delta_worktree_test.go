@@ -246,3 +246,26 @@ func TestTryHeadWorktree_UnknownRef_FallbackWithNote(t *testing.T) {
 		t.Fatalf("fallback note should mention working-tree fallback; got %q", note)
 	}
 }
+
+func TestDeltaAnalysisRootExcludesLocalEdits(t *testing.T) {
+	dir := deltaTestGitRepo(t)
+	for _, name := range []string{"new_test.go", "main.go"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("package main\nfunc TestLocalOnly() {}\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, head := range []string{"", "HEAD", "main"} {
+			root, note, cleanup := deltaAnalysisRoot(t.Context(), dir, head)
+			data, err := os.ReadFile(filepath.Join(root, "main.go"))
+			_, testErr := os.Stat(filepath.Join(root, "new_test.go"))
+			cleanup()
+			if note != "" || err != nil || string(data) != "package main\nfunc main() {}\n" || !os.IsNotExist(testErr) {
+				t.Errorf("head=%q after editing %s: note=%q, main=%q err=%v, untracked test err=%v", head, name, note, data, err, testErr)
+			}
+		}
+		if name == "new_test.go" {
+			if err := os.Remove(filepath.Join(dir, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}

@@ -239,7 +239,6 @@ func changedImpact(ctx context.Context, cg *callgraph.CallGraph, input DeltaInpu
 // flagging it as such is noise that erodes trust in the review output. Removed
 // symbols need no test.
 func computeUntestedSymbols(changed []ChangedSymbol, testedSet map[string]bool, runs map[string][]TestExecution) ([]string, []ExecutionMatch) {
-	shared := sharedBoundaries(changed, runs)
 	var matches []ExecutionMatch
 	var out []string
 	for _, cs := range changed {
@@ -249,7 +248,7 @@ func computeUntestedSymbols(changed []ChangedSymbol, testedSet map[string]bool, 
 		// Evidence belongs to this declaration only. Never mutate the shared
 		// name-based set, since receivers and packages can share a name.
 		found := testedSet[cs.Symbol.Name]
-		for _, m := range matchExecutions(cs, runs[cs.FileDiff.Path], found, shared) {
+		for _, m := range matchExecutions(cs, runs[cs.FileDiff.Path], found) {
 			matches = append(matches, m)
 			found = found || m.Applied
 		}

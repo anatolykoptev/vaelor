@@ -184,3 +184,14 @@ func TestDeltaReview_RejectsOptionLikeRef(t *testing.T) {
 		t.Error("the ref reached git as an option")
 	}
 }
+
+func TestDeltaReviewMoveToTestFile(t *testing.T) {
+	const src = "package p\nfunc Helper(){}\n"
+	for _, paths := range [][2]string{{"p/a.go", "p/a_test.go"}, {"p/a_test.go", "p/a.go"}} {
+		dir := revisionRepo(t, map[string]string{paths[0]: src}, map[string]string{paths[1]: src})
+		got := changeSet(t, reviewFeature(t, dir, &callgraph.CallGraph{}).ChangedSymbols)
+		if len(got) != 2 || got[paths[0]+" .Helper"] != ChangeRemoved || got[paths[1]+" .Helper"] != ChangeAdded {
+			t.Errorf("move %v: %v", paths, got)
+		}
+	}
+}

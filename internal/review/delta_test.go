@@ -303,16 +303,38 @@ func TestDeltaReviewTestExecution(t *testing.T) {
 
 func TestDeltaReviewAmbiguousLine(t *testing.T) {
 	t.Parallel()
-	var changed []ChangedSymbol
+	var head []*parser.Symbol
 	for _, name := range []string{"One", "Two"} {
-		changed = append(changed, ChangedSymbol{
-			Symbol:   &parser.Symbol{Name: name, File: "a.go", Kind: parser.KindFunction, Language: "go", StartLine: 2, EndLine: 2},
-			FileDiff: FileDiff{Path: "a.go", LineRanges: []LineRange{{2, 2}}}, ChangeType: ChangeAdded,
-		})
+		head = append(head, &parser.Symbol{Name: name, File: "a.go", Kind: parser.KindFunction, Language: "go", StartLine: 2, EndLine: 2})
 	}
+	changed := diffFileSymbols(nil, head, FileDiff{Path: "a.go", LineRanges: []LineRange{{2, 2}}})
 	runs := map[string][]TestExecution{"a.go": {{Test: "TestOne", Unit: ".", Lines: []int{2}, Resolve: true}}}
 	missing, hits := computeUntestedSymbols(changed, nil, runs)
 	if len(hits) != 0 || len(missing) != 2 {
 		t.Fatalf("ambiguous line produced links: %+v, %v", hits, missing)
+	}
+}
+
+func TestDeltaReviewUnchangedNeighbour(t *testing.T) {
+	const file = "a.go"
+	sym := func(name, body string) *parser.Symbol {
+		return &parser.Symbol{Name: name, Body: body, File: file, Kind: parser.KindFunction, Language: "go", StartLine: 2, EndLine: 2}
+	}
+	other := sym("Two", "func Two(){}")
+	changed := diffFileSymbols([]*parser.Symbol{sym("One", "func One(){}"), other}, []*parser.Symbol{sym("One", "func One(){Two()}"), other}, FileDiff{Path: file, LineRanges: []LineRange{{2, 2}}})
+	missing, hits := computeUntestedSymbols(changed, nil, map[string][]TestExecution{file: {{Test: "TestOther", Lines: []int{2}, Resolve: true}}})
+	if len(changed) != 1 || len(missing) != 1 || missing[0] != "One" || len(hits) != 0 {
+		t.Fatalf("changed=%+v missing=%v hits=%v", changed, missing, hits)
+	}
+}
+
+func TestDeltaReviewStaticLinkKeepsTrustedGap(t *testing.T) {
+	cs := ChangedSymbol{Symbol: &parser.Symbol{Name: "One", File: "a.go", Kind: parser.KindFunction, Language: "go", StartLine: 2, EndLine: 4}, ChangeType: ChangeAdded, FileDiff: FileDiff{Path: "a.go", LineRanges: []LineRange{{2, 4}}}}
+	for _, trusted := range []bool{false, true} {
+		_, hits := computeUntestedSymbols([]ChangedSymbol{cs}, map[string]bool{"One": true}, map[string][]TestExecution{"a.go": {{Test: "TestOne", Lines: []int{3}, Resolve: trusted}}})
+		gaps := matchedGaps(hits, map[string][]ExecutionGap{"a.go": {{Line: 3, Kind: "surviving mutant"}}})
+		if len(hits) != 1 || hits[0].Applied || !hits[0].Static || (len(gaps) == 1) != trusted {
+			t.Fatalf("trusted=%t hits=%v gaps=%v", trusted, hits, gaps)
+		}
 	}
 }

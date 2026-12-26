@@ -23,9 +23,10 @@ const languageGo = "go"
 type ChangedSymbol struct {
 	// Symbol is the head declaration, or the base one for ChangeRemoved: its
 	// line numbers then refer to the base revision.
-	Symbol     *parser.Symbol
-	ChangeType ChangeType
-	FileDiff   FileDiff
+	Symbol                 *parser.Symbol
+	ChangeType             ChangeType
+	FileDiff               FileDiff
+	sharedStart, sharedEnd bool
 
 	// Flag is a non-fatal classification attached by the review pipeline when
 	// graph signals indicate something noteworthy (e.g. community_move, high_surprise).
@@ -63,6 +64,15 @@ func keyOf(s *parser.Symbol) symbolKey {
 // neighbouring edit moved them.
 func diffFileSymbols(base, head []*parser.Symbol, diff FileDiff) []ChangedSymbol {
 	earlier, removed := pairSymbols(base, head)
+	// Line coverage cannot distinguish adjacent declarations, including
+	// declarations whose bodies did not change in this revision.
+	boundaries := make(map[uint32]int)
+	for _, s := range head {
+		boundaries[s.StartLine]++
+		if s.EndLine != s.StartLine {
+			boundaries[s.EndLine]++
+		}
+	}
 	var out []ChangedSymbol
 	for _, h := range head {
 		b := earlier[h]
@@ -73,6 +83,10 @@ func diffFileSymbols(base, head []*parser.Symbol, diff FileDiff) []ChangedSymbol
 			// Languages parsed without a grammar carry no body: use the hunks.
 			out = append(out, ChangedSymbol{Symbol: h, ChangeType: ChangeModified, FileDiff: diff})
 		}
+	}
+	for i, c := range out {
+		out[i].sharedStart = boundaries[c.Symbol.StartLine] > 1
+		out[i].sharedEnd = boundaries[c.Symbol.EndLine] > 1
 	}
 	for _, b := range removed {
 		out = append(out, ChangedSymbol{Symbol: b, ChangeType: ChangeRemoved, FileDiff: diff})
@@ -108,7 +122,8 @@ func pairSymbols(base, head []*parser.Symbol) (map[*parser.Symbol]*parser.Symbol
 
 // goDeclaration identifies a Go declaration within its package directory.
 type goDeclaration struct {
-	dir string
+	dir      string
+	testFile bool
 	symbolKey
 }
 
@@ -152,7 +167,7 @@ func movableGo(s *parser.Symbol) bool {
 }
 
 func goDeclarationOf(c ChangedSymbol) goDeclaration {
-	return goDeclaration{dir: path.Dir(c.FileDiff.Path), symbolKey: keyOf(c.Symbol)}
+	return goDeclaration{dir: path.Dir(c.FileDiff.Path), testFile: langutil.IsTestFile(c.FileDiff.Path), symbolKey: keyOf(c.Symbol)}
 }
 
 // graphDeclaration finds sym among the call-graph symbols of its file,
