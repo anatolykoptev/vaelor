@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/anatolykoptev/go-kit/httputil"
 	"io"
 	"log/slog"
 	"net/http"
@@ -271,8 +272,8 @@ func (h *HTTPSparseEmbedder) EmbedSparse(ctx context.Context, texts []string) ([
 		defer func() {
 			if err := resp.Body.Close(); err != nil {
 				slog.Warn("http sparse: response body close failed",
-					slog.String("url", url),
-					slog.Any("error", err),
+					slog.String("url", httputil.ForLog(url)),
+					slog.Any("error", httputil.RedactErr(err)),
 				)
 			}
 		}()

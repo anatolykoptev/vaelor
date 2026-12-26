@@ -7,8 +7,6 @@ import (
 	"github.com/anatolykoptev/vaelor/internal/httputil"
 )
 
-const defaultTimeout = 30 * time.Second
-
 // Client is a lightweight HTTP client for the Jaeger query API.
 type Client struct {
 	httpClient *httputil.Client
@@ -18,12 +16,7 @@ type Client struct {
 // negative the default of 30 s is used. Trailing slashes are stripped from
 // baseURL so callers need not worry about double-slash paths.
 func NewClient(baseURL string, timeout time.Duration) *Client {
-	if timeout <= 0 {
-		timeout = defaultTimeout
-	}
-	return &Client{
-		httpClient: httputil.New(baseURL, httputil.WithTimeout(timeout)),
-	}
+	return &Client{httpClient: httputil.NewWithTimeout(baseURL, timeout)}
 }
 
 // getJSON performs a GET to path (relative to baseURL) and decodes the JSON

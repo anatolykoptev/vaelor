@@ -279,6 +279,7 @@ func enrichWithGoTypes(ctx context.Context, root string, cg *CallGraph, symbols 
 	// When typedCG is nil, the load succeeded with zero typed CALL edges — Tier
 	// stays "basic" for CALLS (honest), and IMPLEMENTS enrichment still runs.
 	cg.TypeRels = append(cg.TypeRels, ExtractGoImplements(ctx, root, lr)...)
+	cg.ExternalMethods = externalMethodSymbols(lr.ExternalMethods, cg.Symbols)
 	return cg
 }
 
@@ -450,6 +451,7 @@ func warmGoTypesCache(root string, symbols []*parser.Symbol, cacheKey string) {
 		// restores them.
 		upgraded.TypeRels = append(upgraded.TypeRels, ExtractGoImplements(ctx, root, lr)...)
 	}
+	upgraded.ExternalMethods = externalMethodSymbols(lr.ExternalMethods, upgraded.Symbols)
 	cgCache.set(cacheKey, upgraded, root)
 	setWarmDone(root)
 

@@ -50,32 +50,17 @@ func (h *kotlinHandler) MapCapture(captureName string, node *sitter.Node, source
 		// declarations (with an "interface" keyword child instead of "class").
 		// Disambiguate at MapCapture time so the tags query needs no separate pattern.
 		if kotlinIsInterface(node) {
-			return h.mapInterface(node, source)
+			return h.symbolFromIdentifier(node, firstChildOfType(node, "type_identifier"), source, KindInterface)
 		}
-		return h.mapClass(node, source)
+		return h.symbolFromIdentifier(node, firstChildOfType(node, "type_identifier"), source, KindClass)
 	case captureFunction:
-		return h.mapFunction(node, source)
+		return h.symbolFromIdentifier(node, firstChildOfType(node, "simple_identifier"), source, KindFunction)
 	case captureMethod:
-		return h.mapMethod(node, source)
+		return h.symbolFromIdentifier(node, firstChildOfType(node, "simple_identifier"), source, KindMethod)
 	case captureVar:
 		return h.mapVar(node, source)
 	case captureType:
-		return h.mapTypeAlias(node, source)
-	}
-	return nil
-}
-
-// kotlinNameNode finds the first child node with the given type string.
-// The Kotlin grammar (smacker/go-tree-sitter @ dd81d9e) defines FIELD_COUNT=0,
-// so named-field lookup via ChildByFieldName is unavailable; we scan children
-// by type instead.
-func kotlinNameNode(parent *sitter.Node, childType string) *sitter.Node {
-	count := int(parent.ChildCount())
-	for i := range count {
-		child := parent.Child(i)
-		if child != nil && child.Type() == childType {
-			return child
-		}
+		return h.symbolFromIdentifier(node, firstChildOfType(node, "type_identifier"), source, KindType)
 	}
 	return nil
 }
@@ -95,97 +80,12 @@ func kotlinIsInterface(node *sitter.Node) bool {
 	return false
 }
 
-func (h *kotlinHandler) mapClass(node *sitter.Node, source []byte) *Symbol {
-	nameNode := kotlinNameNode(node, "type_identifier")
-	if nameNode == nil {
-		return nil
-	}
-	return &Symbol{
-		Name:      nameNode.Content(source),
-		Kind:      KindClass,
-		Language:  "kotlin",
-		StartLine: node.StartPoint().Row + 1,
-		EndLine:   node.EndPoint().Row + 1,
-		Signature: extractSignature(node, source),
-	}
-}
-
-func (h *kotlinHandler) mapInterface(node *sitter.Node, source []byte) *Symbol {
-	nameNode := kotlinNameNode(node, "type_identifier")
-	if nameNode == nil {
-		return nil
-	}
-	return &Symbol{
-		Name:      nameNode.Content(source),
-		Kind:      KindInterface,
-		Language:  "kotlin",
-		StartLine: node.StartPoint().Row + 1,
-		EndLine:   node.EndPoint().Row + 1,
-		Signature: extractSignature(node, source),
-	}
-}
-
-func (h *kotlinHandler) mapFunction(node *sitter.Node, source []byte) *Symbol {
-	nameNode := kotlinNameNode(node, "simple_identifier")
-	if nameNode == nil {
-		return nil
-	}
-	return &Symbol{
-		Name:      nameNode.Content(source),
-		Kind:      KindFunction,
-		Language:  "kotlin",
-		StartLine: node.StartPoint().Row + 1,
-		EndLine:   node.EndPoint().Row + 1,
-		Signature: extractSignature(node, source),
-	}
-}
-
-func (h *kotlinHandler) mapMethod(node *sitter.Node, source []byte) *Symbol {
-	nameNode := kotlinNameNode(node, "simple_identifier")
-	if nameNode == nil {
-		return nil
-	}
-	return &Symbol{
-		Name:      nameNode.Content(source),
-		Kind:      KindMethod,
-		Language:  "kotlin",
-		StartLine: node.StartPoint().Row + 1,
-		EndLine:   node.EndPoint().Row + 1,
-		Signature: extractSignature(node, source),
-	}
-}
-
 func (h *kotlinHandler) mapVar(node *sitter.Node, source []byte) *Symbol {
 	// property_declaration: (variable_declaration (simple_identifier) ...) — drill one level.
-	varDecl := kotlinNameNode(node, "variable_declaration")
+	varDecl := firstChildOfType(node, "variable_declaration")
 	if varDecl == nil {
 		return nil
 	}
-	nameNode := kotlinNameNode(varDecl, "simple_identifier")
-	if nameNode == nil {
-		return nil
-	}
-	return &Symbol{
-		Name:      nameNode.Content(source),
-		Kind:      KindVar,
-		Language:  "kotlin",
-		StartLine: node.StartPoint().Row + 1,
-		EndLine:   node.EndPoint().Row + 1,
-		Signature: extractSignature(node, source),
-	}
-}
-
-func (h *kotlinHandler) mapTypeAlias(node *sitter.Node, source []byte) *Symbol {
-	nameNode := kotlinNameNode(node, "type_identifier")
-	if nameNode == nil {
-		return nil
-	}
-	return &Symbol{
-		Name:      nameNode.Content(source),
-		Kind:      KindType,
-		Language:  "kotlin",
-		StartLine: node.StartPoint().Row + 1,
-		EndLine:   node.EndPoint().Row + 1,
-		Signature: extractSignature(node, source),
-	}
+	nameNode := firstChildOfType(varDecl, "simple_identifier")
+	return h.symbolFromIdentifier(node, nameNode, source, KindVar)
 }

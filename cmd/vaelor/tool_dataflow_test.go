@@ -2,10 +2,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"encoding/xml"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
+	"github.com/anatolykoptev/vaelor/internal/mcpmeta"
 	"github.com/anatolykoptev/vaelor/internal/oxcodes"
 )
 
@@ -40,7 +45,7 @@ func TestDataflowFocus_PathDetection(t *testing.T) {
 			name:         "bare invalid enum no file_glob hint",
 			focus:        "performance",
 			wantIsError:  true,
-			wantSubstr:   "focus must be 'all', 'quality', or 'security'",
+			wantSubstr:   "focus must be 'all', 'quality', 'variables', or 'security'",
 			wantFileGlob: false,
 		},
 		{
@@ -89,5 +94,83 @@ func TestDataflowFocus_PathDetection(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDataflowVariableEvidence(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req oxcodes.DataflowInput
+		if r.URL.Path != "/dataflow/analyze" || json.NewDecoder(r.Body).Decode(&req) != nil || req.FileGlob != "p/*.go" || req.ExcludeGlob != "p/tmp.go" || req.MaxResults < 64 {
+			t.Errorf("wrong request %s %+v", r.URL.Path, req)
+		}
+		_, _ = w.Write([]byte(`{"files_analyzed":2,"package_variables_truncated":true,"package_variables":[{"name":"cfg","file":"p/a.go","line":2,"status":"cross_file","readers":[{"file":"p/b.go","line":7}]},{"name":"other","file":"p/a.go","line":4,"status":"partial"}]}`))
+	}))
+	defer srv.Close()
+	deps := analyze.Deps{OxCodes: oxcodes.NewClient(srv.URL)}
+	input := DataflowInput{Repo: t.TempDir(), Focus: "variables", Language: "go", FileGlob: "p/*.go", ExcludeGlob: "p/tmp.go", Limit: 1}
+	for i, want := range [][]string{{`status="cross_file"`, `<read file="p/b.go" line="7"`, `nextOffset="1"`, `truncated="true"`, `restricted="true"`}, {`name="other"`, `status="partial"`}} {
+		input.Offset = i
+		r, err := handleDataflow(t.Context(), input, deps, "")
+		if err != nil || r.IsError {
+			t.Fatalf("handler %v %v", r, err)
+		}
+		text := resultText(r)
+		for _, item := range want {
+			if !strings.Contains(text, item) {
+				t.Fatalf("missing %s in %s", item, text)
+			}
+		}
+		if strings.Contains(text, "<quality") || strings.Count(text, "<variable ") != 1 {
+			t.Fatal(text)
+		}
+	}
+}
+
+func TestDataflowPagesRespectByteBudget(t *testing.T) {
+	findings := make([]xmlQualityFinding, 16)
+	for i := range findings {
+		findings[i] = xmlQualityFinding{Line: i + 1, Message: strings.Repeat("<&", 13)}
+	}
+	offset := 0
+	for offset < len(findings) {
+		resp := xmlDataflowResponse{Dataflow: xmlDataflow{Quality: &xmlDfQuality{Count: len(findings), Findings: findings}}}
+		r, err := dataflowPage(resp, offset, len(findings), 1024, "")
+		if err != nil || r.IsError {
+			t.Fatalf("page %d failed: %v %v", offset, r, err)
+		}
+		text := mcpmeta.StripBudgetMarker(resultText(r))
+		var got xmlDataflowResponse
+		if len(text) > 1024 || xml.Unmarshal([]byte(text), &got) != nil || got.Dataflow.Quality == nil {
+			t.Fatal(text)
+		}
+		rows := got.Dataflow.Quality.Findings
+		if len(rows) == 0 || len(rows) == len(findings) {
+			t.Fatal("expected a nonempty partial page")
+		}
+		for _, row := range rows {
+			offset++
+			if row.Line != offset {
+				t.Fatalf("row %d after %d", row.Line, offset-1)
+			}
+		}
+		want := offset
+		if offset == len(findings) {
+			want = 0
+		}
+		if got.Dataflow.NextOffset != want {
+			t.Fatalf("nextOffset %d want %d", got.Dataflow.NextOffset, want)
+		}
+	}
+}
+
+func TestDataflowPartialXML(t *testing.T) {
+	resp := xmlDataflowResponse{Dataflow: xmlDataflow{Partial: true, PartialReason: "soft deadline", Quality: &xmlDfQuality{Count: 1, Findings: []xmlQualityFinding{{Line: 1}}}}}
+	res, err := dataflowPage(resp, 0, 1, 1024, "")
+	if err != nil || res.IsError {
+		t.Fatalf("partial: %v %v", err, res)
+	}
+	out := mcpmeta.StripBudgetMarker(resultText(res))
+	if !strings.Contains(out, `partial="true"`) || !strings.Contains(out, `retryAfterSeconds="30"`) || !strings.HasSuffix(out, ">") {
+		t.Fatal(out)
 	}
 }

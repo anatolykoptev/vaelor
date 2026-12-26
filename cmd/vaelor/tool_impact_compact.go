@@ -183,7 +183,7 @@ func compactOmittedListsNote(transitive, hidden int) string {
 	default:
 		return ""
 	}
-	return lists + " left out to fit the size budget; still counted in total_affected and the *_count fields"
+	return lists + " left out to fit the size budget; still counted in the *_count fields"
 }
 
 // renderImpactCompact runs the compact ladder for output and returns the

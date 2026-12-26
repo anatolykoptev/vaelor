@@ -9,6 +9,7 @@ import (
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
 	"github.com/anatolykoptev/vaelor/internal/graphx"
 	"github.com/anatolykoptev/vaelor/internal/oxcodes"
+	"github.com/anatolykoptev/vaelor/internal/parser"
 )
 
 // Blast radius classification thresholds.
@@ -27,16 +28,22 @@ type Options struct {
 	Language string           // optional: limit search to this language
 	Refs     graphx.CrossRefs // optional: enables TESTED_BY edge lookup
 	Repo     string           // required when Refs is set (repo key for graph queries)
+
+	// Target is the exact declaration from cg.Symbols to analyze. Nil resolves
+	// the symbol name to its first match.
+	Target *parser.Symbol
 }
 
 // AffectedSymbol represents a caller that would be affected by a change.
 type AffectedSymbol struct {
-	Name       string  `json:"name"`
-	File       string  `json:"file"`
-	Package    string  `json:"package"`
-	Distance   int     `json:"distance"`
-	Confidence float64 `json:"confidence"`
-	Community  int     `json:"community"`
+	// Caller preserves declaration identity for in-process consumers. File-only hits have none.
+	Caller     *parser.Symbol `json:"-" xml:"-"`
+	Name       string         `json:"name"`
+	File       string         `json:"file"`
+	Package    string         `json:"package"`
+	Distance   int            `json:"distance"`
+	Confidence float64        `json:"confidence"`
+	Community  int            `json:"community"`
 	// CallLine is the 1-based line of the edge that discovered this caller.
 	// For direct callers (Distance == 1) it is the call site of the target
 	// inside the caller's file; for transitive callers it is the call site
@@ -50,6 +57,9 @@ type AffectedSymbol struct {
 
 // Result is the output of an impact analysis.
 type Result struct {
+	// Target is the exact declaration used for caller traversal. File-only hits have none.
+	Target *parser.Symbol `json:"-" xml:"-"`
+
 	Symbol             string           `json:"symbol"`
 	Found              bool             `json:"found"`
 	DirectCallers      []AffectedSymbol `json:"direct_callers"`
@@ -74,7 +84,9 @@ const (
 
 // Analyze computes blast radius for changing the named symbol.
 // Uses reverse BFS from the target to find all callers.
-// When opts.OxCodes is set, also searches for hidden callers via string references.
+// When opts.OxCodes is set, also lists unconfirmed text references in
+// HiddenCallers. They never change TotalAffected, BlastRadius or RiskScore, so
+// the verdict is the same with and without ox-codes.
 func Analyze(ctx context.Context, cg *callgraph.CallGraph, symbolName string, opts Options) *Result {
 	if opts.MaxDepth <= 0 {
 		opts.MaxDepth = defaultMaxDepth
@@ -82,7 +94,10 @@ func Analyze(ctx context.Context, cg *callgraph.CallGraph, symbolName string, op
 
 	result := &Result{Symbol: symbolName}
 
-	target := findTarget(cg.Symbols, symbolName)
+	target := opts.Target
+	if target == nil {
+		target = findTarget(cg.Symbols, symbolName)
+	}
 	if target == nil {
 		// Fall through to file-level USES index for Astro components.
 		// symbolName may be a relative file path (e.g. "src/components/Breadcrumbs.astro").
@@ -99,6 +114,7 @@ func Analyze(ctx context.Context, cg *callgraph.CallGraph, symbolName string, op
 		return result
 	}
 	result.Found = true
+	result.Target = target
 
 	communityMap := buildCommunityMap(cg)
 	callerIndex := buildCallerIndex(cg.Edges)
@@ -107,8 +123,8 @@ func Analyze(ctx context.Context, cg *callgraph.CallGraph, symbolName string, op
 	result.TotalAffected = len(result.DirectCallers) + len(result.TransitiveCallers)
 
 	if opts.OxCodes != nil && opts.Root != "" {
-		result.HiddenCallers = FindHiddenCallers(ctx, opts.OxCodes, opts.Root, symbolName, opts.Language)
-		result.TotalAffected += len(result.HiddenCallers)
+		hidden := FindHiddenCallers(ctx, opts.OxCodes, opts.Root, symbolName, opts.Language)
+		result.HiddenCallers = dropConfirmedCalls(hidden, callerIndex[target], target.Name, opts.Root)
 	}
 
 	for pkg := range pkgSet {

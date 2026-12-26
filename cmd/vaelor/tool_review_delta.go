@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
 	"github.com/anatolykoptev/vaelor/internal/codegraph"
+	"github.com/anatolykoptev/vaelor/internal/ingest"
+	"github.com/anatolykoptev/vaelor/internal/mcpmeta"
 	"github.com/anatolykoptev/vaelor/internal/review"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -26,18 +30,25 @@ type ReviewDeltaInput struct {
 	Language        string `json:"language,omitempty" jsonschema:"Limit to files of this language (e.g. go, python)"`
 	ExcludeSnippets bool   `json:"exclude_snippets,omitempty" jsonschema:"Set true to omit source code snippets (included by default)"`
 	FullImpact      bool   `json:"full_impact,omitempty" jsonschema:"Set true to return the COMPLETE impacted_symbols list, uncapped. Default caps to the top maxReviewImpacted entries (ranked by impact distance ascending, then confidence descending) and marks the response truncated=true with the true total when more exist."`
+	OxRedReport     string `json:"oxred_report,omitempty" jsonschema:"Optional OxRed JSON report as inline text (not a path), max 4 MiB, for the same local checkout and commits. Shown as unverified in a separate oxred section; a stale or malformed report is marked unavailable. No tests are run."`
 }
 
 const (
-	defaultReviewDepth   = 2
-	maxReviewDepth       = 5
-	maxReviewOutputChars = 40_000 // ~10K tokens; backstop that drops snippets if still oversized
-	maxReviewImpacted    = 50     // default cap on impacted_symbols entries (see capImpactedSymbols)
+	deltaToolName      = "review_delta"
+	oxRedSourceLocal   = "local"
+	defaultReviewDepth = 2
+	maxReviewDepth     = 5
+	maxReviewImpacted  = 50 // default cap on impacted_symbols entries (see capImpactedSymbols)
+
+	// Limits of the condensed renderings (see renderDelta).
+	condensedReviewImpacted = 10
+	maxCondensedTexts       = 3
+	maxCondensedTextRunes   = 160
 )
 
-func registerReviewDelta(server *mcp.Server, _ Config, deps analyze.Deps, graphStore *codegraph.Store) {
+func registerReviewDelta(server *mcp.Server, cfg Config, deps analyze.Deps, graphStore *codegraph.Store) {
 	addTool(server, &mcp.Tool{
-		Name: "review_delta",
+		Name: deltaToolName,
 		Description: "Analyze changes between two git refs and compute differential impact. " +
 			"Returns changed files, changed symbols, impacted downstream symbols, " +
 			"untested changes, and risk guidance. " +
@@ -49,9 +60,11 @@ func registerReviewDelta(server *mcp.Server, _ Config, deps analyze.Deps, graphS
 			"tree with a note if the worktree can't be created). " +
 			"impacted_symbols is capped to the top " + fmt.Sprint(maxReviewImpacted) +
 			" entries by default (ranked by impact distance then confidence); " +
-			"set full_impact=true for the complete list.",
+			"set full_impact=true for the complete list. " +
+			"Pass oxred_report= (inline JSON) to show an existing OxRed run's test " +
+			"evidence next to the static review; no tests are run.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input ReviewDeltaInput) (*mcp.CallToolResult, error) {
-		return handleReviewDelta(ctx, input, deps, graphStore)
+		return handleReviewDelta(ctx, input, deps, graphStore, cfg.OutputDir)
 	})
 }
 
@@ -59,6 +72,9 @@ type xmlDeltaResponse struct {
 	XMLName xml.Name `xml:"response"`
 	Tool    string   `xml:"tool,attr"`
 	Tier    string   `xml:"tier,attr,omitempty"`
+
+	// Summary is set only when sections were dropped to fit the budget.
+	Summary *xmlDeltaSummary `xml:"summary,omitempty"`
 
 	ChangedFiles   []xmlChangedFile   `xml:"changed_files>file"`
 	ChangedSymbols []xmlChangedSymbol `xml:"changed_symbols>symbol"`
@@ -68,6 +84,8 @@ type xmlDeltaResponse struct {
 	// discriminating section (#765).
 	Untested []string `xml:"untested>symbol,omitempty"`
 	Risk     xmlRisk  `xml:"risk"`
+	// OxRed is set only by review_delta, when the caller supplied a report.
+	OxRed *xmlOxRed `xml:"oxred,omitempty"`
 	// ImpactedSymbols is deliberately the last large section: it is the most
 	// numerous and least discriminating, so a mid-response truncation drops
 	// its tail instead of evicting untested/risk.
@@ -78,6 +96,18 @@ type xmlDeltaResponse struct {
 	// Verdict is populated only by review_pr (via deriveVerdict); review_delta
 	// leaves it nil so omitempty suppresses the element for that tool.
 	Verdict *xmlVerdict `xml:"verdict,omitempty"`
+}
+
+// xmlDeltaSummary carries the true counts behind a condensed review.
+type xmlDeltaSummary struct {
+	Files     int `xml:"files,attr"`
+	Added     int `xml:"symbols_added,attr"`
+	Modified  int `xml:"symbols_modified,attr"`
+	Removed   int `xml:"symbols_removed,attr"`
+	Impacted  int `xml:"impacted,attr"`
+	Untested  int `xml:"untested,attr"`
+	Snippets  int `xml:"snippets,attr"`
+	RiskFlags int `xml:"risk_flags,attr"`
 }
 
 type xmlWarnings struct {
@@ -135,7 +165,28 @@ type xmlSnippet struct {
 	Code   xmlCDATA `xml:"code"`
 }
 
-func handleReviewDelta(ctx context.Context, input ReviewDeltaInput, deps analyze.Deps, graphStore *codegraph.Store) (*mcp.CallToolResult, error) {
+func handleReviewDelta(ctx context.Context, input ReviewDeltaInput, deps analyze.Deps, graphStore *codegraph.Store, outputDir string) (*mcp.CallToolResult, error) {
+	return runReviewDelta(ctx, input, deps, graphStore, outputDir, deltaMCP)
+}
+
+type deltaMode uint8
+
+const (
+	deltaMCP deltaMode = iota
+	deltaCLI
+	deltaOxRedCLI
+)
+
+// A one-shot CLI request builds synchronously and keeps dependency metadata
+// local. MCP retains its background graph gate and can only import reports.
+func runReviewDelta(ctx context.Context, input ReviewDeltaInput, deps analyze.Deps, graphStore *codegraph.Store, outputDir string, mode deltaMode) (*mcp.CallToolResult, error) {
+	localOnly := mode != deltaMCP || ingest.LiveWorktree()
+	if localOnly {
+		outputDir = ""
+		if !filepath.IsAbs(input.Repo) {
+			return errResult("review_delta requires a local absolute path in live mode"), nil
+		}
+	}
 	if input.Repo == "" {
 		return errResult("repo is required"), nil
 	}
@@ -146,37 +197,28 @@ func handleReviewDelta(ctx context.Context, input ReviewDeltaInput, deps analyze
 	}
 	defer cleanup()
 
+	input, oxred, err := prepareDeltaRange(ctx, input, root, deps.PathMappings, mode, localOnly)
+	if err != nil {
+		return errResult(err.Error()), nil
+	}
+
 	depth := input.Depth
 	if depth <= 0 {
 		depth = defaultReviewDepth
 	}
-	if depth > maxReviewDepth {
-		depth = maxReviewDepth
-	}
+	depth = min(depth, maxReviewDepth)
 
-	// Tree-walking root for the call-graph/impact stage. When head is set and
-	// points at a different tree than the current checkout, build an isolated
-	// worktree at head (mirror review_pr's CreatePRWorktree) so impacted
-	// symbols reflect head's tree, not the warm checkout. The base..head diff
-	// stays against `root` (it resolves git refs, not files). Falls back to the
-	// live checkout with an honest note when the worktree can't be created —
-	// degrade, don't crash.
-	analysisRoot := root
-	var fallbackNote string
-	if headRef := input.Head; headRef != "" && !strings.EqualFold(headRef, "HEAD") {
-		wt, ok, note := tryHeadWorktree(ctx, root, headRef)
-		if ok {
-			defer wt.Cleanup()
-			analysisRoot = wt.Path
-		} else if note != "" {
-			fallbackNote = note
+	analysisRoot, fallbackNote, cleanupAnalysis := deltaAnalysisRoot(ctx, root, input.Head)
+	defer cleanupAnalysis()
+
+	if mode == deltaMCP {
+		if status := gateDeltaCallGraph(deltaToolName, input.Repo, root, analysisRoot, input.Language); status != nil {
+			return status, nil
 		}
 	}
 
-	if status := gateDeltaCallGraph("review_delta", input.Repo, root, analysisRoot, input.Language); status != nil {
-		return status, nil
-	}
-
+	// Without a tree at head on disk, head line numbers would cut the wrong code.
+	includeSnippets := !input.ExcludeSnippets && fallbackNote == ""
 	result, err := review.DeltaReview(ctx, review.DeltaInput{
 		Root:             root,
 		AnalysisRoot:     analysisRoot,
@@ -185,40 +227,29 @@ func handleReviewDelta(ctx context.Context, input ReviewDeltaInput, deps analyze
 		Head:             input.Head,
 		Depth:            depth,
 		Language:         input.Language,
-		IncludeSnippets:  !input.ExcludeSnippets,
+		IncludeSnippets:  includeSnippets,
 		OxCodes:          deps.OxCodes,
 		PathRewrite:      makePathRewrite(deps.PathMappings),
 		BuildCallGraph:   reviewDeltaBuildFromRepo,
+		Executions:       oxred.executions(),
+		ExecutionGaps:    oxred.executionGaps(),
 	})
 	if err != nil {
 		return errResult(fmt.Sprintf("delta review: %s", err)), nil
 	}
 
-	findings := applyPolicy(ctx, root, result)
+	// Policy files and quality probes must see the same revision as the graph.
+	findings := applyPolicy(ctx, analysisRoot, result)
 	for _, f := range findings {
 		result.Risk.Flags = append(result.Risk.Flags, fmt.Sprintf("policy:%s %s:%d %s", f.Rule, f.Path, f.Line, f.Message))
 	}
 
-	// Annotate removed symbols with dead_code_score when available.
-	if graphStore != nil {
-		for i := range result.ChangedSymbols {
-			s := &result.ChangedSymbols[i]
-			if s.ChangeType != review.ChangeRemoved {
-				continue
-			}
-			if s.Symbol == nil {
-				continue
-			}
-			score, ok := graphStore.LoadDeadCodeScore(ctx, root, s.Symbol.Name, s.Symbol.File)
-			if ok && score > 0.25 {
-				s.DeadCodeScore = score
-				s.DeadCodeNote = fmt.Sprintf("CE dead-code probability %.0f%% — likely safe to remove", float64(score)*100)
-			}
-		}
-	}
+	annotateDeltaRemovals(ctx, root, graphStore, result)
 
 	resp := buildDeltaXML(result)
-	resp.Quality = collectQualitySignals(ctx, root, input.Language, deps.OxCodes)
+	resp.Quality = collectQualitySignals(ctx, analysisRoot, input.Language, deps.OxCodes, localOnly)
+	oxred.linkExecutions(result.ExecutionMatches)
+	resp.OxRed = oxred
 
 	// Compact-by-default: cap impacted_symbols to the top maxReviewImpacted
 	// entries (ranked, not a source-order prefix) unless the caller explicitly
@@ -227,26 +258,6 @@ func handleReviewDelta(ctx context.Context, input ReviewDeltaInput, deps analyze
 	// entries, not by risk/summary data (#391).
 	resp.ImpactedSymbols = capImpactedSymbols(resp.ImpactedSymbols.Symbols, maxReviewImpacted, input.FullImpact)
 
-	data, err := xml.Marshal(resp)
-	if err != nil {
-		return errResult(fmt.Sprintf("marshal: %s", err)), nil
-	}
-	out := string(data)
-
-	// Defensive backstop: impacted_symbols is already bounded above, but a
-	// caller-requested full_impact=true on a huge changeset — combined with
-	// source snippets — can still overflow the token ceiling. Dropping
-	// snippets is the last lever; it no longer needs to touch impacted_symbols,
-	// which always carries an honest total/shown/truncated.
-	if len(out) > maxReviewOutputChars && len(resp.Snippets) > 0 {
-		resp.Snippets = nil
-		data, err = xml.Marshal(resp)
-		if err != nil {
-			return errResult(fmt.Sprintf("marshal: %s", err)), nil
-		}
-		out = string(data)
-	}
-
 	// When head differed from the checkout AND we could not build a worktree
 	// at head, impacted symbols reflect the live working tree (not head's).
 	// Surface that honestly so an agent never mistakes the blast radius for
@@ -254,20 +265,175 @@ func handleReviewDelta(ctx context.Context, input ReviewDeltaInput, deps analyze
 	// or head was unset), no note is needed — the impact stage already
 	// reflects head's tree.
 	if fallbackNote != "" {
-		out += "\n" + fallbackNote
+		if resp.Warnings == nil {
+			resp.Warnings = &xmlWarnings{}
+		}
+		resp.Warnings.Items = append(resp.Warnings.Items, fallbackNote)
 	}
 
-	return textResult(out), nil
+	return textResult(renderDelta(resp, outputDir)), nil
+}
+
+func prepareDeltaRange(ctx context.Context, input ReviewDeltaInput, root string, mappings []analyze.PathMapping, mode deltaMode, localOnly bool) (ReviewDeltaInput, *xmlOxRed, error) {
+	var err error
+	// Must precede every use of input.Base and input.Head: it pins them.
+	input, oxred := adaptOxRedReport(ctx, input, root, mappings)
+	if mode == deltaOxRedCLI && oxred != nil && oxred.Status == "available" {
+		oxred.Source, oxred.Trust = oxRedSourceLocal, "process"
+	}
+	// Never fetch missing refs as a side effect of a local review.
+	if input.Head == "" {
+		input.Head = "HEAD"
+	}
+	if localOnly {
+		input.Head, err = localCommit(ctx, root, input.Head)
+		if err != nil {
+			return input, nil, fmt.Errorf("resolve local head: %w", err)
+		}
+	}
+
+	return input, oxred, nil
+}
+
+// Compare refs in the original checkout, but walk the tree at head for
+// impact. If checkout fails, keep the static diff and report the fallback.
+func deltaAnalysisRoot(ctx context.Context, root, head string) (string, string, func()) {
+	noop := func() {}
+	if head == "" {
+		head = "HEAD"
+	}
+	wt, ok, note := tryHeadWorktree(ctx, root, head)
+	if !ok {
+		return root, note, noop
+	}
+	return wt.Path, "", func() { wt.Cleanup() }
+}
+
+func annotateDeltaRemovals(ctx context.Context, root string, graphStore *codegraph.Store, result *review.DeltaResult) {
+	if graphStore == nil {
+		return
+	}
+	for i := range result.ChangedSymbols {
+		s := &result.ChangedSymbols[i]
+		if s.ChangeType != review.ChangeRemoved || s.Symbol == nil {
+			continue
+		}
+		// The graph stores repo-relative files.
+		score, ok := graphStore.LoadDeadCodeScore(ctx, root, s.Symbol.Name, s.FileDiff.Path)
+		if ok && score > 0.25 {
+			s.DeadCodeScore = score
+			s.DeadCodeNote = fmt.Sprintf("CE dead-code probability %.0f%%", float64(score)*100)
+		}
+	}
+}
+
+// renderDelta fits the review into the response budget. Each rung is a complete
+// XML document that drops the least decision-relevant sections first and states
+// the true counts in <summary>; a condensed review is saved in full to
+// outputDir, with a read_output pointer after the document.
+func renderDelta(resp xmlDeltaResponse, outputDir string) string {
+	summary := summarizeDelta(resp)
+	condensed := func(name string, shape func(*xmlDeltaResponse)) mcpmeta.Rung {
+		return mcpmeta.Rung{Name: name, Render: func() string {
+			d := resp
+			d.Summary = summary
+			d.Snippets = nil
+			shape(&d)
+			return xmlMarshalFragment(d)
+		}}
+	}
+	impact := func(limit int) func(*xmlDeltaResponse) {
+		return func(d *xmlDeltaResponse) {
+			d.Quality = nil
+			d.OxRed = trimOxRed(d.OxRed, condensedOxRedTests, condensedOxRedFiles)
+			d.ImpactedSymbols = trimImpacted(d.ImpactedSymbols, limit)
+		}
+	}
+	outline := func(d *xmlDeltaResponse) {
+		impact(0)(d)
+		d.ChangedSymbols, d.Untested = nil, nil
+		d.Risk.Flags = boundTexts(d.Risk.Flags)
+		d.Risk.Suggestions = nil
+		if d.Warnings != nil {
+			d.Warnings = &xmlWarnings{Items: boundTexts(d.Warnings.Items)}
+		}
+	}
+	counts := func(d *xmlDeltaResponse) {
+		outline(d)
+		d.ChangedFiles = nil
+	}
+	ladder := mcpmeta.Ladder{
+		{Name: rungFull, Render: func() string { return xmlMarshalFragment(resp) }},
+		condensed("without snippets", func(*xmlDeltaResponse) {}),
+	}
+	if resp.OxRed != nil && resp.OxRed.PerTest != nil && len(resp.OxRed.PerTest.Hits) > condensedOxRedTests {
+		// A single test can reach many changed functions. Try keeping all
+		// execution links before applying the shorter test-name limit.
+		ladder = append(ladder, condensed("test executions", func(d *xmlDeltaResponse) {
+			impact(condensedReviewImpacted)(d)
+			d.OxRed.PerTest = resp.OxRed.PerTest
+		}))
+	}
+	ladder = append(ladder,
+		condensed("closest impact", impact(condensedReviewImpacted)),
+		condensed("changes and risk", impact(0)),
+		condensed("changed files", outline),
+		condensed(rungCounts, counts),
+	)
+	if resp.OxRed != nil {
+		// Long test names must not push the document into a mid-XML cut.
+		ladder = append(ladder, condensed("counts without test names", func(d *xmlDeltaResponse) {
+			counts(d)
+			d.OxRed = trimOxRed(d.OxRed, 0, 0)
+		}))
+	}
+	return renderLadder(ladder, resp.Tool, outputDir, mcpmeta.DefaultBudget)
+}
+
+// summarizeDelta counts what the full review holds.
+func summarizeDelta(resp xmlDeltaResponse) *xmlDeltaSummary {
+	s := &xmlDeltaSummary{
+		Files: len(resp.ChangedFiles), Impacted: resp.ImpactedSymbols.Total,
+		Untested: len(resp.Untested), Snippets: len(resp.Snippets), RiskFlags: len(resp.Risk.Flags),
+	}
+	for _, c := range resp.ChangedSymbols {
+		switch review.ChangeType(c.ChangeType) {
+		case review.ChangeAdded:
+			s.Added++
+		case review.ChangeModified:
+			s.Modified++
+		case review.ChangeRemoved:
+			s.Removed++
+		}
+	}
+	return s
+}
+
+// trimImpacted shortens an already ranked list, keeping its true Total.
+func trimImpacted(l xmlImpactedList, limit int) xmlImpactedList {
+	if l.Shown > limit {
+		l.Symbols, l.Shown, l.Truncated = l.Symbols[:limit], limit, true
+	}
+	return l
+}
+
+// boundTexts keeps the first few free-text items, each cut to a short line.
+func boundTexts(items []string) []string {
+	out := make([]string, 0, maxCondensedTexts)
+	for _, item := range items[:min(len(items), maxCondensedTexts)] {
+		out = append(out, truncateRunes(item, maxCondensedTextRunes))
+	}
+	return out
 }
 
 // tryHeadWorktree resolves headRef to a SHA, compares it to the current
-// checkout HEAD, and — when they differ — creates an isolated worktree at
+// checkout HEAD, and unless the checkout is clean and identical, creates an isolated worktree at
 // headRef (mirroring review_pr's CreatePRWorktree) so tree-walking analysis
 // sees head's tree instead of the warm checkout.
 //
 // Returns:
 //   - (wt, true, "")  on success — caller MUST defer wt.Cleanup().
-//   - (nil, false, "")  when head equals the checkout (fast path: no worktree
+//   - (nil, false, "")  when head equals the clean checkout (fast path: no worktree
 //     needed, impacted symbols reflect head's tree via the live checkout).
 //   - (nil, false, note)  when the worktree could not be created (unknown ref,
 //     fetch failed, worktree add failed) — caller appends `note` to the
@@ -276,22 +442,25 @@ func tryHeadWorktree(ctx context.Context, root, headRef string) (wt *review.PRWo
 	headSHA, err := resolveRef(ctx, root, headRef)
 	if err != nil {
 		return nil, false, "note: could not resolve head=" + headRef + " for worktree (" + err.Error() +
-			"); impacted symbols reflect the current working tree — use review_pr for a full no-checkout branch review"
+			"); impact, static test links, policy and quality reflect the current working tree — use review_pr for a full no-checkout branch review"
 	}
 	curSHA, err := review.GitExec(ctx, root, "rev-parse", "HEAD")
 	if err != nil {
 		return nil, false, "note: could not resolve checkout HEAD (" + err.Error() +
-			"); impacted symbols reflect the current working tree — use review_pr for a full no-checkout branch review"
+			"); impact, static test links, policy and quality reflect the current working tree — use review_pr for a full no-checkout branch review"
 	}
 	if strings.TrimSpace(headSHA) == strings.TrimSpace(curSHA) {
-		// Checkout already at head — impacted symbols reflect head's tree via
-		// the live checkout. No worktree, no note.
-		return nil, false, ""
+		// A matching SHA says nothing about files on disk. Include ignored
+		// files too: a generated test can be visible to the graph walker.
+		status, statusErr := review.GitExec(ctx, root, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=normal", "--ignored=matching")
+		if statusErr == nil && status == "" {
+			return nil, false, ""
+		}
 	}
 	wt, err = review.CreatePRWorktree(ctx, root, strings.TrimSpace(headSHA))
 	if err != nil {
 		return nil, false, "note: head=" + headRef + " worktree creation failed (" + err.Error() +
-			"); impacted symbols reflect the current working tree — use review_pr for a full no-checkout branch review"
+			"); impact, static test links, policy and quality reflect the current working tree — use review_pr for a full no-checkout branch review"
 	}
 	return wt, true, ""
 }
@@ -299,6 +468,9 @@ func tryHeadWorktree(ctx context.Context, root, headRef string) (wt *review.PRWo
 // resolveRef resolves a git ref to a SHA, fetching it from origin first if it
 // is unknown locally (e.g. a remote branch that has not been fetched yet).
 func resolveRef(ctx context.Context, root, ref string) (string, error) {
+	if strings.HasPrefix(ref, "-") {
+		return "", fmt.Errorf("invalid ref %q", ref)
+	}
 	out, err := review.GitExec(ctx, root, "rev-parse", ref)
 	if err == nil {
 		return out, nil
@@ -344,9 +516,18 @@ func capImpactedSymbols(all []xmlImpacted, limit int, full bool) xmlImpactedList
 	}
 }
 
+// xmlRune replaces characters XML 1.0 forbids: CDATA is written verbatim, so
+// the encoder does not do it.
+func xmlRune(r rune) rune {
+	if r < ' ' && r != '\t' && r != '\n' && r != '\r' || r == '\uFFFE' || r == '\uFFFF' {
+		return unicode.ReplacementChar
+	}
+	return r
+}
+
 func buildDeltaXML(r *review.DeltaResult) xmlDeltaResponse {
 	resp := xmlDeltaResponse{
-		Tool: "review_delta",
+		Tool: deltaToolName,
 		Tier: r.Tier,
 	}
 	if len(r.Warnings) > 0 {
@@ -392,7 +573,7 @@ func buildDeltaXML(r *review.DeltaResult) xmlDeltaResponse {
 		resp.Snippets = append(resp.Snippets, xmlSnippet{
 			File: s.File, Symbol: s.Symbol,
 			Start: s.StartLine, End: s.EndLine,
-			Code: xmlCDATA{Inner: wrapCDATA(s.Code)},
+			Code: xmlCDATA{Inner: wrapCDATA(strings.Map(xmlRune, s.Code))},
 		})
 	}
 	resp.Untested = r.UntestedSymbols

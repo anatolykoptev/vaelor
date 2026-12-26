@@ -1,9 +1,20 @@
 package deadcode
 
 import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
+	"github.com/anatolykoptev/vaelor/internal/oxcodes"
 	"github.com/anatolykoptev/vaelor/internal/parser"
 )
 
@@ -742,6 +753,305 @@ func TestAnalyze_WithNilOxCodes(t *testing.T) {
 	}
 }
 
+// scopedSearch answers like ox-codes: one match per line the pattern hits, cut
+// at MaxResults.
+func scopedSearch(in oxcodes.ScopedSearchInput, lines []string) oxcodes.SearchResponse {
+	var resp oxcodes.SearchResponse
+	re := regexp.MustCompile(in.Pattern)
+	for i, line := range lines {
+		if !re.MatchString(line) {
+			continue
+		}
+		if len(resp.Matches) == in.MaxResults {
+			resp.Truncated = true
+			break
+		}
+		resp.Matches = append(resp.Matches, oxcodes.SearchMatch{File: "body", Line: i + 1, Text: line})
+	}
+	resp.TotalMatches = len(resp.Matches)
+	return resp
+}
+
+func TestHasStringRef_WholeName(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in oxcodes.ScopedSearchInput
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || !in.IsRegex {
+			http.Error(w, "expected a scoped regex", http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(scopedSearch(in, []string{`build_order_items(); invoke("build_task")`}))
+	}))
+	defer server.Close()
+
+	for name, want := range map[string]bool{"build_order": false, "build_task": true, "build.task": false} {
+		got, err := HasStringRef(t.Context(), oxcodes.NewClient(server.URL), "/src", "python", name)
+		if err != nil || got != want {
+			t.Errorf("lookup %q = %t, %v, want %t", name, got, err, want)
+		}
+	}
+}
+
+func TestContainsIdentifier(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		text, name string
+		want       bool
+	}{
+		{`call("foo")`, "foo", true},
+		{"foobar", "foo", false},
+		{"foobar foo", "foo", true},
+		{"aaaa", "aaa", false},
+		{"éfoo", "foo", false}, // Go's own \b would accept this
+		{"x.valid?(1)", "valid?", true},
+		{"invalid?", "valid?", false},
+		{"", "foo", false},
+	}
+	for _, tc := range cases {
+		if got := containsIdentifier(tc.text, tc.name); got != tc.want {
+			t.Errorf("containsIdentifier(%q, %q) = %v, want %v", tc.text, tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestAnalyze_StringRefScope drives Analyze against a fake /search/scoped that,
+// like ox-codes, rejects an empty language. The unverified count is asserted on
+// the JSON form, so these cases also pin the wire contract.
+func TestAnalyze_StringRefScope(t *testing.T) {
+	t.Parallel()
+	sym := func(language, file, name string, line int) *parser.Symbol {
+		return &parser.Symbol{
+			Name: name, Kind: parser.KindFunction, Language: language,
+			File: file, StartLine: uint32(line), EndLine: uint32(line),
+		}
+	}
+
+	repeat := func(line string) []string { return slices.Repeat([]string{line}, maxBatchResults) }
+	// helpers returns n distinct unused functions and their expected entries.
+	helpers := func(n int) (symbols []*parser.Symbol, want []string) {
+		for i := range n {
+			name := fmt.Sprintf("helper_%04d", i)
+			symbols = append(symbols, sym("python", "/src/jobs.py", name, i+1))
+			want = append(want, "/src/jobs.py:"+name)
+		}
+		return symbols, want
+	}
+
+	// Same-named helpers are one name in one request.
+	var repeated []*parser.Symbol
+	var repeatedWant []string
+	for i := range 60 {
+		repeated = append(repeated, sym("python", "/src/jobs.py", "run_job", i+1))
+		repeatedWant = append(repeatedWant, "/src/jobs.py:run_job")
+	}
+	registered := sym("python", "/src/tasks.py", "registered_task", 1)
+
+	many, manyWant := helpers(120)
+	overBudget, overBudgetWant := helpers(maxOxCodesCalls * maxBatchNames)
+
+	// Each pass is truncated inside the next noisy name, so passes run out first.
+	var noisy []*parser.Symbol
+	var noisyLines []string
+	for i := range maxStringRefPasses + 1 {
+		name := fmt.Sprintf("noisy_%d", i)
+		noisy = append(noisy, sym("python", "/src/noisy.py", name, i+1))
+		noisyLines = append(noisyLines, repeat(name+"()")...)
+	}
+	lastNoisy := noisy[len(noisy)-1].Name
+
+	cases := []struct {
+		name           string
+		language       string
+		symbols        []*parser.Symbol
+		lines          []string // Python function bodies; nil = one registered_task callback
+		wantDead       []string
+		wantRequests   []string // nil = only the count below is checked
+		wantRequestN   int
+		wantUnverified []string // names of listed symbols without an answer
+	}{
+		{
+			name: "omitted language uses each symbol's own",
+			symbols: []*parser.Symbol{
+				registered,
+				sym("python", "/src/tasks.py", "truly_unused", 5),
+				sym("typescript", "/src/web.ts", "registered_task", 1),
+			},
+			wantDead: []string{"/src/tasks.py:truly_unused", "/src/web.ts:registered_task"},
+			wantRequests: []string{
+				`python:\bregistered_task\b|\btruly_unused\b`, `typescript:\bregistered_task\b`,
+			},
+			wantRequestN: 2,
+		},
+		{
+			name:         "explicit language wins",
+			language:     "python",
+			symbols:      []*parser.Symbol{sym("typescript", "/src/web.ts", "registered_task", 1)},
+			wantRequests: []string{`python:\bregistered_task\b`},
+			wantRequestN: 1,
+		},
+		{
+			name:         "duplicates are searched once",
+			symbols:      append(repeated, registered),
+			wantDead:     repeatedWant,
+			wantRequests: []string{`python:\bregistered_task\b|\brun_job\b`},
+			wantRequestN: 1,
+		},
+		{
+			name:         "callback after 120 unused functions is excluded",
+			symbols:      append(many, registered),
+			wantDead:     manyWant,
+			wantRequestN: 2,
+		},
+		{
+			name:           "over the call budget is unverified",
+			symbols:        append(overBudget, registered),
+			wantDead:       append(overBudgetWant, "/src/tasks.py:registered_task"),
+			wantRequestN:   maxOxCodesCalls,
+			wantUnverified: []string{"registered_task"},
+		},
+		{
+			name: "one line references several names but not a prefix",
+			symbols: []*parser.Symbol{
+				sym("python", "/src/tasks.py", "task_alpha", 1),
+				sym("python", "/src/tasks.py", "task_beta", 2),
+				sym("python", "/src/tasks.py", "task_gamma", 3),
+				sym("python", "/src/tasks.py", "run", 4),
+			},
+			lines:        []string{`run_all("task_alpha", "task_beta", "task_gamma_v2")`},
+			wantDead:     []string{"/src/tasks.py:task_gamma", "/src/tasks.py:run"},
+			wantRequestN: 1,
+		},
+		{
+			name: "failed batch is unverified and not repeated",
+			symbols: []*parser.Symbol{
+				registered,
+				sym("python", "/src/tasks.py", "lookup_fails", 5),
+				sym("python", "/src/tasks.py", "lookup_fails", 9),
+				sym("typescript", "/src/web.ts", "truly_unused", 1),
+			},
+			wantDead: []string{
+				"/src/tasks.py:registered_task", "/src/tasks.py:lookup_fails", "/src/tasks.py:lookup_fails",
+				"/src/web.ts:truly_unused",
+			},
+			wantRequests: []string{
+				`python:\blookup_fails\b|\bregistered_task\b`, `typescript:\btruly_unused\b`,
+			},
+			wantRequestN:   2,
+			wantUnverified: []string{"registered_task", "lookup_fails", "lookup_fails"},
+		},
+		{
+			name: "truncated batch is asked again without the found names",
+			symbols: []*parser.Symbol{
+				noisy[0], registered, sym("python", "/src/tasks.py", "truly_unused", 5),
+			},
+			lines:    append(repeat("noisy_0()"), `globals()["registered_task"]()`),
+			wantDead: []string{"/src/tasks.py:truly_unused"},
+			wantRequests: []string{
+				`python:\bnoisy_0\b|\bregistered_task\b|\btruly_unused\b`,
+				`python:\bregistered_task\b|\btruly_unused\b`,
+			},
+			wantRequestN: 2,
+		},
+		{
+			name:           "still truncated after the last pass is unverified",
+			symbols:        append(noisy, sym("python", "/src/tasks.py", "truly_unused", 5)),
+			lines:          noisyLines,
+			wantDead:       []string{"/src/noisy.py:" + lastNoisy, "/src/tasks.py:truly_unused"},
+			wantRequestN:   maxStringRefPasses,
+			wantUnverified: []string{lastNoisy, "truly_unused"},
+		},
+		{
+			name:           "unknown language is unverified without a request",
+			symbols:        []*parser.Symbol{sym("", "/src/tasks", "registered_task", 1)},
+			wantDead:       []string{"/src/tasks:registered_task"},
+			wantUnverified: []string{"registered_task"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var requests []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var in oxcodes.ScopedSearchInput
+				_ = json.NewDecoder(r.Body).Decode(&in)
+				key := in.Language + ":" + in.Pattern
+				mu.Lock()
+				requests = append(requests, key)
+				mu.Unlock()
+				if in.Language == "" {
+					http.Error(w, "unsupported language", http.StatusBadRequest)
+					return
+				}
+				if strings.Contains(in.Pattern, "lookup_fails") {
+					http.Error(w, "boom", http.StatusInternalServerError)
+					return
+				}
+				var lines []string
+				if in.Language == "python" {
+					lines = tc.lines
+					if lines == nil {
+						lines = []string{`globals()["registered_task"]()`}
+					}
+				}
+				_ = json.NewEncoder(w).Encode(scopedSearch(in, lines))
+			}))
+			defer srv.Close()
+
+			result := Analyze(&callgraph.CallGraph{Symbols: tc.symbols}, Options{
+				IncludeExported: true,
+				OxCodes:         oxcodes.NewClient(srv.URL),
+				Root:            "/src",
+				Language:        tc.language,
+			})
+
+			var dead, unverified []string
+			for _, d := range result.DeadSymbols {
+				dead = append(dead, d.File+":"+d.Name)
+				if !d.StringRefVerified {
+					unverified = append(unverified, d.Name)
+				}
+			}
+			if !slices.Equal(unverified, tc.wantUnverified) {
+				t.Errorf("unverified symbols = %v, want %v", unverified, tc.wantUnverified)
+			}
+			if !slices.Equal(dead, tc.wantDead) || result.DeadCount != len(tc.wantDead) {
+				t.Errorf("dead (count %d) = %v, want %v", result.DeadCount, dead, tc.wantDead)
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+			slices.Sort(requests)
+			if len(requests) != tc.wantRequestN {
+				t.Errorf("got %d scoped searches, want %d", len(requests), tc.wantRequestN)
+			}
+			if tc.wantRequests != nil && !slices.Equal(requests, tc.wantRequests) {
+				t.Errorf("scoped searches = %v, want %v", requests, tc.wantRequests)
+			}
+
+			raw, err := json.Marshal(result)
+			if err != nil {
+				t.Fatalf("marshal result: %v", err)
+			}
+			if strings.Contains(string(raw), `"language"`) || strings.Contains(string(raw), "StringRefVerified") {
+				t.Errorf("internal symbol fields leaked into the response: %s", raw)
+			}
+			var wire map[string]any
+			if err := json.Unmarshal(raw, &wire); err != nil {
+				t.Fatalf("unmarshal result: %v", err)
+			}
+			got, present := wire["string_ref_unverified"]
+			if len(tc.wantUnverified) == 0 {
+				if present {
+					t.Errorf("string_ref_unverified = %v, want omitted", got)
+				}
+			} else if got != float64(len(tc.wantUnverified)) {
+				t.Errorf("string_ref_unverified = %v, want %d", got, len(tc.wantUnverified))
+			}
+		})
+	}
+}
+
 // TestAnalyzeDeadRatio verifies the ratio calculation.
 func TestAnalyzeDeadRatio(t *testing.T) {
 	t.Parallel()
@@ -799,6 +1109,74 @@ func TestAnalyze_TSExportedCamelCaseNotHighConfidenceDead(t *testing.T) {
 			t.Errorf("fooBar (TS exported camelCase fn) flagged high-confidence dead: exported=%v confidence=%s",
 				d.Exported, d.Confidence)
 		}
+	}
+}
+
+// TestAnalyze_RustSerdeCallbacksNotDead runs the production repo build, so it
+// covers the parsed Attributes and Body that dead_code and prepare_change see.
+func TestAnalyze_RustSerdeCallbacksNotDead(t *testing.T) {
+	t.Parallel()
+	const lib = `
+#[derive(Serialize, Deserialize)]
+#[serde(default = "container_value")]
+struct Settings {
+    #[serde(default = "fallback_value", skip_serializing_if = "omit_value")]
+    a: u32,
+    #[cfg_attr(feature = "json", serde(deserialize_with = r"read_value"))]
+    b: u32,
+    #[serde(default = "Self::method_value")]
+    c: u32,
+    #[serde(skip_serializing_if = "Option::is_absent")]
+    d: Option<u32>,
+    // #[serde(default = "comment_value")]
+    #[doc = "#[serde(default = \"string_value\")]"]
+    #[serde(rename = "renamed_value")]
+    #[other(default = "other_value")]
+    e: u32,
+}
+
+impl Settings {
+    fn method_value() -> u32 { 1 }
+}
+
+fn container_value() -> Settings { todo!() }
+fn fallback_value() -> u32 { 1 }
+fn omit_value(v: &u32) -> bool { *v == 0 }
+fn read_value() -> u32 { 1 }
+fn is_absent() -> bool { true }
+fn comment_value() -> u32 { 1 }
+fn string_value() -> u32 { 1 }
+fn renamed_value() -> u32 { 1 }
+fn other_value() -> u32 { 1 }
+`
+	root := t.TempDir()
+	for name, src := range map[string]string{
+		"lib.rs":   lib,
+		"other.rs": "fn fallback_value() -> u32 { 2 }\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cg, err := callgraph.BuildFromRepo(t.Context(), callgraph.TraceRepoInput{Root: root})
+	if err != nil {
+		t.Fatalf("BuildFromRepo: %v", err)
+	}
+
+	var got []string
+	for _, d := range Analyze(cg, Options{IncludeTests: true}).DeadSymbols {
+		got = append(got, filepath.Base(d.File)+":"+d.Name)
+	}
+	want := []string{
+		"lib.rs:is_absent",
+		"lib.rs:comment_value",
+		"lib.rs:string_value",
+		"lib.rs:renamed_value",
+		"lib.rs:other_value",
+		"other.rs:fallback_value",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("dead symbols = %v, want %v", got, want)
 	}
 }
 

@@ -38,7 +38,7 @@ type Options struct {
 	// caused by callbacks, reflection, and config-driven dispatch.
 	OxCodes  *oxcodes.Client
 	Root     string // repo root path (required for ox-codes queries)
-	Language string // primary language (for scoped search)
+	Language string // scoped-search language; empty = each symbol's own language
 	// Ctx is used for cancellation when OxCodes is set. A nil Ctx means
 	// context.Background() is used.
 	Ctx context.Context //nolint:containedctx
@@ -54,6 +54,12 @@ type DeadSymbol struct {
 	Lines      int    `json:"lines"`
 	Exported   bool   `json:"exported"`
 	Confidence string `json:"confidence"` // high, medium, low
+
+	// StringRefVerified is true when the string-reference pass completed for this
+	// symbol and found nothing. It stays false when the pass is disabled.
+	StringRefVerified bool `json:"-"`
+
+	language string // declaration language for the string-reference pass; not serialized
 }
 
 // Result is the output of dead code analysis.
@@ -62,6 +68,10 @@ type Result struct {
 	DeadCount      int          `json:"dead_count"`
 	DeadRatio      float64      `json:"dead_ratio"`
 	DeadSymbols    []DeadSymbol `json:"dead_symbols"`
+	// StringRefUnverified counts DeadSymbols whose string-reference check has no
+	// answer (backend error, truncated result, call budget, unknown language).
+	// Zero when the pass is disabled (no OxCodes or Root).
+	StringRefUnverified int `json:"string_ref_unverified,omitempty"`
 }
 
 // Analyze detects functions/methods with zero incoming calls in the call graph.
@@ -69,6 +79,9 @@ type Result struct {
 // and optionally exported symbols to reduce false positives.
 func Analyze(cg *callgraph.CallGraph, opts Options) *Result {
 	called := buildCalledSet(cg.Edges)
+	for _, sym := range cg.ExternalMethods {
+		called[sym] = true // callable from outside the module, so no edge exists
+	}
 	funcSymbols := filterFuncSymbols(cg.Symbols)
 
 	// Build hook callback set for fast lookup.
@@ -78,17 +91,19 @@ func Analyze(cg *callgraph.CallGraph, opts Options) *Result {
 	}
 
 	ifaceInfo := buildInterfaceInfo(cg.Symbols, opts.Relationships, cg.Edges)
-	dead := collectDeadSymbols(funcSymbols, called, hookSet, ifaceInfo, opts)
+	candidates := dropSerdeCallbacks(funcSymbols, cg.Symbols)
+	dead := collectDeadSymbols(candidates, called, hookSet, ifaceInfo, opts)
 
 	// Second pass: check if "dead" symbols have string references via ox-codes.
 	// This catches callbacks, reflection, and config-driven dispatch that the
 	// tree-sitter call graph cannot see.
+	unverified := 0
 	if opts.OxCodes != nil && opts.Root != "" {
 		ctx := opts.Ctx
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		dead = filterByStringRefs(ctx, opts.OxCodes, opts.Root, opts.Language, dead)
+		dead, unverified = filterByStringRefs(ctx, opts.OxCodes, opts.Root, opts.Language, dead)
 	}
 
 	sort.Slice(dead, func(i, j int) bool {
@@ -110,6 +125,8 @@ func Analyze(cg *callgraph.CallGraph, opts Options) *Result {
 		DeadCount:      deadCount,
 		DeadRatio:      ratio,
 		DeadSymbols:    dead,
+
+		StringRefUnverified: unverified,
 	}
 }
 
@@ -129,7 +146,7 @@ func shouldSkipSymbol(sym *parser.Symbol, opts Options) bool {
 	if isEntryPoint(sym.Name) || isTestFunc(sym.Name) {
 		return true
 	}
-	if hasTestAttribute(sym) {
+	if sym.HasTestAttribute() {
 		return true
 	}
 	if constructorNames[sym.Name] {
@@ -189,9 +206,10 @@ func collectDeadSymbols(
 			File:       sym.File,
 			Package:    filepath.Dir(sym.File),
 			StartLine:  int(sym.StartLine),
-			Lines:      lines(sym),
+			Lines:      sym.LineCount(),
 			Exported:   exported,
 			Confidence: classifyConfidence(sym, exported),
+			language:   sym.Language,
 		})
 	}
 	return dead

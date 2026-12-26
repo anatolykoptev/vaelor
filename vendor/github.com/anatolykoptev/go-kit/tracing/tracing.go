@@ -27,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"sync/atomic"
 	"time"
@@ -40,6 +41,8 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/anatolykoptev/go-kit/httputil"
 )
 
 // envEndpoint matches the OTel SDK convention; "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
@@ -131,20 +134,21 @@ func Setup(ctx context.Context, serviceName string, opts ...Option) (ShutdownFun
 		return noopShutdown, nil
 	}
 
-	// WithEndpointURL accepts the canonical OTel env-var format — full URL
-	// like "http://jaeger:4318" or "https://otel.example:4318". Scheme drives
-	// TLS automatically (http=insecure, https=TLS). The legacy
-	// WithEndpoint(host:port) takes bare host and double-prefixes if you
-	// pass it a URL — caused parse errors in the fleet (memdb-go logs:
-	// `traces export: parse "http://http://jaeger:4318/v1/traces"`).
+	// WithEndpointURL takes a full URL ("http://jaeger:4318",
+	// "https://otel.example:4318"); the scheme drives TLS (http=insecure,
+	// https=TLS). Since otlptracehttp 1.45 it uses the URL path verbatim and
+	// no longer appends the signal path, so a pathless URL would POST to "/".
+	// withTracesPath fills in /v1/traces for those, keeping the documented
+	// pathless form working. (The legacy WithEndpoint(host:port) takes a bare
+	// host and double-prefixes a URL, which broke the fleet once: `parse
+	// "http://http://jaeger:4318/v1/traces"`.)
 	exporter, err := otlptracehttp.New(ctx,
-		otlptracehttp.WithEndpointURL(cfg.endpoint),
+		otlptracehttp.WithEndpointURL(withTracesPath(cfg.endpoint)),
 	)
 	if err != nil {
 		// Tracing is best-effort — degrade gracefully rather than blocking
 		// service startup. Operator will see the misconfiguration via slog.
-		slog.Warn("tracing: OTLP exporter init failed; continuing without traces",
-			"endpoint", cfg.endpoint, "err", err)
+		logExporterInitFailure(cfg.endpoint, err)
 		return noopShutdown, nil
 	}
 
@@ -167,6 +171,32 @@ func Setup(ctx context.Context, serviceName string, opts ...Option) (ShutdownFun
 	)
 	otel.SetTracerProvider(tp)
 	return tp.Shutdown, nil
+}
+
+// logExporterInitFailure warns that the exporter could not be created. The
+// endpoint may carry a key in its path or query, so only scheme://host is logged.
+func logExporterInitFailure(endpoint string, err error) {
+	slog.Warn("tracing: OTLP exporter init failed; continuing without traces",
+		"endpoint", httputil.ForLog(endpoint), "err", httputil.RedactErr(err))
+}
+
+// tracesPath is the OTLP/HTTP signal path for traces.
+const tracesPath = "/v1/traces"
+
+// withTracesPath returns endpoint with tracesPath as its path when the path is
+// empty or "/". A URL that already carries a path, and anything url.Parse does
+// not read as scheme plus host (e.g. a bare "host:port"), is returned as is.
+// Scheme and query are preserved.
+func withTracesPath(endpoint string) string {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return endpoint
+	}
+	if u.Path != "" && u.Path != "/" {
+		return endpoint
+	}
+	u.Path, u.RawPath = tracesPath, ""
+	return u.String()
 }
 
 // Tracer returns a Tracer scoped by name. Convention: pass the service name

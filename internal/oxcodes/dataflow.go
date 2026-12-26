@@ -14,11 +14,29 @@ type DataflowInput struct {
 
 // DataflowResponse is the response from POST /dataflow/analyze.
 type DataflowResponse struct {
-	Findings      []DataflowFinding `json:"findings"`
-	TotalFindings int               `json:"total_findings"`
-	FilesAnalyzed int               `json:"files_analyzed"`
-	Truncated     bool              `json:"truncated"`
-	DurationMS    int64             `json:"duration_ms"`
+	PackageVariables          []PackageVariable `json:"package_variables,omitempty"`
+	PackageVariablesTruncated bool              `json:"package_variables_truncated,omitempty"`
+	FilesTruncated            bool              `json:"files_truncated,omitempty"`
+	Findings                  []DataflowFinding `json:"findings"`
+	TotalFindings             int               `json:"total_findings"`
+	FilesAnalyzed             int               `json:"files_analyzed"`
+	Truncated                 bool              `json:"truncated"`
+	DurationMS                int64             `json:"duration_ms"`
+}
+
+// PackageVariable carries evidence separately from quality warnings.
+type PackageVariable struct {
+	Name       string           `json:"name" xml:"name,attr"`
+	File       string           `json:"file" xml:"file,attr"`
+	Line       int              `json:"line" xml:"line,attr"`
+	LocalReads int              `json:"local_reads" xml:"localReads,attr,omitempty"`
+	Status     string           `json:"status" xml:"status,attr"`
+	Readers    []VariableReader `json:"readers" xml:"read"`
+}
+
+type VariableReader struct {
+	File string `json:"file" xml:"file,attr"`
+	Line int    `json:"line" xml:"line,attr"`
 }
 
 // DataflowFinding represents a single quality finding (dead store, unused var, etc.).

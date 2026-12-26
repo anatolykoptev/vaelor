@@ -92,7 +92,8 @@ type SymbolSearchInput struct {
 	// Root is the local path to the repository.
 	Root string
 
-	// Query is the symbol name or wildcard pattern.
+	// Query is a symbol name, Receiver.Method, wildcard pattern, or several
+	// words that must all occur in the name.
 	Query string
 
 	// Kind limits results to this symbol kind.
@@ -106,6 +107,16 @@ type SymbolSearchInput struct {
 
 	// Limit caps the number of results returned. Default 100, max 500.
 	Limit int
+
+	// Offset skips that many ranked matches.
+	Offset int
+}
+
+// SymbolSearchPage is one window of the ranked matches.
+type SymbolSearchPage struct {
+	Symbols []*parser.Symbol
+	// Total counts all matches, before Offset and Limit.
+	Total int
 }
 
 // DepGraphInput is the input for building a dependency graph.

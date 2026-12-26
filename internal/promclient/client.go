@@ -13,16 +13,9 @@ type Client struct {
 	httpClient *httputil.Client
 }
 
-const defaultTimeout = 30 * time.Second
-
-// NewClient creates a new Client. If timeout is 0 or negative, defaultTimeout (30s) is used.
+// NewClient creates a new Client. If timeout is 0 or negative, the default timeout (30s) is used.
 func NewClient(baseURL string, timeout time.Duration) *Client {
-	if timeout <= 0 {
-		timeout = defaultTimeout
-	}
-	return &Client{
-		httpClient: httputil.New(baseURL, httputil.WithTimeout(timeout)),
-	}
+	return &Client{httpClient: httputil.NewWithTimeout(baseURL, timeout)}
 }
 
 // GetJSON performs a GET request to the given path (relative to baseURL),

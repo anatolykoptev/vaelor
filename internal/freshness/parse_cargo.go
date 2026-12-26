@@ -2,6 +2,8 @@ package freshness
 
 import (
 	"strings"
+
+	"github.com/anatolykoptev/vaelor/internal/strutil"
 )
 
 const langRust = "rust"
@@ -15,7 +17,7 @@ func ParseCargoTomlFreshness(data []byte) ManifestInfo {
 		trimmed := strings.TrimSpace(line)
 
 		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-			section = extractCargoSection(trimmed)
+			section = strutil.TOMLSection(trimmed)
 			continue
 		}
 
@@ -40,13 +42,6 @@ func ParseCargoTomlFreshness(data []byte) ManifestInfo {
 	}
 
 	return info
-}
-
-// extractCargoSection returns the section name from a TOML header.
-func extractCargoSection(line string) string {
-	line = strings.TrimPrefix(line, "[")
-	line = strings.TrimSuffix(line, "]")
-	return strings.TrimSpace(line)
 }
 
 // parseCargoPackage handles key-value pairs in the [package] section.

@@ -105,8 +105,8 @@ func TestGoEnv_IncludesTrimpath(t *testing.T) {
 	t.Error("GOFLAGS must contain -trimpath")
 }
 
-func TestGoEnv_CapsCompileParallelismAtHalfTheCores(t *testing.T) {
-	want := "-p=" + strconv.Itoa(max(1, runtime.NumCPU()/2))
+func TestGoEnv_CapsCompileParallelismAtHalfTheCoresAndRuntimeLimit(t *testing.T) {
+	want := "-p=" + strconv.Itoa(min(runtime.GOMAXPROCS(0), max(1, runtime.NumCPU()/2)))
 	for _, kv := range goanalysis.GoEnv(t.TempDir()) {
 		if strings.HasPrefix(kv, "GOFLAGS=") && strings.Contains(kv, want) {
 			return
@@ -241,5 +241,29 @@ func TestPrimeExportData_ChargeIsTakenInsideTheGate(t *testing.T) {
 	}
 	if raw, _ := os.ReadFile(logPath); len(raw) != 0 {
 		t.Error("the build must not run when the charge is refused")
+	}
+}
+
+func TestGoEnvLiveCache(t *testing.T) {
+	root := t.TempDir()
+	cache := t.TempDir()
+	t.Setenv("VAELOR_LIVE_WORKTREE", "1")
+	t.Setenv("GOCACHE", cache)
+	for _, trusted := range []bool{false, true} {
+		goanalysis.SetRootTrust(func(string) bool { return trusted })
+		t.Cleanup(func() { goanalysis.SetRootTrust(nil) })
+		var got string
+		for _, v := range goanalysis.GoEnv(root) {
+			if strings.HasPrefix(v, "GOCACHE=") {
+				got = strings.TrimPrefix(v, "GOCACHE=")
+			}
+		}
+		if got != cache {
+			t.Fatalf("trusted %v: got %s, want live cache", trusted, got)
+		}
+	}
+	t.Setenv("VAELOR_LIVE_WORKTREE", "0")
+	if goanalysis.GoCacheDir() == cache {
+		t.Fatal("server adopted editor cache")
 	}
 }

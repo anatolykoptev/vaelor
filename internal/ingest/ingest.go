@@ -7,11 +7,11 @@ import (
 	"context"
 	"io/fs"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/anatolykoptev/vaelor/internal/fsutil"
 	"github.com/anatolykoptev/vaelor/internal/parser"
 )
 
@@ -108,7 +108,7 @@ func effectiveMaxFiles(optsMaxFiles int) int {
 
 // LiveWorktree enables request-time discovery of saved edits and new files.
 // A local editor session has no external indexer to invalidate its caches.
-func LiveWorktree() bool { return os.Getenv("VAELOR_LIVE_WORKTREE") == "1" }
+func LiveWorktree() bool { return fsutil.LiveWorktree() }
 
 // IngestRepo walks a local repository directory and returns all source files
 // that match the given options.
@@ -227,7 +227,7 @@ func handleDir(relPath, name string, patterns []string) error {
 func handleFile(relPath, absPath string, d fs.DirEntry, opts IngestOpts, patterns []string) (skipped bool, reason string, f *File) {
 	name := d.Name()
 
-	if shouldIgnoreFile(name) || matchGitignore(relPath, false, patterns) {
+	if ShouldIgnoreFile(name) || matchGitignore(relPath, false, patterns) {
 		slog.Debug("ingest: file skipped", slog.String("path", relPath), slog.String("reason", "gitignored"))
 		return true, "gitignored", nil
 	}
@@ -263,7 +263,7 @@ func handleFile(relPath, absPath string, d fs.DirEntry, opts IngestOpts, pattern
 
 	if opts.Focus != "" {
 		if IsKeywordFocus(opts.Focus) {
-			if !matchKeywords(opts.Focus, relPath) {
+			if !MatchKeywords(opts.Focus, relPath) {
 				slog.Debug("ingest: file skipped", slog.String("path", relPath), slog.String("reason", "focus_excluded"))
 				return false, "focus_excluded", nil
 			}
@@ -298,10 +298,10 @@ func splitFocus(focus string) []string {
 	return strings.Fields(normalized)
 }
 
-// matchKeywords checks whether ALL keywords (space- or comma-separated) appear
+// MatchKeywords checks whether ALL keywords (space- or comma-separated) appear
 // somewhere in the relPath (case-insensitive). Keywords match against
 // directory names and file name components.
-func matchKeywords(focus, relPath string) bool {
+func MatchKeywords(focus, relPath string) bool {
 	keywords := splitFocus(focus)
 	if len(keywords) == 0 {
 		return false

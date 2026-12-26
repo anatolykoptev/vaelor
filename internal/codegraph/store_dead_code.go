@@ -7,13 +7,13 @@ import (
 	"log/slog"
 	"math"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/anatolykoptev/go-kit/rerank"
 
+	"github.com/anatolykoptev/vaelor/internal/pgutil"
 	"github.com/anatolykoptev/vaelor/internal/strutil"
 )
 
@@ -393,25 +393,13 @@ func (s *Store) pruneStaleDeadCodeScores(ctx context.Context, gname, repoKey str
 //	DELETE FROM code_dead_code_scores
 //	WHERE repo_key = $1 AND (name, file) IN (VALUES ($2,$3), ($4,$5), ...)
 func (s *Store) deleteStaleScoreChunk(ctx context.Context, conn *pgxpool.Conn, repoKey string, names, files []string) (int64, error) {
-	n := len(names)
-	if n == 0 {
+	if len(names) == 0 {
 		return 0, nil
 	}
-	var b strings.Builder
-	b.WriteString("DELETE FROM code_dead_code_scores WHERE repo_key = $1 AND (name, file) IN (VALUES ")
-	args := make([]any, 0, 1+n*2)
-	args = append(args, repoKey)
-	for i := 0; i < n; i++ {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		p1 := 2 + i*2
-		p2 := p1 + 1
-		fmt.Fprintf(&b, "($%d,$%d)", p1, p2)
-		args = append(args, names[i], files[i])
-	}
-	b.WriteByte(')')
-	tag, err := conn.Exec(ctx, b.String(), args...)
+	values, args := pgutil.KeyedPairValues(repoKey, names, files)
+	tag, err := conn.Exec(ctx,
+		"DELETE FROM code_dead_code_scores WHERE repo_key = $1 AND (name, file) IN (VALUES "+values+")",
+		args...)
 	if err != nil {
 		return 0, fmt.Errorf("deleteStaleScoreChunk: %w", err)
 	}

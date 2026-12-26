@@ -12,6 +12,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/anatolykoptev/vaelor/internal/pgutil"
 )
 
 // --- fake pgx types ---
@@ -31,6 +34,7 @@ func (fakeRows) Scan(...any) error                            { return errors.Ne
 func (fakeRows) Values() ([]any, error)                       { return nil, nil }
 func (fakeRows) RawValues() [][]byte                          { return nil }
 func (fakeRows) Conn() *pgx.Conn                              { return nil }
+func (fakeRows) TypeMap() *pgtype.Map                         { return nil }
 
 type fakeTx struct {
 	pgx.Tx
@@ -49,7 +53,7 @@ func (tx *fakeTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 func (tx *fakeTx) Commit(context.Context) error   { return nil }
 func (tx *fakeTx) Rollback(context.Context) error { return nil }
 
-// fakeDB is a minimal schemaQuerier implementation for unit tests.
+// fakeDB is a minimal pgutil.SchemaQuerier implementation for unit tests.
 type fakeDB struct {
 	mu    sync.Mutex
 	execs []string
@@ -192,32 +196,28 @@ func (f *fakeDB) applyDDL(sql string) {
 	case strings.HasPrefix(upper, "CREATE EXTENSION"):
 		f.ext = true
 	case strings.HasPrefix(upper, "CREATE TABLE"):
-		if m := reCreateTable.FindStringSubmatch(sql); m != nil {
-			tbl := normalizeTable(m[1])
-			f.tables[tbl] = true
-			f.owners[tbl] = f.curUser
+		if p, err := pgutil.ParseSchemaStatement(sql); err == nil {
+			f.tables[p.Table] = true
+			f.owners[p.Table] = f.curUser
 		}
 	case strings.HasPrefix(upper, "CREATE INDEX"):
-		if m := reCreateIndex.FindStringSubmatch(sql); m != nil {
-			tbl := normalizeTable(m[2])
-			f.indexes[tbl+"."+m[1]] = true
+		if p, err := pgutil.ParseSchemaStatement(sql); err == nil {
+			f.indexes[p.Table+"."+p.Name] = true
 		}
 	case strings.HasPrefix(upper, "ALTER TABLE"):
-		if m := reAlterTableCol.FindStringSubmatch(sql); m != nil {
-			tbl := normalizeTable(m[1])
-			f.cols[tbl+"."+m[2]] = true
-		} else if m := reAlterOwner.FindStringSubmatch(sql); m != nil {
-			tbl := normalizeTable(m[1])
-			f.owners[tbl] = f.curUser
+		if m := reAlterOwner.FindStringSubmatch(sql); m != nil {
+			f.owners[strings.TrimPrefix(m[1], "public.")] = f.curUser
+		} else if p, err := pgutil.ParseSchemaStatement(sql); err == nil {
+			f.cols[p.Table+"."+p.Column] = true
 		}
 	case strings.HasPrefix(upper, "CREATE TRIGGER"):
 		// CREATE TRIGGER <name> ... ON <table> ... — record table.name.
 		if m := reCreateTrigger.FindStringSubmatch(sql); m != nil {
-			f.triggers[normalizeTable(m[2])+"."+m[1]] = true
+			f.triggers[strings.TrimPrefix(m[2], "public.")+"."+m[1]] = true
 		}
 	case strings.HasPrefix(upper, "DROP TRIGGER"):
 		if m := reDropTrigger.FindStringSubmatch(sql); m != nil {
-			delete(f.triggers, normalizeTable(m[2])+"."+m[1])
+			delete(f.triggers, strings.TrimPrefix(m[2], "public.")+"."+m[1])
 		}
 	case strings.HasPrefix(upper, "CREATE OR REPLACE FUNCTION"):
 		// No state to track for the function itself; the trigger entry is the
@@ -331,6 +331,10 @@ func TestEnsureSchema_Retry_TransientFailure(t *testing.T) {
 	}
 	if !db.ext {
 		t.Fatal("extension was not created on retry")
+	}
+	// CREATE TABLE omits sparse_embedding, so a fresh table still needs the ALTER.
+	if !db.hasExec("ADD COLUMN IF NOT EXISTS sparse_embedding") {
+		t.Fatal("fresh code_embeddings table did not get sparse_embedding")
 	}
 }
 

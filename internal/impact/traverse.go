@@ -85,6 +85,7 @@ func makeAffected(sym *parser.Symbol, distance int, communityMap map[*parser.Sym
 		comm = communityMap[sym]
 	}
 	return AffectedSymbol{
+		Caller:     sym,
 		Name:       sym.Name,
 		File:       sym.File,
 		Package:    filepath.Dir(sym.File),

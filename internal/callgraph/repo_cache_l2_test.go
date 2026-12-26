@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -222,6 +223,7 @@ func TestCallGraphCache_L2PointerIdentity(t *testing.T) {
 		Edges: []CallEdge{
 			{Caller: main, Callee: util, CalleeName: "util", Line: 5},
 		},
+		ExternalMethods: []*parser.Symbol{util},
 	}
 
 	data, err := encodeCGEntry(cg, time.Now(), "")
@@ -234,6 +236,9 @@ func TestCallGraphCache_L2PointerIdentity(t *testing.T) {
 	}
 
 	got := decoded.CG
+	if len(got.ExternalMethods) != 1 || !slices.Contains(got.Symbols, got.ExternalMethods[0]) {
+		t.Errorf("ExternalMethods pointer identity lost: %v", got.ExternalMethods)
+	}
 	if len(got.Symbols) != 2 {
 		t.Fatalf("expected 2 symbols, got %d", len(got.Symbols))
 	}

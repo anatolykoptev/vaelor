@@ -54,32 +54,17 @@ func (h *swiftHandler) MapCapture(captureName string, node *sitter.Node, source 
 			// Methods inside the extension body are captured via captureMethod.
 			return nil
 		}
-		return h.mapClass(node, source)
+		return h.symbolFromIdentifier(node, firstChildOfType(node, "type_identifier"), source, KindClass)
 	case captureInterface:
-		return h.mapInterface(node, source)
+		return h.symbolFromIdentifier(node, firstChildOfType(node, "type_identifier"), source, KindInterface)
 	case captureFunction:
-		return h.mapFunction(node, source)
+		return h.symbolFromIdentifier(node, firstChildOfType(node, "simple_identifier"), source, KindFunction)
 	case captureMethod:
-		return h.mapMethod(node, source)
+		return h.symbolFromIdentifier(node, firstChildOfType(node, "simple_identifier"), source, KindMethod)
 	case captureVar:
 		return h.mapVar(node, source)
 	case captureType:
-		return h.mapTypeAlias(node, source)
-	}
-	return nil
-}
-
-// swiftNameNode finds the first child node with the given type string.
-// The Swift grammar (smacker/go-tree-sitter @ dd81d9e) has FIELD_COUNT=0 for
-// most declaration nodes — no named-field lookup via ChildByFieldName. We scan
-// children by type instead, matching graphify's extract_swift.go approach.
-func swiftNameNode(parent *sitter.Node, childType string) *sitter.Node {
-	count := int(parent.ChildCount())
-	for i := range count {
-		child := parent.Child(i)
-		if child != nil && child.Type() == childType {
-			return child
-		}
+		return h.symbolFromIdentifier(node, firstChildOfType(node, "type_identifier"), source, KindType)
 	}
 	return nil
 }
@@ -99,97 +84,12 @@ func swiftIsExtension(node *sitter.Node) bool {
 	return false
 }
 
-func (h *swiftHandler) mapClass(node *sitter.Node, source []byte) *Symbol {
-	nameNode := swiftNameNode(node, "type_identifier")
-	if nameNode == nil {
-		return nil
-	}
-	return &Symbol{
-		Name:      nameNode.Content(source),
-		Kind:      KindClass,
-		Language:  "swift",
-		StartLine: node.StartPoint().Row + 1,
-		EndLine:   node.EndPoint().Row + 1,
-		Signature: extractSignature(node, source),
-	}
-}
-
-func (h *swiftHandler) mapInterface(node *sitter.Node, source []byte) *Symbol {
-	nameNode := swiftNameNode(node, "type_identifier")
-	if nameNode == nil {
-		return nil
-	}
-	return &Symbol{
-		Name:      nameNode.Content(source),
-		Kind:      KindInterface,
-		Language:  "swift",
-		StartLine: node.StartPoint().Row + 1,
-		EndLine:   node.EndPoint().Row + 1,
-		Signature: extractSignature(node, source),
-	}
-}
-
-func (h *swiftHandler) mapFunction(node *sitter.Node, source []byte) *Symbol {
-	nameNode := swiftNameNode(node, "simple_identifier")
-	if nameNode == nil {
-		return nil
-	}
-	return &Symbol{
-		Name:      nameNode.Content(source),
-		Kind:      KindFunction,
-		Language:  "swift",
-		StartLine: node.StartPoint().Row + 1,
-		EndLine:   node.EndPoint().Row + 1,
-		Signature: extractSignature(node, source),
-	}
-}
-
-func (h *swiftHandler) mapMethod(node *sitter.Node, source []byte) *Symbol {
-	nameNode := swiftNameNode(node, "simple_identifier")
-	if nameNode == nil {
-		return nil
-	}
-	return &Symbol{
-		Name:      nameNode.Content(source),
-		Kind:      KindMethod,
-		Language:  "swift",
-		StartLine: node.StartPoint().Row + 1,
-		EndLine:   node.EndPoint().Row + 1,
-		Signature: extractSignature(node, source),
-	}
-}
-
 func (h *swiftHandler) mapVar(node *sitter.Node, source []byte) *Symbol {
 	// property_declaration: (pattern (simple_identifier) ...) — drill via pattern child.
-	patternNode := swiftNameNode(node, "pattern")
+	patternNode := firstChildOfType(node, "pattern")
 	if patternNode == nil {
 		return nil
 	}
-	nameNode := swiftNameNode(patternNode, "simple_identifier")
-	if nameNode == nil {
-		return nil
-	}
-	return &Symbol{
-		Name:      nameNode.Content(source),
-		Kind:      KindVar,
-		Language:  "swift",
-		StartLine: node.StartPoint().Row + 1,
-		EndLine:   node.EndPoint().Row + 1,
-		Signature: extractSignature(node, source),
-	}
-}
-
-func (h *swiftHandler) mapTypeAlias(node *sitter.Node, source []byte) *Symbol {
-	nameNode := swiftNameNode(node, "type_identifier")
-	if nameNode == nil {
-		return nil
-	}
-	return &Symbol{
-		Name:      nameNode.Content(source),
-		Kind:      KindType,
-		Language:  "swift",
-		StartLine: node.StartPoint().Row + 1,
-		EndLine:   node.EndPoint().Row + 1,
-		Signature: extractSignature(node, source),
-	}
+	nameNode := firstChildOfType(patternNode, "simple_identifier")
+	return h.symbolFromIdentifier(node, nameNode, source, KindVar)
 }

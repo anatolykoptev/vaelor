@@ -4,17 +4,13 @@
 
 Supports [pgx](https://github.com/jackc/pgx), [pg](https://github.com/go-pg/pg), [Bun](https://github.com/uptrace/bun), [Ent](https://github.com/ent/ent), [GORM](https://github.com/go-gorm/gorm), and [sqlx](https://github.com/jmoiron/sqlx)
 
+**pgvector-go 0.4.0 was recently released** - see [how to upgrade](#upgrading)
+
 [![Build Status](https://github.com/pgvector/pgvector-go/actions/workflows/build.yml/badge.svg)](https://github.com/pgvector/pgvector-go/actions)
 
 ## Getting Started
 
-Run:
-
-```sh
-go get github.com/pgvector/pgvector-go
-```
-
-And follow the instructions for your database library:
+Follow the instructions for your database library:
 
 - [pgx](#pgx)
 - [pg](#pg)
@@ -34,6 +30,13 @@ Or check out some examples:
 - [Bulk loading](examples/loading/main.go) with `COPY`
 
 ## pgx
+
+Run:
+
+```sh
+go get github.com/pgvector/pgvector-go
+go get github.com/pgvector/pgvector-go/pgx
+```
 
 Import the packages
 
@@ -92,9 +95,15 @@ _, err := conn.Exec(ctx, "CREATE INDEX ON items USING ivfflat (embedding vector_
 
 Use `vector_ip_ops` for inner product and `vector_cosine_ops` for cosine distance
 
-See a [full example](pgx_test.go)
+See a [full example](test/pgx_test.go)
 
 ## pg
+
+Run:
+
+```sh
+go get github.com/pgvector/pgvector-go
+```
 
 Import the package
 
@@ -145,9 +154,15 @@ _, err := conn.Exec(ctx, "CREATE INDEX ON items USING ivfflat (embedding vector_
 
 Use `vector_ip_ops` for inner product and `vector_cosine_ops` for cosine distance
 
-See a [full example](pg_test.go)
+See a [full example](test/pg_test.go)
 
 ## Bun
+
+Run:
+
+```sh
+go get github.com/pgvector/pgvector-go
+```
 
 Import the package
 
@@ -207,15 +222,24 @@ func (*Item) AfterCreateTable(ctx context.Context, query *bun.CreateTableQuery) 
 
 Use `vector_ip_ops` for inner product and `vector_cosine_ops` for cosine distance
 
-See a [full example](bun_test.go)
+See a [full example](test/bun_test.go)
 
 ## Ent
+
+Run:
+
+```sh
+go get github.com/pgvector/pgvector-go
+go get github.com/pgvector/pgvector-go/ent
+```
 
 Import the package
 
 ```go
-import "github.com/pgvector/pgvector-go"
-import entvec "github.com/pgvector/pgvector-go/ent"
+import (
+    "github.com/pgvector/pgvector-go"
+    entvec "github.com/pgvector/pgvector-go/ent"
+)
 ```
 
 Enable the extension (requires the [sql/execquery](https://entgo.io/docs/feature-flags/#sql-raw-api) feature)
@@ -276,9 +300,15 @@ func (Item) Indexes() []ent.Index {
 
 Use `vector_ip_ops` for inner product and `vector_cosine_ops` for cosine distance
 
-See a [full example](ent_test.go)
+See a [full example](test/ent_test.go)
 
 ## GORM
+
+Run:
+
+```sh
+go get github.com/pgvector/pgvector-go
+```
 
 Import the package
 
@@ -328,9 +358,15 @@ db.Exec("CREATE INDEX ON items USING ivfflat (embedding vector_l2_ops) WITH (lis
 
 Use `vector_ip_ops` for inner product and `vector_cosine_ops` for cosine distance
 
-See a [full example](gorm_test.go)
+See a [full example](test/gorm_test.go)
 
 ## sqlx
+
+Run:
+
+```sh
+go get github.com/pgvector/pgvector-go
+```
 
 Import the package
 
@@ -378,7 +414,7 @@ db.MustExec("CREATE INDEX ON items USING ivfflat (embedding vector_l2_ops) WITH 
 
 Use `vector_ip_ops` for inner product and `vector_cosine_ops` for cosine distance
 
-See a [full example](sqlx_test.go)
+See a [full example](test/sqlx_test.go)
 
 ## Reference
 
@@ -451,6 +487,30 @@ Get a slice
 slice := vec.Slice()
 ```
 
+## Upgrading
+
+### 0.4.0
+
+For pgx, run:
+
+```sh
+go get github.com/pgvector/pgvector-go
+go get github.com/pgvector/pgvector-go/pgx
+```
+
+For Ent, run:
+
+```sh
+go get github.com/pgvector/pgvector-go
+go get github.com/pgvector/pgvector-go/ent
+```
+
+For other database libraries, run:
+
+```sh
+go get github.com/pgvector/pgvector-go
+```
+
 ## History
 
 View the [changelog](https://github.com/pgvector/pgvector-go/blob/master/CHANGELOG.md)
@@ -471,7 +531,10 @@ git clone https://github.com/pgvector/pgvector-go.git
 cd pgvector-go
 go mod tidy
 createdb pgvector_go_test
-go generate ./test/ent
+cd test
+go mod tidy
+go generate ./ent
+go mod tidy
 go test -v
 ```
 
@@ -479,5 +542,7 @@ To run an example:
 
 ```sh
 createdb pgvector_example
-go run ./examples/loading
+cd examples
+go mod tidy
+go run ./loading
 ```

@@ -24,11 +24,15 @@ const (
 )
 
 // ExtractSnippets reads source files and extracts code context around changed symbols.
-// repoRoot is the absolute path to the repo root.
+// repoRoot is the absolute path to the repo root. Removed symbols are skipped:
+// their lines belong to the base revision, not to the tree read here.
 func ExtractSnippets(changed []ChangedSymbol, repoRoot string) []Snippet {
 	// Group symbols by file to avoid reading the same file multiple times.
 	byFile := make(map[string][]ChangedSymbol)
 	for _, cs := range changed {
+		if cs.ChangeType == ChangeRemoved {
+			continue
+		}
 		rel := filepath.Join(repoRoot, cs.FileDiff.Path)
 		byFile[rel] = append(byFile[rel], cs)
 	}

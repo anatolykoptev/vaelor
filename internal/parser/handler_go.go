@@ -142,11 +142,21 @@ func (h *goHandler) mapType(node *sitter.Node, source []byte) *Symbol {
 }
 
 func (h *goHandler) mapConst(node *sitter.Node, source []byte) *Symbol {
-	// Skip function-local const declarations.
+	return mapGoValue(node, source, "const_spec", KindConst)
+}
+
+func (h *goHandler) mapVar(node *sitter.Node, source []byte) *Symbol {
+	return mapGoValue(node, source, "var_spec", KindVar)
+}
+
+// mapGoValue maps a package-level const or var declaration to a Symbol named
+// after its first spec of type specType.
+func mapGoValue(node *sitter.Node, source []byte, specType string, kind NodeKind) *Symbol {
+	// Skip function-local declarations.
 	if parent := node.Parent(); parent != nil && parent.Type() != nodeTypeSourceFile {
 		return nil
 	}
-	spec := firstChildOfType(node, "const_spec")
+	spec := firstChildOfType(node, specType)
 	if spec == nil {
 		return nil
 	}
@@ -156,34 +166,11 @@ func (h *goHandler) mapConst(node *sitter.Node, source []byte) *Symbol {
 	}
 	return &Symbol{
 		Name:      nameNode.Content(source),
-		Kind:      KindConst,
+		Kind:      kind,
 		Language:  "go",
 		StartLine: node.StartPoint().Row + 1,
 		EndLine:   node.EndPoint().Row + 1,
 		Signature: extractSignature(spec, source), // spec, not node — avoids "const (" for blocks
-	}
-}
-
-func (h *goHandler) mapVar(node *sitter.Node, source []byte) *Symbol {
-	// Skip function-local var declarations.
-	if parent := node.Parent(); parent != nil && parent.Type() != nodeTypeSourceFile {
-		return nil
-	}
-	spec := firstChildOfType(node, "var_spec")
-	if spec == nil {
-		return nil
-	}
-	nameNode := spec.ChildByFieldName("name")
-	if nameNode == nil {
-		return nil
-	}
-	return &Symbol{
-		Name:      nameNode.Content(source),
-		Kind:      KindVar,
-		Language:  "go",
-		StartLine: node.StartPoint().Row + 1,
-		EndLine:   node.EndPoint().Row + 1,
-		Signature: extractSignature(spec, source), // spec, not node
 	}
 }
 
@@ -200,18 +187,6 @@ func extractSignature(node *sitter.Node, source []byte) string {
 		firstLine = strings.TrimRight(firstLine[:idx], " \t")
 	}
 	return strings.TrimSpace(firstLine)
-}
-
-// firstChildOfType returns the first direct child node with the given type.
-func firstChildOfType(node *sitter.Node, nodeType string) *sitter.Node {
-	count := int(node.ChildCount())
-	for i := range count {
-		child := node.Child(i)
-		if child != nil && child.Type() == nodeType {
-			return child
-		}
-	}
-	return nil
 }
 
 // detectTypeKind inspects a type_spec node to return KindStruct or KindInterface

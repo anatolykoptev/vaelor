@@ -1,7 +1,10 @@
 package semhealth
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/anatolykoptev/vaelor/internal/embeddings"
@@ -176,6 +179,16 @@ func (f *fakeGraphFilter) PairsSharingInterface(ctx context.Context, graphName s
 	return map[embeddings.PairKey]bool{}, nil
 }
 
+// captureDebugLog routes the default logger to a buffer for the test's duration.
+func captureDebugLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &buf
+}
+
 // TestFilterCallsEdges_DropsConnectedPairs asserts that a pair marked as
 // "connected by CALLS" in the fake is dropped and others are kept.
 func TestFilterCallsEdges_DropsConnectedPairs(t *testing.T) {
@@ -221,7 +234,11 @@ func TestFilterCallsEdges_ErrorDropsNothing(t *testing.T) {
 			return nil, errGraphUnavailable
 		},
 	}
+	logs := captureDebugLog(t)
 	kept, dropped := filterCallsEdges(context.Background(), fake, "testrepo", pairs)
+	if want := "dupfilter: PairsConnectedByCalls failed, keeping all pairs"; !strings.Contains(logs.String(), want) {
+		t.Errorf("error path: log = %q, want message %q", logs.String(), want)
+	}
 	if dropped != 0 {
 		t.Errorf("error path: dropped = %d, want 0 (graceful degradation)", dropped)
 	}
@@ -295,7 +312,11 @@ func TestFilterInterfaceSiblings_ErrorDropsNothing(t *testing.T) {
 			return nil, errGraphUnavailable
 		},
 	}
+	logs := captureDebugLog(t)
 	kept, dropped := filterInterfaceSiblings(context.Background(), fake, "testrepo", pairs)
+	if want := "dupfilter: PairsSharingInterface failed, keeping all pairs"; !strings.Contains(logs.String(), want) {
+		t.Errorf("error path: log = %q, want message %q", logs.String(), want)
+	}
 	if dropped != 0 {
 		t.Errorf("error path: dropped = %d, want 0 (graceful)", dropped)
 	}

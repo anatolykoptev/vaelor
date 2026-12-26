@@ -21,7 +21,7 @@ const (
 )
 
 // runFusionRank applies multi-signal fusion (Phase γ.D) to a ranked
-// hypothesis slice. It uses ranking.FusionRank (min-max + weighted sum)
+// hypothesis slice. It uses ranking.FusionRankWithBreakdown (min-max + weighted sum)
 // with the following signal weights:
 //
 //	metric_anomaly  0.40  — AnomalyScore (already 0..1)
@@ -100,20 +100,7 @@ func runFusionRank(
 		{Name: fusionSigHistorical, Weight: 0.10, Scores: historicalScores},
 	}
 
-	fused := ranking.FusionRank(signals) //nolint:staticcheck // SA1019: intentional deprecated ANALYZE_RANK_FUSION_MODE=minmax path
-
-	// Rebuild per-signal normalized scores for breakdown (re-apply normalizeMinMax logic).
-	// FusionRank does not expose per-signal normalized values, so we compute them inline.
-	// Note on duplication with ranking.FusionRank:
-	// We compute per-signal normalized scores locally for SignalBreakdown because
-	// ranking.FusionRank doesn't expose its internal normalized values. Both paths use
-	// min-max normalization — if the package's algorithm changes (e.g. softmax migration
-	// per the deprecation note), TestFusionRankAndBreakdownAgree catches the divergence
-	// by asserting fused_score == sum(breakdown[i] * weight[i]).
-	normalizedSignals := make([]map[string]float64, len(signals))
-	for i, sig := range signals {
-		normalizedSignals[i] = normalizeSignalScores(sig.Scores)
-	}
+	fused, normalizedSignals := ranking.FusionRankWithBreakdown(signals)
 
 	// Attach FusedScore and SignalBreakdown to each hypothesis.
 	out := make([]investigate.Hypothesis, len(hyps))
@@ -121,12 +108,9 @@ func runFusionRank(
 	for i := range out {
 		key := out[i].Subject
 		out[i].FusedScore = fused[key]
-		out[i].SignalBreakdown = map[string]float64{
-			fusionSigMetricAnomaly: normalizedSignals[0][key],
-			fusionSigRecency:       normalizedSignals[1][key],
-			fusionSigComplexity:    normalizedSignals[2][key],
-			fusionSigImpact:        normalizedSignals[3][key],
-			fusionSigHistorical:    normalizedSignals[4][key],
+		out[i].SignalBreakdown = make(map[string]float64, len(signals))
+		for j, sig := range signals {
+			out[i].SignalBreakdown[sig.Name] = normalizedSignals[j][key]
 		}
 	}
 
@@ -140,37 +124,6 @@ func runFusionRank(
 		return out[i].Subject < out[j].Subject
 	})
 
-	return out
-}
-
-// normalizeSignalScores applies min-max normalization to a score map.
-// Returns empty map for all-equal input (rng==0), matching ranking.FusionRank behavior.
-//
-// This mirrors the unexported normalizeMinMax in the ranking package. The duplication
-// is intentional: FusionRank does not expose per-signal normalized values, and we need
-// them for SignalBreakdown. If ranking ever changes its normalization algorithm,
-// TestFusionRankAndBreakdownAgree will catch the divergence.
-func normalizeSignalScores(scores map[string]float64) map[string]float64 {
-	if len(scores) == 0 {
-		return map[string]float64{}
-	}
-	minVal, maxVal := math.Inf(1), math.Inf(-1)
-	for _, v := range scores {
-		if v < minVal {
-			minVal = v
-		}
-		if v > maxVal {
-			maxVal = v
-		}
-	}
-	rng := maxVal - minVal
-	out := make(map[string]float64, len(scores))
-	if rng == 0 {
-		return out // all zeros
-	}
-	for k, v := range scores {
-		out[k] = (v - minVal) / rng
-	}
 	return out
 }
 

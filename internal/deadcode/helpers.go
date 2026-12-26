@@ -110,11 +110,3 @@ func classifyConfidence(sym *parser.Symbol, exported bool) string {
 	}
 	return ConfidenceHigh
 }
-
-// lines returns the number of source lines for a symbol.
-func lines(sym *parser.Symbol) int {
-	if sym.EndLine >= sym.StartLine {
-		return int(sym.EndLine-sym.StartLine) + 1
-	}
-	return 1
-}

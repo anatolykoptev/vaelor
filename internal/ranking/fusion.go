@@ -19,9 +19,18 @@ type Signal struct {
 // harness validates rrf with no per-repo regression >2%; remove next sprint
 // after the default flip.
 func FusionRank(signals []Signal) map[string]float64 {
-	if len(signals) == 0 {
-		return map[string]float64{}
-	}
+	return fusionRank(signals, nil)
+}
+
+// FusionRankWithBreakdown also returns each signal's normalized scores in
+// input order. The rank and its explanation share a single normalization pass.
+func FusionRankWithBreakdown(signals []Signal) (map[string]float64, []map[string]float64) {
+	breakdown := make([]map[string]float64, len(signals))
+	result := fusionRank(signals, breakdown)
+	return result, breakdown
+}
+
+func fusionRank(signals []Signal, breakdown []map[string]float64) map[string]float64 {
 	files := make(map[string]struct{})
 	for _, sig := range signals {
 		for f := range sig.Scores {
@@ -29,8 +38,11 @@ func FusionRank(signals []Signal) map[string]float64 {
 		}
 	}
 	result := make(map[string]float64, len(files))
-	for _, sig := range signals {
+	for i, sig := range signals {
 		normalized := normalizeMinMax(sig.Scores)
+		if breakdown != nil {
+			breakdown[i] = normalized
+		}
 		for file := range files {
 			result[file] += normalized[file] * sig.Weight
 		}

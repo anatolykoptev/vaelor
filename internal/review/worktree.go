@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // PRWorktree creates an isolated git worktree at FETCH_HEAD so the call
@@ -41,7 +42,10 @@ func CreatePRWorktree(ctx context.Context, repoRoot, ref string) (*PRWorktree, e
 	wtPath := filepath.Join(tmpDir, "worktree")
 
 	cleanup := func() {
-		if _, err := GitExec(ctx, repoRoot, "worktree", "remove", "--force", wtPath); err != nil {
+		// An interrupted request still owns its Git registration.
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		if _, err := GitExec(cleanupCtx, repoRoot, "worktree", "remove", "--force", wtPath); err != nil {
 			slog.Debug("worktree remove failed (will rm anyway)",
 				slog.String("path", wtPath), slog.Any("error", err))
 		}

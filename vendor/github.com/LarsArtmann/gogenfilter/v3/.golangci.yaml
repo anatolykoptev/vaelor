@@ -1,7 +1,7 @@
 version: "2"
 run:
   timeout: 5m
-  go: 1.26.3
+  go: "1.27"
   build-tags:
     - goexperiment.arenas
     - goexperiment.goroutineleakprofile
@@ -16,7 +16,6 @@ output:
   formats: {}
 linters:
   enable:
-    - arangolint
     - asasalint
     - asciicheck
     - bidichk
@@ -39,7 +38,7 @@ linters:
     - errname
     - errorlint
     - exhaustive
-    - exhaustruct
+    - exhaustruct_v5
     - exptostd
     - fatcontext
     - forbidigo
@@ -88,7 +87,6 @@ linters:
     - nilnil
     - nlreturn
     - noctx
-    - noinlineerr
     - nolintlint
     - nonamedreturns
     - nosprintfhostport
@@ -125,7 +123,11 @@ linters:
     - wrapcheck
     - wsl_v5
     - zerologlint
+  disable:
+    - noinlineerr
   settings:
+    cyclop:
+      max-complexity: 12
     depguard:
       rules:
         main:
@@ -136,12 +138,51 @@ linters:
             - github.com/LarsArtmann/gogenfilter
             - github.com/onsi/ginkgo/v2
             - github.com/onsi/gomega
-    exhaustruct:
-      exclude:
+    errcheck:
+      check-type-assertions: true
+      exclude-functions:
+        - (*os.File).Close
+        - (io.Closer).Close
+        - (*sql.DB).Close
+        - (*sql.Rows).Close
+        - (*sql.Stmt).Close
+        - (net.Conn).Close
+        - (*net.TCPConn).Close
+        - (*net.UDPConn).Close
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+        - fmt.Print
+        - fmt.Printf
+        - fmt.Println
+        - (*strings.Builder).WriteString
+        - (*bytes.Buffer).WriteString
+    exhaustruct_v5:
+      ignore-patterns:
         - .*/fstest\.MapFile
+    funlen:
+      lines: 200
+      statements: 100
+    ginkgolinter:
+      forbid-focus-container: true
+      forbid-spec-pollution: true
+    gocognit:
+      min-complexity: 25
+    goconst:
+      ignore-tests: true
+      min-len: 4
+      min-occurrences: 5
     gocritic:
       disabled-checks:
         - ifElseChain
+    gocyclo:
+      min-complexity: 20
+    gomoddirectives:
+      replace-local: true
+    gosec:
+      excludes:
+        - G304
+        - G115
     ireturn:
       allow:
         - error
@@ -149,19 +190,189 @@ linters:
         - anon
         - stdlib
         - generic
+    makezero:
+      always: true
+    mnd:
+      ignored-files:
+        - _test\.go
+    nestif:
+      min-complexity: 6
+    revive:
+      rules:
+        - disabled: true
+          name: exported
+        - disabled: true
+          name: package-comments
+    tagalign:
+      align: false
+      order:
+        - binding
+        - json
+        - yaml
+        - xml
+        - toml
+        - validate
+        - mapstructure
+      sort: true
+    tagliatelle:
+      case:
+        rules:
+          yaml: snake
+    testifylint:
+      disable:
+        - go-require
+      enable-all: true
+    varnamelen:
+      ignore-map-index-ok: true
+      ignore-names:
+        - err
+        - ok
+        - tt
+        - tc
+        - f
+        - fn
+        - t
+        - i
+        - m
+        - g
+        - a
+        - b
+        - v
+      ignore-type-assert-ok: true
+    wrapcheck:
+      ignore-sig-regexps:
+        - encoding/json
+        - fmt\.
+        - errors\.
+        - slices\.
+        - maps\.
+        - sort\.
+        - time\.
+        - net/http
+        - os\.
+        - io\.
+        - strings\.
+        - strconv\.
+        - path\.
+        - filepath\.
+        - compress/gzip
+        - \(context\.Context\)\.Err
+        - github\.com/larsartmann/([^/]+/pkg/errors|go-error-family)\.
+      ignore-sigs:
+        - .Errorf(
+        - errors.New(
+        - errors.Unwrap(
+        - errors.Join(
+        - .Wrap(
+        - .Wrapf(
+        - .WithMessage(
+        - .WithMessagef(
+        - .WithStack(
   exclusions:
+    generated: lax
     rules:
       - path: _test\.go
         linters:
           - cyclop
           - funlen
           - gocognit
+          - goconst
+          - gocyclo
+          - maintidx
           - revive
           - testpackage
+          - exhaustruct_v5
+          - gochecknoglobals
+          - forcetypeassert
+          - gosec
+          - errcheck
+          - wrapcheck
+          - ireturn
+          - recvcheck
+          - contextcheck
+          - exhaustive
+      - path: _test\.go
+        text: unused
+        linters:
+          - unused
+      # The golangci-lint module plugin lives in its own module and is bound by
+      # the plugin framework contract, which these library-oriented rules
+      # contradict: it must import register + go/analysis (depguard), register
+      # itself in init() (gochecknoinits), return the register interface from
+      # New (ireturn), leave x/tools struct fields unset (exhaustruct_v5), and
+      # return (nil, nil) from Analyzer.Run on success (nilnil).
+      - path: (^|/)plugin(_test)?\.go$
+        linters:
+          - depguard
+          - exhaustruct_v5
+          - gochecknoinits
+          - ireturn
+          - nilnil
+    paths:
+      - \.gen\.go$
+      - \.pb\.go$
+      - ^testdata/ent/client\.go$
+      - ^testdata/go-swagger/user\.go$
+      - ^testdata/gqlgen/generated\.go$
+      - ^testdata/sqlc/
+      - _easyjson\.go$
+      - _enum\.go$
+      - _gen\.go$
+      - _mock\.go$
+      - _moq\.go$
+      - _string\.go$
+      - _templ\.go$
+      - fake_.*\.go$
+      - mock_.*\.go$
+      - testdata/counterfeiter/
+      - testdata/easyjson/
+      - testdata/ent/
+      - testdata/go-swagger/
+      - testdata/gqlgen/
+      - testdata/mockery/
+      - testdata/msgp/
+      - testdata/sqlc/
+      - vendor/
+      - wire_gen\.go$
+      - zz_generated\..*\.go$
 formatters:
   enable:
     - gci
     - goimports
     - gofumpt
     - golines
-issues: {}
+    - swaggo
+  settings:
+    golines:
+      max-len: 120
+  exclusions:
+    generated: lax
+    paths:
+      - \.gen\.go$
+      - \.pb\.go$
+      - ^testdata/ent/client\.go$
+      - ^testdata/go-swagger/user\.go$
+      - ^testdata/gqlgen/generated\.go$
+      - ^testdata/sqlc/
+      - _easyjson\.go$
+      - _enum\.go$
+      - _gen\.go$
+      - _mock\.go$
+      - _moq\.go$
+      - _string\.go$
+      - _templ\.go$
+      - fake_.*\.go$
+      - mock_.*\.go$
+      - testdata/counterfeiter/
+      - testdata/easyjson/
+      - testdata/ent/
+      - testdata/go-swagger/
+      - testdata/gqlgen/
+      - testdata/mockery/
+      - testdata/msgp/
+      - testdata/sqlc/
+      - wire_gen\.go$
+      - zz_generated\..*\.go$
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

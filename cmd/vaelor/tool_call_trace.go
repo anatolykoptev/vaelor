@@ -182,18 +182,6 @@ func pruneChildrenShallow(nodes []callgraph.CallChainNode) []callgraph.CallChain
 	return result
 }
 
-// marshalTraceXML renders a trace XML response struct as a complete XML
-// document string with the xml.Header prolog. Each rung closure in the
-// ladder uses this so every rendering is a self-consistent, parseable
-// document.
-func marshalTraceXML(v any) string {
-	data, err := xml.Marshal(v)
-	if err != nil {
-		return xmlMarshalErrorFragment(err)
-	}
-	return xml.Header + string(data)
-}
-
 // callTraceTraceFromAGE is the test seam for codegraph.TraceFromAGE. It is a
 // package-level variable so handler-level tests can simulate an AGE miss
 // without requiring a live AGE graph.
@@ -432,7 +420,7 @@ func handleCallTrace(ctx context.Context, input CallTraceInput, deps analyze.Dep
 	// here).
 	//
 	// Laziness: each rung's rendering work (struct construction +
-	// convertTraceNodes + marshalTraceXML) is INSIDE the closure, so an
+	// convertTraceNodes + marshalXMLDocument) is INSIDE the closure, so an
 	// unreached rung is never rendered. The common case (full tree fits
 	// rung 1) does exactly one render, not three.
 	ladder := mcpmeta.Ladder{
@@ -455,7 +443,7 @@ func handleCallTrace(ctx context.Context, input CallTraceInput, deps analyze.Dep
 			if output.Narrative != "" {
 				resp.Trace.Narrative = &xmlCDATA{Inner: wrapCDATA(output.Narrative)}
 			}
-			return marshalTraceXML(resp)
+			return marshalXMLDocument(resp)
 		}},
 		{Name: rungDepthOne, Render: func() string {
 			// Rung 2: depth-1 — direct callers/callees only, deeper levels
@@ -480,7 +468,7 @@ func handleCallTrace(ctx context.Context, input CallTraceInput, deps analyze.Dep
 					Nodes:                 convertTraceNodes(prunedTree),
 				},
 			}
-			return marshalTraceXML(resp)
+			return marshalXMLDocument(resp)
 		}},
 		{Name: rungCounts, Render: func() string {
 			// Rung 3: counts — N callers/callees across M files + immediate list.
@@ -495,7 +483,7 @@ func handleCallTrace(ctx context.Context, input CallTraceInput, deps analyze.Dep
 					Nodes:     immediateNodes,
 				},
 			}
-			return marshalTraceXML(resp)
+			return marshalXMLDocument(resp)
 		}},
 	}
 	body := renderLadder(ladder, "call_trace", outputDir, mcpmeta.DefaultBudget)

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"sort"
+	"strconv"
 
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
 	"github.com/anatolykoptev/vaelor/internal/langutil"
@@ -262,7 +263,7 @@ func buildFlow(
 
 	community := "0"
 	if c, ok := communities[flowSymKey(root, entry)]; ok {
-		community = intToString(c)
+		community = strconv.Itoa(c)
 	}
 
 	name := entry.Name + flowArrow + leaf.Name
@@ -330,30 +331,6 @@ func newFlowID() string {
 		return "00000000"
 	}
 	return hex.EncodeToString(b)
-}
-
-// intToString converts an int to its decimal string representation.
-// Avoids pulling in strconv or fmt in this path.
-func intToString(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	negative := n < 0
-	if negative {
-		n = -n
-	}
-	var buf [20]byte
-	pos := len(buf)
-	for n > 0 {
-		pos--
-		buf[pos] = byte('0' + n%10)
-		n /= 10
-	}
-	if negative {
-		pos--
-		buf[pos] = '-'
-	}
-	return string(buf[pos:])
 }
 
 // buildCommunityMap converts the vertexData slice produced by injectCommunities

@@ -804,6 +804,91 @@ func Handler() string { return "dd" }
 	}
 }
 
+// TestSearchSymbols_QualifiedAndMultiword covers Receiver.Method and word queries,
+// their ranking, and that plain and wildcard queries stay anchored to the name.
+func TestSearchSymbols_QualifiedAndMultiword(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "client.go"), `package client
+
+type Client struct{}
+type Server struct{}
+
+func (c *Client) SearchScoped() {}
+func (s *Server) SearchScoped() {}
+func SearchScopedByRepo() {}
+func ResearchScoped() {}
+func collect_coupling() {}
+func RefreshOAuthToken() {}
+func ParseHTTPServerURL() {}
+func Authorize() {}
+`)
+	for _, tc := range []struct {
+		query string
+		want  string
+	}{
+		{"Client.SearchScoped", "Client.SearchScoped"},
+		{"client.searchscoped", "Client.SearchScoped"},
+		{"Client.Search*", "Client.SearchScoped"},
+		{"SearchScoped", "Client.SearchScoped Server.SearchScoped"},
+		{"search scoped", "Client.SearchScoped Server.SearchScoped SearchScopedByRepo"},
+		{"client scoped", "Client.SearchScoped"},
+		{"collect coupling", "collect_coupling"},
+		{"oauth token", "RefreshOAuthToken"},
+		{"OAuth Token", "RefreshOAuthToken"},
+		{"http url", "ParseHTTPServerURL"},
+		{"HTTPServer parse", "ParseHTTPServerURL"},
+		{"search", ""},
+		{"Client*", "Client"},
+		{"author token", ""},
+	} {
+		symbols, err := SearchSymbols(t.Context(), SymbolSearchInput{Root: root, Query: tc.query})
+		if err != nil {
+			t.Fatalf("SearchSymbols(%q): %v", tc.query, err)
+		}
+		var names []string
+		for _, sym := range symbols {
+			names = append(names, strings.TrimPrefix(sym.Receiver+"."+sym.Name, "."))
+		}
+		if got := strings.Join(names, " "); got != tc.want {
+			t.Errorf("query %q = %q, want %q", tc.query, got, tc.want)
+		}
+	}
+}
+
+// TestSearchSymbolPage_RanksAllMatchesBeforeCut puts the exact match after more
+// than limit*5 weaker ones, and checks that pages cover every match once.
+func TestSearchSymbolPage_RanksAllMatchesBeforeCut(t *testing.T) {
+	t.Parallel()
+	const weaker = 12
+	root := t.TempDir()
+	var src strings.Builder
+	src.WriteString("package p\n")
+	for i := range weaker {
+		src.WriteString("func LoadConfig" + string(rune('A'+i)) + "x() {}\n")
+	}
+	src.WriteString("func loadConfig() {}\n")
+	writeFile(t, filepath.Join(root, "p.go"), src.String())
+
+	seen := make(map[string]bool)
+	for offset := 0; offset <= weaker; offset++ {
+		page, err := SearchSymbolPage(t.Context(), SymbolSearchInput{Root: root, Query: "load config", Limit: 1, Offset: offset})
+		if err != nil {
+			t.Fatalf("SearchSymbolPage: %v", err)
+		}
+		if page.Total != weaker+1 || len(page.Symbols) != 1 {
+			t.Fatalf("offset %d: total=%d symbols=%d", offset, page.Total, len(page.Symbols))
+		}
+		if offset == 0 && page.Symbols[0].Name != "loadConfig" {
+			t.Errorf("first match = %q, want loadConfig", page.Symbols[0].Name)
+		}
+		seen[page.Symbols[0].Name] = true
+	}
+	if len(seen) != weaker+1 {
+		t.Errorf("pages covered %d distinct symbols, want %d", len(seen), weaker+1)
+	}
+}
+
 // TestSearchSymbols_LimitExceedsTotal verifies that limit > total symbols is safe.
 func TestSearchSymbols_LimitExceedsTotal(t *testing.T) {
 	t.Parallel()

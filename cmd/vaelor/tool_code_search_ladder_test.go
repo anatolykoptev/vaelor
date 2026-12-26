@@ -525,17 +525,17 @@ func TestCodeSearch_NearBudgetCeiling_PointerSurvives(t *testing.T) {
 // prove it either: hoisting only the format* call out of the closure (the
 // mutation below) leaves the marshal call lazy and the count at 1.
 //
-// RED-on-revert: hoist any rung's marshalSearchXML(format*(...)) call out of
+// RED-on-revert: hoist any rung's marshalXMLDocument(format*(...)) call out of
 // its closure (eager pre-rendering) and the count exceeds 1 → RED. Remove the
 // seam increments from the formatters and the count stays 0 → RED.
 //
 // Mutation that must turn it RED (#1072): hoist the rung-3 formatter above the
-// ladder while keeping marshalSearchXML inside the closure —
+// ladder while keeping marshalXMLDocument inside the closure —
 //
 //	summary := formatCodeSearchXMLSummary(input, matches, mappings)
 //	ladder := mcpmeta.Ladder{
 //		...
-//		{Name: "counts", Render: func() string { return marshalSearchXML(summary) }},
+//		{Name: "counts", Render: func() string { return marshalXMLDocument(summary) }},
 //	}
 //
 // — the eager formatting increments the spy even though rung 3 never renders,

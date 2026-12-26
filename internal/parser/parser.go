@@ -11,6 +11,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	sitter "github.com/smacker/go-tree-sitter"
 
@@ -158,6 +159,24 @@ type Symbol struct {
 	RuneKind string
 }
 
+// LineCount returns the inclusive span of the declaration, with a minimum of one line.
+func (s *Symbol) LineCount() int {
+	if s.EndLine < s.StartLine {
+		return 1
+	}
+	return int(s.EndLine-s.StartLine) + 1
+}
+
+// HasTestAttribute reports whether an attribute marks a test, including Rust inline tests.
+func (s *Symbol) HasTestAttribute() bool {
+	for _, attr := range s.Attributes {
+		if strings.Contains(attr, "test") {
+			return true
+		}
+	}
+	return false
+}
+
 // ParseResult contains the symbols extracted from a single source file.
 type ParseResult struct {
 	// File is the absolute path to the parsed file.
@@ -285,4 +304,17 @@ func applyDetectedSymbolLanguage(result *ParseResult, path string, opts ParseOpt
 	for _, sym := range result.Symbols {
 		sym.Language = lang
 	}
+}
+
+// firstChildOfType returns the first direct child node with the given type.
+// Swift and Kotlin need this when the grammar lacks named fields.
+func firstChildOfType(node *sitter.Node, nodeType string) *sitter.Node {
+	count := int(node.ChildCount())
+	for i := range count {
+		child := node.Child(i)
+		if child != nil && child.Type() == nodeType {
+			return child
+		}
+	}
+	return nil
 }

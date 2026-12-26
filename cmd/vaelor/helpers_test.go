@@ -1,9 +1,13 @@
 package main
 
 import (
+	"encoding/xml"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,6 +44,37 @@ func TestAppendMetaFooter_NonEmptyAppends(t *testing.T) {
 	want := "body\n\n<!-- meta: " + `{"duration_ms":50,"hint":"next call X"}` + " -->"
 	if got != want {
 		t.Fatalf("appendMetaFooter:\n got %q\nwant %q", got, want)
+	}
+}
+
+// TestAppendMetaFooter_HyphenRunsStayValidXML verifies hyphen runs in envelope
+// strings neither break the XML comment nor change the decoded values.
+// RED-on-revert: without the escape the XML decoder rejects "--" in a comment.
+func TestAppendMetaFooter_HyphenRunsStayValidXML(t *testing.T) {
+	for _, s := range []string{
+		"tasks--demo.py", "a---b", "----", `dir\--x`, "ends--", "--> <x>", "single-hyphen -1",
+	} {
+		t.Run(s, func(t *testing.T) {
+			env := mcpmeta.Envelope{DurationMS: -5, Hint: s, SourcePath: "/src/" + s, GraphStaleAgeS: -1.5}
+			got := appendMetaFooter("<response></response>", env)
+
+			dec := xml.NewDecoder(strings.NewReader(got))
+			for {
+				_, err := dec.Token()
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					t.Fatalf("footer is not well-formed XML: %v\n%s", err, got)
+				}
+			}
+
+			back := parseMetaFooter(t, got)
+			if back.Hint != env.Hint || back.SourcePath != env.SourcePath ||
+				back.DurationMS != env.DurationMS || back.GraphStaleAgeS != env.GraphStaleAgeS {
+				t.Fatalf("round trip:\n got %+v\nwant %+v", back, env)
+			}
+		})
 	}
 }
 

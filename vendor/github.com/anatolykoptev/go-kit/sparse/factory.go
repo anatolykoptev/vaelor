@@ -3,6 +3,7 @@ package sparse
 import (
 	"errors"
 	"fmt"
+	"github.com/anatolykoptev/go-kit/httputil"
 	"log/slog"
 	"os"
 	"strconv"
@@ -151,7 +152,7 @@ func newHTTPFromConfigWithTimeout(cfg Config, timeout time.Duration, logger *slo
 	}
 	e := NewHTTPSparseEmbedder(cfg.HTTPBaseURL, model, logger, opts...)
 	logger.Info("sparse: http",
-		slog.String("url", cfg.HTTPBaseURL),
+		slog.String("url", httputil.ForLog(cfg.HTTPBaseURL)),
 		slog.String("model", model),
 	)
 	return e, nil

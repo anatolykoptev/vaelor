@@ -2,11 +2,24 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/anatolykoptev/vaelor/internal/analyze"
+	"github.com/anatolykoptev/vaelor/internal/callgraph"
+	"github.com/anatolykoptev/vaelor/internal/mcpmeta"
+	"github.com/anatolykoptev/vaelor/internal/oxcodes"
 )
 
 // deltaTestGitRepo builds a temp git repo with a main branch and a feature
@@ -43,6 +56,110 @@ func deltaTestGitRepo(t *testing.T) string {
 	run("commit", "-m", "feature-only")
 	run("checkout", "main")
 	return dir
+}
+
+// reviewFeatureFiles commits n source files to the feature branch and reviews
+// main..feature through the handler and the tool wrapper's budget shaping. It
+// fails unless the final text is one well-formed document within the budget.
+func reviewFeatureFiles(t *testing.T, n int, outputDir string) (string, xmlDeltaResponse) {
+	t.Helper()
+	orig := reviewDeltaBuildFromRepo
+	t.Cleanup(func() { reviewDeltaBuildFromRepo = orig })
+	reviewDeltaBuildFromRepo = func(context.Context, callgraph.TraceRepoInput) (*callgraph.CallGraph, error) {
+		return &callgraph.CallGraph{Tier: "basic"}, nil
+	}
+
+	dir := deltaTestGitRepo(t)
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %s: %s", args, err, out)
+		}
+	}
+	git("checkout", "feature")
+	body := strings.Repeat("\tprintln(\"<a & 'b'> ]]>\")\n", 25)
+	for i := range n {
+		src := fmt.Sprintf("package main\n\n// \x1b\nfunc Generated%03d() {\n%s}\n", i, body)
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("part&%03d.go", i)), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("add", ".")
+	git("commit", "-m", "many files")
+	git("checkout", "main")
+
+	res, err := handleReviewDelta(context.Background(), ReviewDeltaInput{Repo: dir, Base: "main", Head: "feature"},
+		analyze.Deps{}, nil, outputDir)
+	if err != nil {
+		t.Fatalf("handleReviewDelta: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("tool error: %s", textContentOf(t, res))
+	}
+	applyBudgetAndTook(res, time.Millisecond, mcpmeta.Envelope{})
+	text := textContentOf(t, res)
+	if len(text) > mcpmeta.DefaultBudget {
+		t.Errorf("response is %d bytes, budget %d", len(text), mcpmeta.DefaultBudget)
+	}
+	return text, parseDelta(t, text)
+}
+
+// parseDelta decodes text to EOF, so a cut anywhere or trailing prose fails.
+func parseDelta(t *testing.T, text string) xmlDeltaResponse {
+	t.Helper()
+	var resp xmlDeltaResponse
+	dec := xml.NewDecoder(strings.NewReader(text))
+	if err := dec.Decode(&resp); err != nil {
+		t.Fatalf("response is not valid XML: %v\n%s", err, firstN(text, 400))
+	}
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			return resp
+		}
+		if err != nil {
+			t.Fatalf("invalid XML after the document: %v", err)
+		}
+		if data, ok := tok.(xml.CharData); ok && strings.TrimSpace(string(data)) != "" {
+			t.Fatalf("text after the document: %q", data)
+		}
+	}
+}
+
+func TestHandleReviewDelta_SevenFilesKeepEveryChange(t *testing.T) {
+	_, resp := reviewFeatureFiles(t, 6, t.TempDir()) // plus feature_only.go
+	if len(resp.ChangedFiles) != 7 || len(resp.ChangedSymbols) != 7 {
+		t.Errorf("inline files=%d symbols=%d, want all 7 of each", len(resp.ChangedFiles), len(resp.ChangedSymbols))
+	}
+	if resp.Summary == nil || resp.Summary.Snippets == 0 {
+		t.Errorf("summary = %+v, want the dropped snippets counted", resp.Summary)
+	}
+}
+
+func TestHandleReviewDelta_LargeReportIsCondensedAndRetrievable(t *testing.T) {
+	outputDir := t.TempDir()
+	const files = 301 // 300 generated plus feature_only.go
+	text, resp := reviewFeatureFiles(t, files-1, outputDir)
+	if resp.Summary == nil || resp.Summary.Files != files || resp.Summary.Added != files {
+		t.Errorf("summary = %+v, want %d files and additions", resp.Summary, files)
+	}
+
+	spills, err := filepath.Glob(filepath.Join(outputDir, "review_delta_*.txt"))
+	if err != nil || len(spills) != 1 {
+		t.Fatalf("spill files = %v (err %v), want one", spills, err)
+	}
+	if !strings.Contains(text, filepath.Base(spills[0])) || !strings.Contains(text, "read_output") {
+		t.Errorf("response does not point at the saved report: %s", text)
+	}
+	full, err := os.ReadFile(spills[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := parseDelta(t, string(full))
+	if len(saved.ChangedFiles) != files || len(saved.ChangedSymbols) != files || len(saved.Snippets) != files {
+		t.Errorf("saved report has files=%d symbols=%d snippets=%d, want %d of each",
+			len(saved.ChangedFiles), len(saved.ChangedSymbols), len(saved.Snippets), files)
+	}
 }
 
 // TestTryHeadWorktree_CreatesAndCleans verifies that for a head ref pointing
@@ -131,5 +248,70 @@ func TestTryHeadWorktree_UnknownRef_FallbackWithNote(t *testing.T) {
 	}
 	if !strings.Contains(note, "working tree") {
 		t.Fatalf("fallback note should mention working-tree fallback; got %q", note)
+	}
+}
+
+func TestDeltaAnalysisRootExcludesLocalEdits(t *testing.T) {
+	dir := deltaTestGitRepo(t)
+	for _, name := range []string{"new_test.go", "main.go"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("package main\nfunc TestLocalOnly() {}\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, head := range []string{"", "HEAD", "main"} {
+			root, note, cleanup := deltaAnalysisRoot(t.Context(), dir, head)
+			data, err := os.ReadFile(filepath.Join(root, "main.go"))
+			_, testErr := os.Stat(filepath.Join(root, "new_test.go"))
+			cleanup()
+			if note != "" || err != nil || string(data) != "package main\nfunc main() {}\n" || !os.IsNotExist(testErr) {
+				t.Errorf("head=%q after editing %s: note=%q, main=%q err=%v, untracked test err=%v", head, name, note, data, err, testErr)
+			}
+		}
+		if name == "new_test.go" {
+			if err := os.Remove(filepath.Join(dir, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func TestReviewDeltaPolicyAndQualityUseCommittedTree(t *testing.T) {
+	dir := deltaTestGitRepo(t)
+	deltaGit(t, dir, "checkout", "feature")
+	commitDeltaFile(t, dir, ".go-code.yaml", "rules:\n  forbidden_imports:\n    - pattern: unsafe\n      reason: test rule\n")
+	const source = "package main\nimport _ \"unsafe\"\nfunc CommittedOnly() {}\n"
+	commitDeltaFile(t, dir, "sample.go", source)
+	if err := os.WriteFile(filepath.Join(dir, "sample.go"), []byte("package main\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOCODE_DEFAULT_POLICY", "")
+	saved := reviewDeltaBuildFromRepo
+	t.Cleanup(func() { reviewDeltaBuildFromRepo = saved })
+	reviewDeltaBuildFromRepo = func(context.Context, callgraph.TraceRepoInput) (*callgraph.CallGraph, error) {
+		return &callgraph.CallGraph{Tier: "basic"}, nil
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/dataflow/analyze" {
+			var in oxcodes.DataflowInput
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+				t.Error(err)
+				http.Error(w, "request", http.StatusBadRequest)
+				return
+			}
+			got, err := os.ReadFile(filepath.Join(in.Root, "sample.go"))
+			if err != nil || string(got) != source {
+				t.Errorf("quality read %q instead of committed source: %v", got, err)
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer srv.Close()
+	res, err := runReviewDelta(t.Context(), ReviewDeltaInput{Repo: dir, Base: "main", Head: "HEAD", Language: "go"}, analyze.Deps{OxCodes: oxcodes.NewClient(srv.URL)}, nil, "", deltaCLI)
+	if err != nil || res.IsError {
+		t.Fatalf("review: %v %v", res, err)
+	}
+	out := textContentOf(t, res)
+	if !strings.Contains(out, "policy:forbidden_import sample.go:2") || !strings.Contains(out, "<dataflow") {
+		t.Fatalf("missing committed policy or dataflow: %s", out)
 	}
 }

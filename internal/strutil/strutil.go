@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"hash/fnv"
+	"strings"
 )
 
 // CommonPrefixLen returns the length of the longest common byte prefix of a and b.
@@ -39,4 +40,19 @@ func RepoKey(repoPath string) string {
 	var buf [4]byte
 	binary.BigEndian.PutUint32(buf[:], h.Sum32())
 	return "code_" + hex.EncodeToString(buf[:])
+}
+
+// SplitImageTag separates the optional tag after the last slash. A colon in
+// a registry host:port is not a tag. Callers handle digests and defaults.
+func SplitImageTag(ref string) (image, tag string) {
+	i := strings.LastIndexByte(ref, ':')
+	if i < 0 || strings.Contains(ref[i+1:], "/") {
+		return ref, ""
+	}
+	return ref[:i], ref[i+1:]
+}
+
+// TOMLSection extracts a section name after a manifest reader recognizes a header.
+func TOMLSection(line string) string {
+	return strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, "["), "]"))
 }

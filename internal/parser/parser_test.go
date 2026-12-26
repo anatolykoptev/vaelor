@@ -44,11 +44,20 @@ func process(input string) string {
 	for _, sym := range result.Symbols {
 		byName[sym.Name] = sym
 	}
-	if _, ok := byName["Version"]; !ok {
-		t.Error("package-level const Version should be captured")
-	}
-	if _, ok := byName["DefaultName"]; !ok {
-		t.Error("package-level var DefaultName should be captured")
+	for _, want := range []parser.Symbol{
+		{Name: "Version", Kind: parser.KindConst, StartLine: 6, EndLine: 6, Signature: `Version = "1.0"`},
+		{Name: "DefaultName", Kind: parser.KindVar, StartLine: 9, EndLine: 9, Signature: `DefaultName = "example"`},
+	} {
+		got, ok := byName[want.Name]
+		if !ok {
+			t.Errorf("package-level %s %s should be captured", want.Kind, want.Name)
+			continue
+		}
+		if got.Kind != want.Kind || got.Language != "go" || got.StartLine != want.StartLine ||
+			got.EndLine != want.EndLine || got.Signature != want.Signature {
+			t.Errorf("%s = %+v, want kind=%s lines=%d-%d signature=%q",
+				want.Name, *got, want.Kind, want.StartLine, want.EndLine, want.Signature)
+		}
 	}
 	if _, ok := byName["process"]; !ok {
 		t.Error("function process should be captured")

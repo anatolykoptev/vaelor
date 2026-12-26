@@ -35,6 +35,9 @@ func (b UUID) UUIDValue() (UUID, error) {
 func parseUUID(src string) (dst [16]byte, err error) {
 	switch len(src) {
 	case 36:
+		if src[8] != '-' || src[13] != '-' || src[18] != '-' || src[23] != '-' {
+			return dst, fmt.Errorf("cannot parse UUID %v", src)
+		}
 		src = src[0:8] + src[9:13] + src[14:18] + src[19:23] + src[24:]
 	case 32:
 		// dashes already stripped, assume valid
@@ -76,8 +79,7 @@ func (dst *UUID) Scan(src any) error {
 		return nil
 	}
 
-	switch src := src.(type) {
-	case string:
+	if src, ok := src.(string); ok {
 		buf, err := parseUUID(src)
 		if err != nil {
 			return err
@@ -201,8 +203,7 @@ func (UUIDCodec) PlanScan(m *Map, oid uint32, format int16, target any) ScanPlan
 			return scanPlanBinaryUUIDToTextScanner{}
 		}
 	case TextFormatCode:
-		switch target.(type) {
-		case UUIDScanner:
+		if _, ok := target.(UUIDScanner); ok {
 			return scanPlanTextAnyToUUIDScanner{}
 		}
 	}
@@ -213,7 +214,7 @@ func (UUIDCodec) PlanScan(m *Map, oid uint32, format int16, target any) ScanPlan
 type scanPlanBinaryUUIDToUUIDScanner struct{}
 
 func (scanPlanBinaryUUIDToUUIDScanner) Scan(src []byte, dst any) error {
-	scanner := (dst).(UUIDScanner)
+	scanner := dst.(UUIDScanner)
 
 	if src == nil {
 		return scanner.ScanUUID(UUID{})
@@ -232,7 +233,7 @@ func (scanPlanBinaryUUIDToUUIDScanner) Scan(src []byte, dst any) error {
 type scanPlanBinaryUUIDToTextScanner struct{}
 
 func (scanPlanBinaryUUIDToTextScanner) Scan(src []byte, dst any) error {
-	scanner := (dst).(TextScanner)
+	scanner := dst.(TextScanner)
 
 	if src == nil {
 		return scanner.ScanText(Text{})
@@ -251,7 +252,7 @@ func (scanPlanBinaryUUIDToTextScanner) Scan(src []byte, dst any) error {
 type scanPlanTextAnyToUUIDScanner struct{}
 
 func (scanPlanTextAnyToUUIDScanner) Scan(src []byte, dst any) error {
-	scanner := (dst).(UUIDScanner)
+	scanner := dst.(UUIDScanner)
 
 	if src == nil {
 		return scanner.ScanUUID(UUID{})

@@ -237,13 +237,13 @@ func TestIsKeywordFocus(t *testing.T) {
 
 func TestMatchKeywords_CommaSeparated(t *testing.T) {
 	t.Parallel()
-	if !matchKeywords("auth,middleware", "internal/auth/middleware.go") {
+	if !MatchKeywords("auth,middleware", "internal/auth/middleware.go") {
 		t.Error("expected comma-separated keywords to match path containing both")
 	}
-	if matchKeywords("auth,middleware", "internal/auth/login.go") {
+	if MatchKeywords("auth,middleware", "internal/auth/login.go") {
 		t.Error("expected keywords to require all terms")
 	}
-	if !matchKeywords("auth,middleware", "internal/auth/middleware/handler.go") {
+	if !MatchKeywords("auth,middleware", "internal/auth/middleware/handler.go") {
 		t.Error("expected comma-separated keywords to match nested path containing both")
 	}
 }

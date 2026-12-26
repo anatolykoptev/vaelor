@@ -59,6 +59,11 @@ type CallGraph struct {
 	// ResolveTemplateRefs during BuildFromRepo. Enables impact_analysis to
 	// report file-level USES callers for Astro components.
 	UsesIndex map[string][]string
+	// ExternalMethods are Go methods that may be callbacks through an
+	// external interface, including typed option wrappers. Outside code can call
+	// them, so they are live without an edge. Empty when type information is
+	// unavailable.
+	ExternalMethods []*parser.Symbol
 }
 
 // BuildOpts controls how parser.CallSite entries are converted into call

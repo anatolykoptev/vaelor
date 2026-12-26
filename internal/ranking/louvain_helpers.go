@@ -11,13 +11,7 @@ func contractGraph(
 	nodes []string,
 	community map[string]int,
 ) (superAdj map[string][]string, superNodes []string) {
-	commName := make(map[int]string)
-	for _, node := range nodes {
-		c := community[node]
-		if _, ok := commName[c]; !ok {
-			commName[c] = node
-		}
-	}
+	commName := communityNames(nodes, community)
 
 	// Find edges between communities.
 	type edgeKey = [2]string
@@ -38,9 +32,26 @@ func contractGraph(
 		}
 	}
 
-	// Build super-adjacency.
+	return superAdjacency(commName, edgeExists)
+}
+
+// communityNames picks the first node in input order for each community.
+func communityNames(nodes []string, community map[string]int) map[int]string {
+	commName := make(map[int]string)
+	for _, node := range nodes {
+		c := community[node]
+		if _, ok := commName[c]; !ok {
+			commName[c] = node
+		}
+	}
+
+	return commName
+}
+
+// superAdjacency needs only the edge keys. Isolated communities remain nodes.
+func superAdjacency[V any](commName map[int]string, edges map[[2]string]V) (superAdj map[string][]string, superNodes []string) {
 	superSet := make(map[string]map[string]bool)
-	for ek := range edgeExists {
+	for ek := range edges {
 		if superSet[ek[0]] == nil {
 			superSet[ek[0]] = make(map[string]bool)
 		}
