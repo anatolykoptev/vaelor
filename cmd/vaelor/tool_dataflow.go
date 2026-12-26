@@ -24,13 +24,13 @@ import (
 type DataflowInput struct {
 	Repo        string           `json:"repo" jsonschema:"Repository: GitHub slug, URL, or absolute local path"`
 	Language    string           `json:"language,omitempty" jsonschema:"Language to analyze (go, python, typescript, javascript, rust). Auto-detected if omitted."`
-	Focus       string           `json:"focus,omitempty" jsonschema:"Analysis mode — one of: \"all\" (default), \"quality\" (dead stores, unused vars), \"security\" (taint/injection). NOT a file path; to scope to a file, use file_glob."`
+	Focus       string           `json:"focus,omitempty" jsonschema:"Use variables for Go package reads and Python module imports across files. Other modes: \"all\" (default), \"quality\" (dead stores, unused vars), \"security\" (taint/injection). NOT a file path; to scope to a file, use file_glob."`
 	FileGlob    string           `json:"file_glob,omitempty" jsonschema:"Include only files matching glob"`
 	ExcludeGlob string           `json:"exclude_glob,omitempty" jsonschema:"Exclude files matching glob"`
 	Rules       []TaintRuleInput `json:"rules,omitempty" jsonschema:"Custom taint-tracking rules (JSON array). When omitted, built-in SQL/command injection rules are used. Each rule: {id, sources:[{pattern,tag}], sinks:[{pattern,arg_index,cwe,description}], sanitizers:[{pattern}], severity}"`
 	Limit       int              `json:"limit,omitempty" jsonschema:"Maximum findings per section (quality, security, dead functions). Default 50. Use offset to paginate."`
 	Offset      int              `json:"offset,omitempty" jsonschema:"Skip the first N findings in each section (for pagination). Use with limit to page through large result sets."`
-	MaxBytes    int              `json:"max_bytes,omitempty" jsonschema:"Response budget in bytes (default 8192). When the response exceeds this, the ranked head is returned with a continuation footer."`
+	MaxBytes    int              `json:"max_bytes,omitempty" jsonschema:"Response budget in bytes (default 8192). When the response exceeds this, use nextOffset to continue from the first omitted row."`
 }
 
 // TaintRuleInput is the MCP input schema for a custom taint rule.
@@ -71,9 +71,11 @@ type xmlDataflow struct {
 	Focus         string          `xml:"focus,attr"`
 	FilesAnalyzed int             `xml:"filesAnalyzed,attr"`
 	DurationMS    int64           `xml:"durationMs,attr"`
+	Variables     *xmlVariables   `xml:"packageVariables,omitempty"`
 	Quality       *xmlDfQuality   `xml:"quality,omitempty"`
 	DeadFunctions *xmlDfDeadFuncs `xml:"deadFunctions,omitempty"`
 	Security      *xmlDfSecurity  `xml:"security,omitempty"`
+	NextOffset    int             `xml:"nextOffset,attr,omitempty"`
 	Partial       bool            `xml:"partial,attr,omitempty"`
 	PartialReason string          `xml:"partialReason,attr,omitempty"`
 }
@@ -141,6 +143,7 @@ func dataflowFetchWindow(offset, limit int) int {
 // does not specify one. Matches dataflowMaxResults so the default call
 // returns at most 50 findings per section.
 const dataflowDefaultLimit = 50
+const dataflowQuality = "quality"
 
 // dataflowMaxFileLines is the line count above which a file is flagged as
 // oversized in the partial footer. ox-codes analyzes server-side and cannot
@@ -155,7 +158,7 @@ func registerDataflow(server *mcp.Server, cfg Config, deps analyze.Deps) {
 	addTool(server, &mcp.Tool{
 		Name: "dataflow_analyze",
 		Description: "Unified code quality and security analysis. " +
-			"Quality: dead stores, unused variables (data-flow), dead functions (callgraph). " +
+			"Use focus=variables to locate cross-file reads in Go and Python. Quality: dead stores, unused variables (data-flow), dead functions (callgraph). " +
 			"Security: SQL injection, command injection (taint tracking). " +
 			"Combines variable-level (IL/CFG) and function-level (callgraph) dead code detection. " +
 			"Use instead of separate dead_code + manual review. Requires ox-codes backend.",
@@ -179,13 +182,13 @@ func handleDataflow(ctx context.Context, input DataflowInput, deps analyze.Deps,
 	// #565: agents pass a FILE PATH as `focus` expecting it to scope the
 	// analysis to that file. `focus` is an analysis-mode enum, not a path —
 	// detect the misuse early and point to file_glob (the real scoping knob).
-	if focus != "all" && focus != "quality" && focus != "security" {
+	if focus != "all" && focus != dataflowQuality && focus != "security" && focus != "variables" {
 		if strings.Contains(focus, "/") || strings.Contains(focus, ".") {
 			return errResult(fmt.Sprintf(
-				"focus must be 'all', 'quality', or 'security' (got %q — looks like a file path; use file_glob to scope to a file)",
+				"focus must be 'all', 'quality', 'variables', or 'security' (got %q — looks like a file path; use file_glob to scope to a file)",
 				focus)), nil
 		}
-		return errResult("focus must be 'all', 'quality', or 'security'"), nil
+		return errResult("focus must be 'all', 'quality', 'variables', or 'security'"), nil
 	}
 
 	limit := input.Limit
@@ -236,36 +239,28 @@ func handleDataflow(ctx context.Context, input DataflowInput, deps analyze.Deps,
 		},
 	}
 
+	if focus == "variables" {
+		return packageVariableResult(softCtx, deps.OxCodes, root, input, resp, offset, limit)
+	}
 	var totalDuration int64
 	var skipped []string
 
 	// Quality analysis (dead stores, unused vars).
-	if focus == "all" || focus == "quality" {
-		if softCtx.Err() != nil {
+	if focus == "all" || focus == dataflowQuality {
+		duration, timedOut := populateQuality(softCtx, deps.OxCodes, root, input, &resp.Dataflow)
+		totalDuration += duration
+		if timedOut {
 			skipped = append(skipped, "quality analysis")
-		} else {
-			qResp, err := runQualityAnalysis(softCtx, deps.OxCodes, root, input)
-			if err != nil {
-				if softCtx.Err() != nil {
-					skipped = append(skipped, "quality analysis")
-				} else {
-					slog.Warn("dataflow quality analysis failed", "err", err)
-				}
-			} else {
-				resp.Dataflow.Quality = qResp.xmlDfQuality
-				resp.Dataflow.FilesAnalyzed = qResp.filesAnalyzed
-				totalDuration += qResp.durationMS
-			}
 		}
 	}
 
 	// Dead function analysis (callgraph-based).
-	if (focus == "all" || focus == "quality") && softCtx.Err() == nil {
+	if (focus == "all" || focus == dataflowQuality) && softCtx.Err() == nil {
 		if dfResult := runDeadFunctionAnalysis(softCtx, root, input.Language, deps); dfResult != nil {
 			resp.Dataflow.DeadFunctions = dfResult.xmlDfDeadFuncs
 			totalDuration += dfResult.durationMS
 		}
-	} else if focus == "all" || focus == "quality" {
+	} else if focus == "all" || focus == dataflowQuality {
 		skipped = append(skipped, "dead function analysis")
 	}
 
@@ -318,33 +313,72 @@ func handleDataflow(ctx context.Context, input DataflowInput, deps analyze.Deps,
 		return errResult("dataflow analysis failed: no results from ox-codes"), nil
 	}
 
-	// Apply offset/limit pagination to each section's findings.
-	applyDataflowPagination(&resp.Dataflow, offset, limit)
+	return dataflowPage(resp, offset, limit, budgetOverride(input.MaxBytes), outputDir)
+}
 
-	data, err := xml.Marshal(resp)
+// Keep sections aligned at a common offset. Cutting XML by bytes loses the
+// remainder of a finding and makes offset+requestedLimit skip unseen rows.
+func dataflowPage(resp xmlDataflowResponse, offset, limit, budget int, outputDir string) (*mcp.CallToolResult, error) {
+	df := &resp.Dataflow
+	applyDataflowPagination(df, offset, limit)
+	shown, total := dataflowRows(df)
+	for {
+		if shown > 0 && offset+shown < total {
+			df.NextOffset = offset + shown
+		}
+		data, err := xml.Marshal(resp)
+		if err != nil {
+			return errResult(fmt.Sprintf("marshal: %s", err)), nil
+		}
+		text := xml.Header + string(data)
+		if df.Partial {
+			text += mcpmeta.PartialFooter(df.PartialReason, mcpmeta.DefaultRetryAfterSeconds)
+		}
+		if len(text) <= budget {
+			return textResult(mcpmeta.MarkBudgetApplied(text)), nil
+		}
+		if shown <= 1 {
+			if outputDir != "" && len(text) > maxInlineCharsDefault {
+				return largeTextResult(text, "dataflow_analyze", outputDir), nil
+			}
+			return errResult("A dataflow row exceeds max_bytes. Increase the budget or narrow file_glob."), nil
+		}
+		shown /= 2
+		applyDataflowPagination(df, 0, shown)
+	}
+}
+
+func dataflowRows(df *xmlDataflow) (shown, total int) {
+	if q := df.Quality; q != nil {
+		shown = len(q.Findings)
+		total = min(q.Count, dataflowFetchCap)
+	}
+	if s := df.Security; s != nil {
+		shown = max(shown, len(s.Findings))
+		total = max(total, min(s.Count, dataflowFetchCap))
+	}
+	if d := df.DeadFunctions; d != nil {
+		shown = max(shown, len(d.Symbols))
+		total = max(total, d.Dead)
+	}
+	return shown, total
+}
+
+func populateQuality(ctx context.Context, client *oxcodes.Client, root string, input DataflowInput, df *xmlDataflow) (duration int64, timedOut bool) {
+	if ctx.Err() != nil {
+		return 0, true
+	}
+	result, err := runQualityAnalysis(ctx, client, root, input)
 	if err != nil {
-		return errResult(fmt.Sprintf("marshal: %s", err)), nil
+		if ctx.Err() != nil {
+			return 0, true
+		}
+		slog.Warn("dataflow quality analysis failed", "err", err)
+		return 0, false
 	}
-	text := xml.Header + string(data)
-
-	// Partial path: append a partial footer to the XML text so the agent sees
-	// both the partial data and what was truncated. Fast path (no deadline)
-	// is byte-identical (Partial/PartialReason are omitempty).
-	if partial {
-		text += mcpmeta.PartialFooter(resp.Dataflow.PartialReason, mcpmeta.DefaultRetryAfterSeconds)
-	}
-
-	// Apply per-call budget override when max_bytes is set.
-	// Use ShapeWithHint (not Shape) so the tool-specific pagination hint is
-	// preserved even when the text fits within the override budget but
-	// exceeds the default — without ShapeWithHint, the addTool wrapper would
-	// re-shape with the default budget and replace this hint with a generic
-	// one (#582).
-	if input.MaxBytes > 0 {
-		text = mcpmeta.ShapeWithHint(text, budgetOverride(input.MaxBytes),
-			fmt.Sprintf("pass offset=%d for the next page", offset+limit))
-	}
-	return largeTextResult(text, "dataflow_analyze", outputDir), nil
+	df.Quality = result.xmlDfQuality
+	df.FilesAnalyzed = result.filesAnalyzed
+	return result.durationMS, false
 }
 
 type qualityResult struct {

@@ -186,9 +186,9 @@ func handleCodeSearchInner(ctx context.Context, input CodeSearchInput, deps anal
 	// receives a hard-truncated mid-document fragment.
 	mappings := deps.PathMappings
 	ladder := mcpmeta.Ladder{
-		{Name: rungFull, Render: func() string { return marshalSearchXML(formatCodeSearchXML(input, matches, mappings)) }},
-		{Name: "no-context", Render: func() string { return marshalSearchXML(formatCodeSearchXMLNoContext(input, matches, mappings)) }},
-		{Name: rungCounts, Render: func() string { return marshalSearchXML(formatCodeSearchXMLSummary(input, matches, mappings)) }},
+		{Name: rungFull, Render: func() string { return marshalXMLDocument(formatCodeSearchXML(input, matches, mappings)) }},
+		{Name: "no-context", Render: func() string { return marshalXMLDocument(formatCodeSearchXMLNoContext(input, matches, mappings)) }},
+		{Name: rungCounts, Render: func() string { return marshalXMLDocument(formatCodeSearchXMLSummary(input, matches, mappings)) }},
 	}
 	body := renderLadder(ladder, "code_search", outputDir, mcpmeta.DefaultBudget)
 	return textResult(body), nil
@@ -435,10 +435,10 @@ func formatCodeSearchXMLSummary(input CodeSearchInput, matches []codesearch.Sear
 // asserts EXACTLY ONE increment when rung 1 fits — proving the unreached rungs
 // were never rendered. The increment MUST live at the start of each rung's
 // formatter (formatCodeSearchXML*), not inside the rung closures and not in
-// marshalSearchXML: PickFitting only calls the closure it reaches, so a
+// marshalXMLDocument: PickFitting only calls the closure it reaches, so a
 // closure-level spy cannot tell lazy from eager rendering; and a marshal-level
 // spy misses the hoist mutation — formatCodeSearchXMLSummary(...) moved above
-// the ladder while its marshalSearchXML(...) call stays in the closure —
+// the ladder while its marshalXMLDocument(...) call stays in the closure —
 // because formatting (the per-file summary, the sort, the XML item
 // allocation) is the expensive part the laziness invariant exists to skip.
 // Counting where formatting starts makes the test observe response
@@ -451,16 +451,4 @@ func countSearchRender() {
 	if codeSearchRenderCount != nil {
 		atomic.AddInt64(codeSearchRenderCount, 1)
 	}
-}
-
-// marshalSearchXML renders a code_search XML response struct (any of the
-// ladder rung shapes) as a complete XML document string with the xml.Header
-// prolog and the meta envelope footer. Each rung closure in the ladder uses
-// this so every rendering is a self-consistent, parseable document.
-func marshalSearchXML(v any) string {
-	data, err := xml.Marshal(v)
-	if err != nil {
-		return xmlMarshalErrorFragment(err)
-	}
-	return xml.Header + string(data)
 }

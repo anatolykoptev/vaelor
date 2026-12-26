@@ -26,7 +26,9 @@ const (
 
 // cgL2KeyVersion is embedded in the Redis key prefix so a wire-format or
 // struct-shape change can invalidate stale L2 entries by bumping it.
-const cgL2KeyVersion = "v1"
+//
+//	v2: CallGraph.ExternalMethods
+const cgL2KeyVersion = "v2"
 
 // ResolverVersion identifies the call-edge semantics of this binary. Bump it in
 // any change that alters which edges BuildCallGraph / the typed pass produce
@@ -257,8 +259,8 @@ func makeSymbolKey(s *parser.Symbol) symbolKey {
 	}
 }
 
-// relinkCallGraphSymbols rewrites every Edge.Caller and Edge.Callee to point
-// at the matching *parser.Symbol from cg.Symbols. gob decodes each pointer
+// relinkCallGraphSymbols rewrites every Edge.Caller, Edge.Callee and
+// ExternalMethods entry to point at the matching *parser.Symbol from cg.Symbols. gob decodes each pointer
 // separately, so without this step map[ *parser.Symbol ] consumers see the
 // cached graph as childless / everything-dead.
 func relinkCallGraphSymbols(cg *CallGraph) {
@@ -274,6 +276,11 @@ func relinkCallGraphSymbols(cg *CallGraph) {
 		}
 	}
 
+	for i, m := range cg.ExternalMethods {
+		if sym, ok := idx[makeSymbolKey(m)]; ok {
+			cg.ExternalMethods[i] = sym
+		}
+	}
 	for i := range cg.Edges {
 		e := &cg.Edges[i]
 		if e.Caller != nil {

@@ -54,7 +54,7 @@ func parseGemLine(line string) Dependency {
 
 	version := ""
 	if len(parts) > 1 {
-		version = extractGemVersion(parts[1])
+		version = extractGemQuoted(parts[1])
 	}
 
 	return Dependency{
@@ -94,13 +94,6 @@ func splitGemArgs(s string) []string {
 	}
 
 	return parts
-}
-
-// extractGemVersion extracts version from a quoted gem version string.
-func extractGemVersion(s string) string {
-	s = strings.TrimSpace(s)
-	s = strings.Trim(s, `"'`)
-	return s
 }
 
 // extractGemQuoted extracts a quoted string value.

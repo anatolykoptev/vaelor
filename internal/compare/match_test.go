@@ -2,6 +2,7 @@ package compare
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/anatolykoptev/vaelor/internal/parser"
@@ -231,6 +232,66 @@ func TestMatchSignature_DifferentSignature_NoMatch(t *testing.T) {
 		if m.SymbolA != nil && m.SymbolB != nil && m.MatchType == MatchRenamed {
 			t.Error("should not match different signatures as renamed")
 		}
+	}
+}
+
+// TestMatchFuzzyAndSignature_Partition pins what each pass returns: its match
+// type and score, input order of the leftovers, single use of a b-symbol, and
+// everything unmatched once ctx is canceled.
+func TestMatchFuzzyAndSignature_Partition(t *testing.T) {
+	const sig = "func(ctx context.Context) error"
+	sym := func(name, signature string) *parser.Symbol {
+		return &parser.Symbol{Name: name, Kind: parser.KindFunction, Signature: signature}
+	}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	tests := []struct {
+		name      string
+		match     func(context.Context, []*parser.Symbol, []*parser.Symbol) ([]*parser.Symbol, []*parser.Symbol, []SymbolMatch)
+		a, b      []*parser.Symbol // a[1] pairs with b[1]; everything else stays unmatched
+		wantType  MatchType
+		wantScore float64
+	}{
+		{
+			name:      "fuzzy",
+			match:     matchFuzzy,
+			a:         []*parser.Symbol{sym("Zzz", sig), sym("ParseFile", ""), sym("ParseFile", "")},
+			b:         []*parser.Symbol{sym("Qqqqqq", sig), sym("ParseFile", ""), sym("Wwwwww", "")},
+			wantType:  MatchFuzzy,
+			wantScore: 1.0,
+		},
+		{
+			name:      "signature",
+			match:     matchSignature,
+			a:         []*parser.Symbol{sym("Same", ""), sym("Old", sig), sym("Other", sig)},
+			b:         []*parser.Symbol{sym("Same", ""), sym("New", sig), sym("Last", "func()")},
+			wantType:  MatchRenamed,
+			wantScore: 1.0,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			restA, restB, matches := tt.match(context.Background(), tt.a, tt.b)
+			if len(matches) != 1 {
+				t.Fatalf("len(matches) = %d, want 1", len(matches))
+			}
+			m := matches[0]
+			if m.SymbolA != tt.a[1] || m.SymbolB != tt.b[1] || m.MatchType != tt.wantType || m.Score != tt.wantScore {
+				t.Errorf("match = %+v, want a[1]/b[1] %q score %v", m, tt.wantType, tt.wantScore)
+			}
+			if !slices.Equal(restA, []*parser.Symbol{tt.a[0], tt.a[2]}) {
+				t.Errorf("unmatchedA = %v, want a[0], a[2]", restA)
+			}
+			if !slices.Equal(restB, []*parser.Symbol{tt.b[0], tt.b[2]}) {
+				t.Errorf("unmatchedB = %v, want b[0], b[2]", restB)
+			}
+
+			restA, restB, matches = tt.match(canceled, tt.a, tt.b)
+			if len(matches) != 0 || !slices.Equal(restA, tt.a) || !slices.Equal(restB, tt.b) {
+				t.Errorf("canceled ctx: matches=%v unmatchedA=%v unmatchedB=%v, want all inputs unmatched", matches, restA, restB)
+			}
+		})
 	}
 }
 

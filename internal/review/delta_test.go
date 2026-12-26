@@ -199,7 +199,7 @@ func TestComputeUntestedSymbols(t *testing.T) {
 		{Name: "TestResolveHandler_200", Language: "go", File: "/repo/http_resolve_test.go", Kind: parser.KindFunction},
 	})
 
-	got := computeUntestedSymbols(changed, testedSet)
+	got, _ := computeUntestedSymbols(changed, testedSet, nil)
 
 	has := func(name string) bool {
 		for _, n := range got {
@@ -267,4 +267,52 @@ func setupGitRepoWithSymbols(t *testing.T) string {
 	run("commit", "-m", "validate id")
 
 	return dir
+}
+
+// A name is insufficient to assign runtime evidence. These methods have
+// identical names, and only one changed line in one receiver was executed.
+func TestDeltaReviewTestExecution(t *testing.T) {
+	t.Parallel()
+	method := func(path string, start uint32, receiver string) ChangedSymbol {
+		return ChangedSymbol{
+			Symbol: &parser.Symbol{Name: "Run", File: path, Receiver: receiver, Language: "go",
+				Kind: parser.KindMethod, StartLine: start, EndLine: start + 5},
+			FileDiff:   FileDiff{Path: path, LineRanges: []LineRange{{int(start) + 1, int(start) + 2}}},
+			ChangeType: ChangeModified,
+		}
+	}
+	changed := []ChangedSymbol{method("a.go", 10, "A"), method("a.go", 20, "B"), method("sub/a.go", 10, "A"),
+		method("a_test.go", 10, "Test"), method("gone.go", 10, "Old")}
+	changed[4].ChangeType = ChangeRemoved
+	for _, apply := range []bool{false, true} {
+		runs := map[string][]TestExecution{}
+		for _, file := range []string{"a.go", "a_test.go", "gone.go"} {
+			runs[file] = []TestExecution{{Test: "TestViaHelper", Unit: "client", Lines: []int{9, 11, 13, 20, 23}, Resolve: apply}}
+		}
+		missing, hits := computeUntestedSymbols(changed, nil, runs)
+		want := 3
+		if apply {
+			want--
+		}
+		if len(missing) != want || len(hits) != 1 || hits[0].Symbol != "A.Run" || hits[0].File != "a.go" ||
+			len(hits[0].Lines) != 1 || hits[0].Lines[0] != 11 || hits[0].Applied != apply {
+			t.Fatalf("apply=%t: missing=%v hits=%+v", apply, missing, hits)
+		}
+	}
+}
+
+func TestDeltaReviewAmbiguousLine(t *testing.T) {
+	t.Parallel()
+	var changed []ChangedSymbol
+	for _, name := range []string{"One", "Two"} {
+		changed = append(changed, ChangedSymbol{
+			Symbol:   &parser.Symbol{Name: name, File: "a.go", Kind: parser.KindFunction, Language: "go", StartLine: 2, EndLine: 2},
+			FileDiff: FileDiff{Path: "a.go", LineRanges: []LineRange{{2, 2}}}, ChangeType: ChangeAdded,
+		})
+	}
+	runs := map[string][]TestExecution{"a.go": {{Test: "TestOne", Unit: ".", Lines: []int{2}, Resolve: true}}}
+	missing, hits := computeUntestedSymbols(changed, nil, runs)
+	if len(hits) != 0 || len(missing) != 2 {
+		t.Fatalf("ambiguous line produced links: %+v, %v", hits, missing)
+	}
 }

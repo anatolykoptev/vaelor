@@ -34,6 +34,21 @@ func ConvertToCallGraph(typedEdges []goanalysis.TypedEdge, tsSymbols []*parser.S
 	}
 }
 
+// externalMethodSymbols maps method declarations to their symbols by exact site.
+func externalMethodSymbols(decls []goanalysis.MethodDecl, symbols []*parser.Symbol) []*parser.Symbol {
+	if len(decls) == 0 {
+		return nil
+	}
+	idx := buildConvertIndexes(symbols)
+	var out []*parser.Symbol
+	for _, d := range decls {
+		if sym := idx.resolve(d.Name, d.File, d.Line); sym != nil && sym.Kind == parser.KindMethod && d.Line >= sym.StartLine && d.Line <= sym.EndLine {
+			out = append(out, sym)
+		}
+	}
+	return out
+}
+
 // MergeCallGraphs merges a tree-sitter call graph with a typed call graph.
 // Typed edges take priority; unmatched tree-sitter edges are appended.
 //

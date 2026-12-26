@@ -48,14 +48,21 @@ func ChangedFilesRewrite(ctx context.Context, repoRoot string, pathRewrite func(
 	return diffBaseRewrite(ctx, repoRoot, pathRewrite, base, head)
 }
 
+// diffArgs builds a git diff command whose paths are real repository paths: a
+// rename is a deletion plus an addition instead of "{old => new}", and
+// non-ASCII names are not octal-quoted.
+func diffArgs(args ...string) []string {
+	return append([]string{"-c", "core.quotepath=false", "diff", "--no-renames"}, args...)
+}
+
 func diffBaseRewrite(ctx context.Context, root string, pathRewrite func(string) string, base, head string) ([]FileDiff, error) {
-	out, err := GitExecRewrite(ctx, root, pathRewrite, "diff", "--numstat", base, head)
+	out, err := GitExecRewrite(ctx, root, pathRewrite, diffArgs("--numstat", base, head)...)
 	if err != nil {
 		return nil, fmt.Errorf("git diff: %w", err)
 	}
 	files := parseNumstat(out)
 
-	uniOut, err := GitExecRewrite(ctx, root, pathRewrite, "diff", "--unified=0", base, head)
+	uniOut, err := GitExecRewrite(ctx, root, pathRewrite, diffArgs("--unified=0", base, head)...)
 	if err != nil {
 		return nil, fmt.Errorf("git diff unified: %w", err)
 	}
@@ -67,13 +74,13 @@ func diffBaseRewrite(ctx context.Context, root string, pathRewrite func(string) 
 }
 
 func diffCachedRewrite(ctx context.Context, root string, pathRewrite func(string) string) ([]FileDiff, error) {
-	out, err := GitExecRewrite(ctx, root, pathRewrite, "diff", "--cached", "--numstat")
+	out, err := GitExecRewrite(ctx, root, pathRewrite, diffArgs("--cached", "--numstat")...)
 	if err != nil {
 		return nil, fmt.Errorf("git diff --cached: %w", err)
 	}
 	files := parseNumstat(out)
 
-	uniOut, err := GitExecRewrite(ctx, root, pathRewrite, "diff", "--cached", "--unified=0")
+	uniOut, err := GitExecRewrite(ctx, root, pathRewrite, diffArgs("--cached", "--unified=0")...)
 	if err != nil {
 		return nil, fmt.Errorf("git diff --cached unified: %w", err)
 	}

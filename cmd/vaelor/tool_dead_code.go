@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/xml"
 	"fmt"
-	"sort"
+	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
@@ -30,9 +34,27 @@ type xmlDeadCode struct {
 	Warming    string          `xml:"warming,attr,omitempty"`
 	DeadStores int             `xml:"dataflowDeadStores,attr,omitempty"`
 	UnusedVars int             `xml:"dataflowUnusedVars,attr,omitempty"`
+	Unverified int             `xml:"stringRefUnverified,attr,omitempty"`
+	Page       *xmlDeadPage    `xml:"page,omitempty"`
 	Symbols    []xmlDeadSymbol `xml:"symbol"`
 	Narrative  *xmlCDATA       `xml:"narrative,omitempty"`
 }
+
+// xmlDeadPage is present only when the reply is not the complete original list.
+type xmlDeadPage struct {
+	Offset     int    `xml:"offset,attr"`
+	Returned   int    `xml:"returned,attr"`
+	Omitted    int    `xml:"omitted,attr"`              // dead symbols not in this reply, on either side of the page
+	NextOffset int    `xml:"nextOffset,attr,omitempty"` // absent on the last page
+	Oversized  int    `xml:"oversized,attr,omitempty"`  // symbols skipped because one alone exceeds the budget
+	Paths      string `xml:"paths,attr"`
+	// NarrativeTruncated marks a narrative cut to deadCodeNarrativeMax bytes.
+	NarrativeTruncated bool `xml:"narrativeTruncated,attr,omitempty"`
+}
+
+// deadCodeNarrativeMax bounds the narrative on a paged reply so the symbols
+// keep most of the response budget.
+const deadCodeNarrativeMax = mcpmeta.DefaultBudget / 4
 
 type xmlDeadSymbol struct {
 	Kind       string  `xml:"kind,attr"`
@@ -44,7 +66,13 @@ type xmlDeadSymbol struct {
 	Exported   bool    `xml:"exported,attr,omitempty"`
 	Confidence string  `xml:"confidence,attr"`
 	CEScore    float32 `xml:"ceScore,attr,omitempty"` // CE dead-code probability [0..1]
+	// StringRef is stringRefUnverified, or absent when the check found no reference.
+	StringRef string `xml:"stringRef,attr,omitempty"`
 }
+
+// stringRefUnverified marks a symbol whose string-reference check has no answer,
+// including when the ox-codes backend is disabled.
+const stringRefUnverified = "unverified"
 
 // deadCodeBuildFromRepo is the production seam for callgraph.BuildFromRepo;
 // handler-level tests can override it to avoid heavy parsing.
@@ -56,6 +84,7 @@ type DeadCodeInput struct {
 	Language        string `json:"language,omitempty" jsonschema:"Limit analysis to files of this language (e.g. go, python)"`
 	IncludeExported bool   `json:"include_exported,omitempty" jsonschema:"Include exported/public functions (usually false positives, default: false)"`
 	Focus           string `json:"focus,omitempty" jsonschema:"Optional focus area for the LLM narrative"`
+	Offset          int    `json:"offset,omitempty" jsonschema:"Skip the first N dead symbols (for pagination). Pass nextOffset from the previous reply and keep the other arguments unchanged."`
 }
 
 func registerDeadCode(server *mcp.Server, cfg Config, deps analyze.Deps, store *codegraph.Store) {
@@ -68,7 +97,11 @@ func registerDeadCode(server *mcp.Server, cfg Config, deps analyze.Deps, store *
 			"to reduce false positives. Shows confidence levels: high (unexported), " +
 			"medium (methods, may satisfy interfaces), low (exported). " +
 			"When the repository has a code_graph snapshot, results are enriched with " +
-			"CE dead-code probability scores (ceScore attribute, ceScore 0..1: higher = more likely genuine dead code).",
+			"CE dead-code probability scores (ceScore attribute, ceScore 0..1: higher = more likely genuine dead code). " +
+			"stringRef=\"unverified\" marks a symbol not checked for references by name (callbacks, reflection); " +
+			"confirm those before removal. " +
+			"A list too large for one reply carries a page element with the omitted count; " +
+			"call again with offset=nextOffset for more.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input DeadCodeInput) (*mcp.CallToolResult, error) {
 		return handleDeadCode(ctx, input, deps, outputDir, store)
 	})
@@ -77,6 +110,9 @@ func registerDeadCode(server *mcp.Server, cfg Config, deps analyze.Deps, store *
 func handleDeadCode(ctx context.Context, input DeadCodeInput, deps analyze.Deps, outputDir string, store *codegraph.Store) (*mcp.CallToolResult, error) {
 	if input.Repo == "" {
 		return errResult("repo is required"), nil
+	}
+	if input.Offset < 0 {
+		return errResult("offset must be 0 or greater"), nil
 	}
 
 	root, cleanup, err := resolveRoot(ctx, input.Repo, "", deps)
@@ -117,6 +153,9 @@ func handleDeadCode(ctx context.Context, input DeadCodeInput, deps analyze.Deps,
 			Exported:   s.Exported,
 			Confidence: s.Confidence,
 		}
+		if !s.StringRefVerified {
+			symbols[i].StringRef = stringRefUnverified
+		}
 	}
 
 	// Enrich with pre-computed CE scores from AGE graph.
@@ -127,20 +166,8 @@ func handleDeadCode(ctx context.Context, input DeadCodeInput, deps analyze.Deps,
 				symbols[i].CEScore = score
 			}
 		}
-		// Sort: CE-scored symbols first (by score DESC = most likely dead code first),
-		// then unscored symbols by confidence.
-		sort.SliceStable(symbols, func(i, j int) bool {
-			si, sj := symbols[i].CEScore, symbols[j].CEScore
-			hasI, hasJ := si != 0, sj != 0
-			if hasI != hasJ {
-				return hasI // CE-scored first
-			}
-			if hasI && hasJ {
-				return si > sj // higher CE score = more dead
-			}
-			return false
-		})
 	}
+	sortDeadSymbols(symbols)
 
 	// Dataflow analysis via ox-codes (non-fatal, 10s timeout, language-gated).
 	var dfStats *compare.DataflowStats
@@ -158,6 +185,8 @@ func handleDeadCode(ctx context.Context, input DeadCodeInput, deps analyze.Deps,
 			Tier:    cg.Tier,
 			Warming: warmingAttr(cg.Warm, cg.WarmCause),
 			Symbols: symbols,
+
+			Unverified: result.StringRefUnverified,
 		},
 	}
 	if dfStats != nil {
@@ -165,14 +194,21 @@ func handleDeadCode(ctx context.Context, input DeadCodeInput, deps analyze.Deps,
 		resp.DeadCode.UnusedVars = dfStats.UnusedVars
 	}
 
-	// LLM narrative (optional, non-fatal).
-	if result.DeadCount > 0 {
+	// LLM narrative (optional, non-fatal). It covers the whole list, so only the
+	// first page pays for it.
+	var narrative string
+	if result.DeadCount > 0 && input.Offset == 0 {
 		prefix := "Repository dead code analysis:\n"
+		if result.StringRefUnverified > 0 {
+			prefix = fmt.Sprintf("%d listed symbols were not checked for string references; do not present the list as verified safe to remove.\n%s",
+				result.StringRefUnverified, prefix)
+		}
 		if input.Focus != "" {
 			prefix = fmt.Sprintf("Focus area: %s\n\n%s", input.Focus, prefix)
 		}
-		if n := generateNarrative(ctx, deps.LLM, prompts.SystemPromptDeadCode, result, prefix); n != "" {
-			resp.DeadCode.Narrative = &xmlCDATA{Inner: wrapCDATA(n)}
+		narrative = generateNarrative(ctx, deps.LLM, prompts.SystemPromptDeadCode, result, prefix)
+		if narrative != "" {
+			resp.DeadCode.Narrative = &xmlCDATA{Inner: wrapCDATA(narrative)}
 		}
 	}
 
@@ -182,7 +218,112 @@ func handleDeadCode(ctx context.Context, input DeadCodeInput, deps analyze.Deps,
 	env := mcpmeta.Envelope{Hint: hint}
 	env = mcpmeta.WithFreshness(env, root, deps.IndexedSHA(ctx, codegraph.GraphNameFor(root)))
 	recordEnvelope(ctx, env)
+	resp, err = pageDeadCode(resp, narrative, root, input.Offset)
+	if err != nil {
+		return errResult(fmt.Sprintf("marshal: %s", err)), nil
+	}
 	return xmlMarshalResult(resp, "dead_code", outputDir), nil
+}
+
+// sortDeadSymbols puts CE-scored symbols first (highest score = most likely
+// dead), then orders by location. The order is total, because each page is a
+// separate call and offsets must address the same list.
+func sortDeadSymbols(symbols []xmlDeadSymbol) {
+	slices.SortStableFunc(symbols, func(a, b xmlDeadSymbol) int {
+		return cmp.Or(
+			cmp.Compare(b.CEScore, a.CEScore), // unscored is 0, so it sorts last
+			cmp.Compare(a.File, b.File),
+			cmp.Compare(a.Line, b.Line),
+			cmp.Compare(a.Name, b.Name),
+			cmp.Compare(a.Kind, b.Kind),
+			cmp.Compare(a.Lines, b.Lines),
+		)
+	})
+}
+
+// pageDeadCode returns resp unchanged when it is the first page and fits the
+// response budget. Otherwise it keeps the whole symbols from offset that fit,
+// with repo-relative paths and a bounded narrative, and describes the cut in
+// the page element.
+func pageDeadCode(resp xmlDeadCodeResponse, narrative, root string, offset int) (xmlDeadCodeResponse, error) {
+	all := resp.DeadCode.Symbols
+	if offset == 0 {
+		n, err := deadCodeFit(resp, all)
+		if err != nil || n == len(all) {
+			return resp, err
+		}
+	}
+
+	offset = min(offset, len(all))
+	rest := all[offset:]
+	root = strings.TrimSuffix(root, "/")
+	for i := range rest {
+		rest[i].File = strings.TrimPrefix(rest[i].File, root+"/")
+		if rest[i].Package == root {
+			rest[i].Package = "."
+		}
+		rest[i].Package = strings.TrimPrefix(rest[i].Package, root+"/")
+	}
+
+	// Measure with the widest values the page attributes can take.
+	page := &xmlDeadPage{
+		Offset: len(all), Returned: len(all), Omitted: len(all), NextOffset: len(all),
+		Oversized: 1, Paths: "repo-relative",
+	}
+	if len(narrative) > deadCodeNarrativeMax {
+		cut := deadCodeNarrativeMax
+		for cut > 0 && !utf8.RuneStart(narrative[cut]) {
+			cut--
+		}
+		// Break up CDATA terminators: escaping them would grow the text past its bound.
+		clipped := strings.ReplaceAll(narrative[:cut], "]]>", "]] ")
+		resp.DeadCode.Narrative = &xmlCDATA{Inner: wrapCDATA(clipped)}
+		page.NarrativeTruncated = true
+	}
+	resp.DeadCode.Page = page
+	n, err := deadCodeFit(resp, rest)
+	if err != nil {
+		return resp, err
+	}
+
+	next := offset + n
+	page.Oversized = 0
+	if n == 0 && len(rest) > 0 {
+		// Step over a symbol that cannot fit even alone, so paging always advances.
+		page.Oversized = 1
+		next++
+	}
+	page.Offset, page.Returned, page.Omitted = offset, n, len(all)-n
+	page.NextOffset = 0
+	if next < len(all) {
+		page.NextOffset = next
+	}
+	resp.DeadCode.Symbols = rest[:n]
+	return resp, nil
+}
+
+// deadCodeFit counts the leading symbols that fit the response budget next to
+// the rest of resp. It stops at the first one that does not, so the work is
+// bounded by the budget and not by the list.
+func deadCodeFit(resp xmlDeadCodeResponse, symbols []xmlDeadSymbol) (int, error) {
+	resp.DeadCode.Symbols = nil
+	base, err := xml.Marshal(resp)
+	if err != nil {
+		return 0, err
+	}
+	size := len(xml.Header) + len(base)
+	start := xml.StartElement{Name: xml.Name{Local: "symbol"}}
+	var buf bytes.Buffer
+	for i := range symbols {
+		buf.Reset()
+		if err := xml.NewEncoder(&buf).EncodeElement(symbols[i], start); err != nil {
+			return 0, err
+		}
+		if size += buf.Len(); size > mcpmeta.DefaultBudget {
+			return i, nil
+		}
+	}
+	return len(symbols), nil
 }
 
 // deadCodeWorstFile returns the file with the most dead symbols and its count.

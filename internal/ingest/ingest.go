@@ -227,7 +227,7 @@ func handleDir(relPath, name string, patterns []string) error {
 func handleFile(relPath, absPath string, d fs.DirEntry, opts IngestOpts, patterns []string) (skipped bool, reason string, f *File) {
 	name := d.Name()
 
-	if shouldIgnoreFile(name) || matchGitignore(relPath, false, patterns) {
+	if ShouldIgnoreFile(name) || matchGitignore(relPath, false, patterns) {
 		slog.Debug("ingest: file skipped", slog.String("path", relPath), slog.String("reason", "gitignored"))
 		return true, "gitignored", nil
 	}
@@ -263,7 +263,7 @@ func handleFile(relPath, absPath string, d fs.DirEntry, opts IngestOpts, pattern
 
 	if opts.Focus != "" {
 		if IsKeywordFocus(opts.Focus) {
-			if !matchKeywords(opts.Focus, relPath) {
+			if !MatchKeywords(opts.Focus, relPath) {
 				slog.Debug("ingest: file skipped", slog.String("path", relPath), slog.String("reason", "focus_excluded"))
 				return false, "focus_excluded", nil
 			}
@@ -298,10 +298,10 @@ func splitFocus(focus string) []string {
 	return strings.Fields(normalized)
 }
 
-// matchKeywords checks whether ALL keywords (space- or comma-separated) appear
+// MatchKeywords checks whether ALL keywords (space- or comma-separated) appear
 // somewhere in the relPath (case-insensitive). Keywords match against
 // directory names and file name components.
-func matchKeywords(focus, relPath string) bool {
+func MatchKeywords(focus, relPath string) bool {
 	keywords := splitFocus(focus)
 	if len(keywords) == 0 {
 		return false

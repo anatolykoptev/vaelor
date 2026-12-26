@@ -2,11 +2,20 @@ package main
 
 import (
 	"context"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/anatolykoptev/vaelor/internal/analyze"
+	"github.com/anatolykoptev/vaelor/internal/callgraph"
+	"github.com/anatolykoptev/vaelor/internal/mcpmeta"
 )
 
 // deltaTestGitRepo builds a temp git repo with a main branch and a feature
@@ -43,6 +52,110 @@ func deltaTestGitRepo(t *testing.T) string {
 	run("commit", "-m", "feature-only")
 	run("checkout", "main")
 	return dir
+}
+
+// reviewFeatureFiles commits n source files to the feature branch and reviews
+// main..feature through the handler and the tool wrapper's budget shaping. It
+// fails unless the final text is one well-formed document within the budget.
+func reviewFeatureFiles(t *testing.T, n int, outputDir string) (string, xmlDeltaResponse) {
+	t.Helper()
+	orig := reviewDeltaBuildFromRepo
+	t.Cleanup(func() { reviewDeltaBuildFromRepo = orig })
+	reviewDeltaBuildFromRepo = func(context.Context, callgraph.TraceRepoInput) (*callgraph.CallGraph, error) {
+		return &callgraph.CallGraph{Tier: "basic"}, nil
+	}
+
+	dir := deltaTestGitRepo(t)
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %s: %s", args, err, out)
+		}
+	}
+	git("checkout", "feature")
+	body := strings.Repeat("\tprintln(\"<a & 'b'> ]]>\")\n", 25)
+	for i := range n {
+		src := fmt.Sprintf("package main\n\n// \x1b\nfunc Generated%03d() {\n%s}\n", i, body)
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("part&%03d.go", i)), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("add", ".")
+	git("commit", "-m", "many files")
+	git("checkout", "main")
+
+	res, err := handleReviewDelta(context.Background(), ReviewDeltaInput{Repo: dir, Base: "main", Head: "feature"},
+		analyze.Deps{}, nil, outputDir)
+	if err != nil {
+		t.Fatalf("handleReviewDelta: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("tool error: %s", textContentOf(t, res))
+	}
+	applyBudgetAndTook(res, time.Millisecond, mcpmeta.Envelope{})
+	text := textContentOf(t, res)
+	if len(text) > mcpmeta.DefaultBudget {
+		t.Errorf("response is %d bytes, budget %d", len(text), mcpmeta.DefaultBudget)
+	}
+	return text, parseDelta(t, text)
+}
+
+// parseDelta decodes text to EOF, so a cut anywhere or trailing prose fails.
+func parseDelta(t *testing.T, text string) xmlDeltaResponse {
+	t.Helper()
+	var resp xmlDeltaResponse
+	dec := xml.NewDecoder(strings.NewReader(text))
+	if err := dec.Decode(&resp); err != nil {
+		t.Fatalf("response is not valid XML: %v\n%s", err, firstN(text, 400))
+	}
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			return resp
+		}
+		if err != nil {
+			t.Fatalf("invalid XML after the document: %v", err)
+		}
+		if data, ok := tok.(xml.CharData); ok && strings.TrimSpace(string(data)) != "" {
+			t.Fatalf("text after the document: %q", data)
+		}
+	}
+}
+
+func TestHandleReviewDelta_SevenFilesKeepEveryChange(t *testing.T) {
+	_, resp := reviewFeatureFiles(t, 6, t.TempDir()) // plus feature_only.go
+	if len(resp.ChangedFiles) != 7 || len(resp.ChangedSymbols) != 7 {
+		t.Errorf("inline files=%d symbols=%d, want all 7 of each", len(resp.ChangedFiles), len(resp.ChangedSymbols))
+	}
+	if resp.Summary == nil || resp.Summary.Snippets == 0 {
+		t.Errorf("summary = %+v, want the dropped snippets counted", resp.Summary)
+	}
+}
+
+func TestHandleReviewDelta_LargeReportIsCondensedAndRetrievable(t *testing.T) {
+	outputDir := t.TempDir()
+	const files = 301 // 300 generated plus feature_only.go
+	text, resp := reviewFeatureFiles(t, files-1, outputDir)
+	if resp.Summary == nil || resp.Summary.Files != files || resp.Summary.Added != files {
+		t.Errorf("summary = %+v, want %d files and additions", resp.Summary, files)
+	}
+
+	spills, err := filepath.Glob(filepath.Join(outputDir, "review_delta_*.txt"))
+	if err != nil || len(spills) != 1 {
+		t.Fatalf("spill files = %v (err %v), want one", spills, err)
+	}
+	if !strings.Contains(text, filepath.Base(spills[0])) || !strings.Contains(text, "read_output") {
+		t.Errorf("response does not point at the saved report: %s", text)
+	}
+	full, err := os.ReadFile(spills[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := parseDelta(t, string(full))
+	if len(saved.ChangedFiles) != files || len(saved.ChangedSymbols) != files || len(saved.Snippets) != files {
+		t.Errorf("saved report has files=%d symbols=%d snippets=%d, want %d of each",
+			len(saved.ChangedFiles), len(saved.ChangedSymbols), len(saved.Snippets), files)
+	}
 }
 
 // TestTryHeadWorktree_CreatesAndCleans verifies that for a head ref pointing

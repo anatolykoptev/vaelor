@@ -22,16 +22,6 @@ var rustWellKnownMethods = map[string]bool{
 	"borrow": true, "borrow_mut": true,
 }
 
-// hasTestAttribute checks if a symbol has a test-related attribute (Rust #[test], #[tokio::test]).
-func hasTestAttribute(sym *parser.Symbol) bool {
-	for _, attr := range sym.Attributes {
-		if strings.Contains(attr, "test") {
-			return true
-		}
-	}
-	return false
-}
-
 // isRustWellKnownMethod checks if a Rust method name matches a well-known trait method.
 func isRustWellKnownMethod(sym *parser.Symbol) bool {
 	return sym.Language == "rust" && sym.Kind == parser.KindMethod && rustWellKnownMethods[sym.Name]
@@ -48,6 +38,60 @@ func isRustFrameworkHandler(sym *parser.Symbol) bool {
 	return name == "handler" || name == "serve" || name == "run" ||
 		strings.HasPrefix(name, "handle_") ||
 		strings.HasSuffix(name, "_handler")
+}
+
+const rustPathSep = "::"
+
+// rustFuncKey identifies a Rust function within one file. owner is the impl
+// type for methods and empty for free functions.
+type rustFuncKey struct {
+	file, owner, name string
+}
+
+// dropSerdeCallbacks returns funcs without the Rust functions that a Serde
+// attribute in the same file names. Such calls come from derive-generated code,
+// so the call graph has no edge for them.
+func dropSerdeCallbacks(funcs, symbols []*parser.Symbol) []*parser.Symbol {
+	callbacks := make(map[rustFuncKey]bool)
+	for _, sym := range symbols {
+		for _, path := range parser.RustSerdeCallbacks(sym) {
+			callbacks[serdeCallbackKey(sym, path)] = true
+		}
+	}
+	if len(callbacks) == 0 {
+		return funcs
+	}
+	kept := make([]*parser.Symbol, 0, len(funcs))
+	for _, fn := range funcs {
+		key := rustFuncKey{file: fn.File, owner: rustImplType(fn.Receiver), name: fn.Name}
+		if fn.Language != "rust" || !callbacks[key] {
+			kept = append(kept, fn)
+		}
+	}
+	return kept
+}
+
+// serdeCallbackKey resolves a Serde path relative to the type that names it.
+// The qualifier stays in the key, so "Option::is_none" never matches a free
+// function is_none.
+func serdeCallbackKey(typ *parser.Symbol, path string) rustFuncKey {
+	key := rustFuncKey{file: typ.File, name: strings.TrimPrefix(path, "self"+rustPathSep)}
+	if i := strings.LastIndex(key.name, rustPathSep); i >= 0 {
+		key.owner, key.name = key.name[:i], key.name[i+len(rustPathSep):]
+	}
+	if key.owner == "Self" {
+		key.owner = typ.Name
+	}
+	return key
+}
+
+// rustImplType reduces a parser receiver ("Trait for Type<T>") to "Type".
+func rustImplType(receiver string) string {
+	if _, implType, ok := strings.Cut(receiver, " for "); ok {
+		receiver = implType
+	}
+	name, _, _ := strings.Cut(receiver, "<")
+	return name
 }
 
 // isSymbolExported returns true if the symbol is public/exported.

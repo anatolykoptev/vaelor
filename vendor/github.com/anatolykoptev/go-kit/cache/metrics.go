@@ -1,6 +1,10 @@
 package cache
 
 import (
+	"log/slog"
+	"sync"
+	"weak"
+
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -63,47 +67,89 @@ func WithMetrics(reg prometheus.Registerer, name string) *MetricsConfig {
 // mc.reg. Called once from New when cfg.Metrics is non-nil. Reads atomic
 // counters directly on each Prometheus scrape — no goroutine, no polling.
 //
+// Every closure reads c through a weak pointer (weak.Make, the same pattern
+// the cleanup goroutine in New uses) and NEVER captures c strongly: a strong
+// capture would let the Registerer pin the Cache in memory and defeat the
+// runtime.SetFinalizer(c, ...) safety net in New for caches dropped without
+// Close(). A closed-over weak value reads nil once the Cache has been
+// collected, and the closures then report 0.
+//
+// The returned unregister func removes all collectors from mc.reg (Cache.Close
+// calls it). It captures only the collectors and the registerer — never c —
+// so storing it on the Cache cannot pin the Cache either. The unregister
+// body runs once (sync.Once): a second call (finalizer-triggered Close after
+// an explicit Close) is a silent no-op, so the one-shot warning below cannot
+// fire twice for what is a normal, documented double Close.
+//
 // Panics on duplicate registration (Prometheus contract); callers MUST give
 // each Cache a unique name when sharing a Registerer.
-func registerCacheMetrics(c *Cache, mc *MetricsConfig) {
+//
+// wp is created once by New and shared with the cleanup goroutine — see the
+// weak-pointer rationale in New.
+func registerCacheMetrics(wp weak.Pointer[Cache], mc *MetricsConfig) func() {
 	labels := prometheus.Labels{"cache": mc.name}
 
 	hitsL1 := prometheus.NewCounterFunc(prometheus.CounterOpts{
 		Name:        "gokit_cache_hits_total",
 		Help:        "Total cache hits per tier.",
 		ConstLabels: mergeLabels(labels, prometheus.Labels{"tier": "L1"}),
-	}, func() float64 { return float64(c.hits.Load()) })
+	}, func() float64 {
+		if cc := wp.Value(); cc != nil {
+			return float64(cc.hits.Load())
+		}
+		return 0
+	})
 
 	hitsL2 := prometheus.NewCounterFunc(prometheus.CounterOpts{
 		Name:        "gokit_cache_hits_total",
 		Help:        "Total cache hits per tier.",
 		ConstLabels: mergeLabels(labels, prometheus.Labels{"tier": "L2"}),
-	}, func() float64 { return float64(c.l2hits.Load()) })
+	}, func() float64 {
+		if cc := wp.Value(); cc != nil {
+			return float64(cc.l2hits.Load())
+		}
+		return 0
+	})
 
 	missesL1 := prometheus.NewCounterFunc(prometheus.CounterOpts{
 		Name:        "gokit_cache_misses_total",
 		Help:        "Total cache misses per tier.",
 		ConstLabels: mergeLabels(labels, prometheus.Labels{"tier": "L1"}),
-	}, func() float64 { return float64(c.misses.Load()) })
+	}, func() float64 {
+		if cc := wp.Value(); cc != nil {
+			return float64(cc.misses.Load())
+		}
+		return 0
+	})
 
 	missesL2 := prometheus.NewCounterFunc(prometheus.CounterOpts{
 		Name:        "gokit_cache_misses_total",
 		Help:        "Total cache misses per tier.",
 		ConstLabels: mergeLabels(labels, prometheus.Labels{"tier": "L2"}),
-	}, func() float64 { return float64(c.l2misses.Load()) })
+	}, func() float64 {
+		if cc := wp.Value(); cc != nil {
+			return float64(cc.l2misses.Load())
+		}
+		return 0
+	})
 
 	evictions := prometheus.NewCounterFunc(prometheus.CounterOpts{
 		Name:        "gokit_cache_evictions_total",
 		Help:        "Total L1 entries evicted (capacity, expiry, weight, idle, explicit).",
 		ConstLabels: labels,
-	}, func() float64 { return float64(c.evictions.Load()) })
+	}, func() float64 {
+		if cc := wp.Value(); cc != nil {
+			return float64(cc.evictions.Load())
+		}
+		return 0
+	})
 
 	l2Available := prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 		Name:        "gokit_cache_l2_available",
 		Help:        "1 if the L2 (Redis) tier is configured and active, 0 if L1-only (incl. silent Redis-connect downgrade).",
 		ConstLabels: labels,
 	}, func() float64 {
-		if c.L2Available() {
+		if cc := wp.Value(); cc != nil && cc.L2Available() {
 			return 1
 		}
 		return 0
@@ -114,13 +160,36 @@ func registerCacheMetrics(c *Cache, mc *MetricsConfig) {
 		Help:        "Current number of entries in L1.",
 		ConstLabels: labels,
 	}, func() float64 {
-		c.mu.Lock()
-		n := len(c.items)
-		c.mu.Unlock()
-		return float64(n)
+		if cc := wp.Value(); cc != nil {
+			cc.mu.Lock()
+			n := len(cc.items)
+			cc.mu.Unlock()
+			return float64(n)
+		}
+		return 0
 	})
 
 	mc.reg.MustRegister(hitsL1, hitsL2, missesL1, missesL2, evictions, l2Available, size)
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			failed := 0
+			for _, col := range []prometheus.Collector{
+				hitsL1, hitsL2, missesL1, missesL2, evictions, l2Available, size,
+			} {
+				if !mc.reg.Unregister(col) {
+					failed++
+				}
+			}
+			if failed > 0 {
+				slog.Warn("cache: metrics collectors were not registered on unregister; the WithMetrics name may stay pinned",
+					slog.String("name", mc.name),
+					slog.Int("count", failed),
+				)
+			}
+		})
+	}
 }
 
 // mergeLabels returns a new Labels with the union of a and b. b wins on conflict.

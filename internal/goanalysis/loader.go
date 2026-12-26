@@ -46,7 +46,10 @@ type LoadResult struct {
 	// of its base package, so folding them into Packages would double every
 	// consumer that iterates it (call edges, IMPLEMENTS satisfaction).
 	TestPackages []*packages.Package
-	Errors       []string // non-fatal errors
+	// ExternalMethods are the loaded methods reachable from outside the module:
+	// their receiver is converted to an external interface or registered through an option wrapper.
+	ExternalMethods []MethodDecl
+	Errors          []string // non-fatal errors
 }
 
 // HasGoModule checks if dir contains a go.mod file.
@@ -83,11 +86,11 @@ func haveCCompiler() bool {
 }
 
 // buildParallelism caps the compiler fan-out of a cold `go list -export`: half
-// the cores, at least one. Unbounded, go starts NumCPU compiles at once, which
+// the cores, at least one, capped by the runtime CPU budget. Unbounded, go starts NumCPU compiles at once, which
 // on the 4-core deploy box starves request handling and (with each compile and
 // cgo child living in the server's cgroup, outside the Go heap) is what
 // actually pushes a cold load towards the memory limit.
-func buildParallelism() int { return max(1, runtime.NumCPU()/2) }
+func buildParallelism() int { return min(runtime.GOMAXPROCS(0), max(1, runtime.NumCPU()/2)) }
 
 // GoEnv is the environment of EVERY go command run for analysis — the
 // packages.Load driver and the export-data prewarm alike. They must agree on it
@@ -122,7 +125,7 @@ func GoEnv(dir string) []string {
 	env := append(os.Environ(),
 		fmt.Sprintf("GOFLAGS=%s -p=%d -trimpath", ModFlag(dir), buildParallelism()),
 		"GONOSUMCHECK=*", "GONOSUMDB=*",
-		"GOCACHE="+goCacheDir, "GOPATH="+goPathDir, "GOWORK=off",
+		"GOCACHE="+GoCacheDir(), "GOPATH="+goPathDir, "GOWORK=off",
 		"GIT_TERMINAL_PROMPT=0")
 	if !haveCCompiler() {
 		env = append(env, "CGO_ENABLED=0")
@@ -193,14 +196,16 @@ func LoadPackages(ctx context.Context, dir string, opts LoadOpts) (*LoadResult, 
 	// packages.Load materialises the ENTIRE types.Info for every package it
 	// touches: NeedTypesInfo is all-or-nothing, so asking for the Defs, Uses
 	// and Selections the resolver reads also builds Types, Implicits, Scopes,
-	// Instances, InitOrder and FileVersions, which nothing here reads. Types
-	// is the largest by far — one entry per expression in the graph.
+	// Instances, InitOrder and FileVersions. Types is the largest by far — one
+	// entry per expression in the graph — and only collectExternalMethods reads
+	// it, so that pass runs here and keeps nothing but declaration sites.
 	//
 	// Release them before returning, or they stay reachable for as long as the
 	// caller holds the LoadResult.
+	external := collectExternalMethods(pkgs)
 	releaseUnreadTypeInfo(pkgs)
 
-	result := &LoadResult{}
+	result := &LoadResult{ExternalMethods: external}
 	for _, pkg := range pkgs {
 		for _, e := range pkg.Errors {
 			result.Errors = append(result.Errors, e.Error())
@@ -269,7 +274,7 @@ func isSyntheticTestMain(pkg *packages.Package) bool {
 	return pkg.Name == "main" && pkg.ForTest == "" && strings.HasSuffix(pkg.PkgPath, ".test")
 }
 
-// releaseUnreadTypeInfo drops the types.Info maps this repo never reads, across
+// releaseUnreadTypeInfo drops the types.Info maps no LoadResult reader uses, across
 // the whole package graph.
 //
 // The kept set is Defs, Uses and Selections — the three the resolver consumes

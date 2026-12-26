@@ -335,7 +335,7 @@ func parseSimpleAliasLine(line string) (alias, dir string, ok bool) {
 	return alias, dir, true
 }
 
-// unquote returns the contents of a single- or double-quoted string literal.
+// unquote returns the contents of a single-, double- or backtick-quoted string.
 // Returns "" if s is not a quoted string.
 func unquote(s string) string {
 	s = strings.TrimSpace(s)

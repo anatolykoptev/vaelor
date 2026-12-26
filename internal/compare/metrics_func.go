@@ -32,7 +32,7 @@ func computeFuncComplexity(symbols []*parser.Symbol) funcComplexityResult {
 		}
 		funcCount++
 
-		lines := funcLines(sym)
+		lines := sym.LineCount()
 		totalFuncLines += lines
 		if lines > maxFuncLines {
 			maxFuncLines = lines
@@ -69,14 +69,6 @@ func computeFuncComplexity(symbols []*parser.Symbol) funcComplexityResult {
 		r.avgNesting = float64(totalNesting) / float64(funcCount)
 	}
 	return r
-}
-
-// funcLines returns the line count for a function/method symbol.
-func funcLines(sym *parser.Symbol) int {
-	if sym.EndLine >= sym.StartLine {
-		return int(sym.EndLine-sym.StartLine) + 1
-	}
-	return 1
 }
 
 // computeDocRatio returns the fraction of exported symbols that have a doc comment.
@@ -157,7 +149,7 @@ func computeErrorHandlingRatio(symbols []*parser.Symbol) float64 {
 			continue
 		}
 		// Short functions returning error propagate errors implicitly.
-		if returnsError(sym.Signature) && funcLines(sym) <= maxPropagationLines {
+		if returnsError(sym.Signature) && sym.LineCount() <= maxPropagationLines {
 			withHandling++
 		}
 	}

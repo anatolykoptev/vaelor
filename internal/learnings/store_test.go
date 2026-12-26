@@ -2,9 +2,78 @@ package learnings
 
 import (
 	"context"
+	"errors"
 	"os"
+	"slices"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 )
+
+// fakeRows serves canned projection rows; a nil *string column stands for NULL.
+// Methods scanRecords does not use panic through the nil embedded interface.
+type fakeRows struct {
+	pgx.Rows
+	rows    [][7]*string
+	next    int
+	scanErr error
+	err     error
+}
+
+func (f *fakeRows) Next() bool {
+	f.next++
+	return f.next <= len(f.rows)
+}
+
+func (f *fakeRows) Err() error { return f.err }
+
+func (f *fakeRows) Scan(dest ...any) error {
+	if f.scanErr != nil {
+		return f.scanErr
+	}
+	for i, v := range f.rows[f.next-1] {
+		switch d := dest[i].(type) {
+		case *string:
+			*d = *v
+		case **string:
+			*d = v
+		}
+	}
+	return nil
+}
+
+// TestScanRecords pins the row mapping shared by Nearest and NearestByRepo
+// without needing a database.
+func TestScanRecords(t *testing.T) {
+	row := func(symbol string, risk, outcome *string) [7]*string {
+		return [7]*string{new("foo/bar"), new(symbol), risk, outcome, new("flag"), new("note"), new("https://x/1")}
+	}
+	rows := [][7]*string{row("B", new("high"), nil), row("A", nil, new("good"))}
+	want := []Record{
+		{Repo: "foo/bar", Symbol: "B", RiskLevel: "high", Flag: "flag", Note: "note", PRURL: "https://x/1"},
+		{Repo: "foo/bar", Symbol: "A", ReviewOutcome: "good", Flag: "flag", Note: "note", PRURL: "https://x/1"},
+	}
+
+	got, err := scanRecords(&fakeRows{rows: rows})
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("scanRecords = %+v, %v; want %+v, nil", got, err, want)
+	}
+
+	if got, err := scanRecords(&fakeRows{}); err != nil || got != nil {
+		t.Errorf("no rows: got %+v, %v; want nil, nil", got, err)
+	}
+
+	errBoom := errors.New("boom")
+	if got, err := scanRecords(&fakeRows{rows: rows, scanErr: errBoom}); !errors.Is(err, errBoom) || got != nil {
+		t.Errorf("scan error: got %+v, %v; want nil, %v", got, err, errBoom)
+	}
+
+	// An iteration error keeps the rows already read.
+	got, err = scanRecords(&fakeRows{rows: rows, err: errBoom})
+	if !errors.Is(err, errBoom) || !slices.Equal(got, want) {
+		t.Errorf("iteration error: got %+v, %v; want %+v, %v", got, err, want, errBoom)
+	}
+}
 
 func TestStoreRoundtrip(t *testing.T) {
 	dsn := os.Getenv("DATABASE_URL")
@@ -27,6 +96,10 @@ func TestStoreRoundtrip(t *testing.T) {
 	}
 	if len(got) == 0 {
 		t.Fatal("expected at least 1 record")
+	}
+	recent, err := s.NearestByRepo(context.Background(), rec.Repo, 1)
+	if err != nil || len(recent) != 1 || recent[0].Repo != rec.Repo || recent[0].Symbol != rec.Symbol || recent[0].Note != rec.Note {
+		t.Fatalf("NearestByRepo: got %+v, err %v", recent, err)
 	}
 }
 

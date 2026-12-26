@@ -71,7 +71,11 @@ func appendMetaFooter(body string, env mcpmeta.Envelope) string {
 	if err != nil {
 		return body
 	}
-	return body + "\n\n<!-- meta: " + string(js) + " -->"
+	// XML forbids "--" inside a comment. In marshaled JSON adjacent hyphens occur
+	// only within strings (a number never has two in a row), so escaping the
+	// second one keeps the decoded values identical.
+	safe := strings.ReplaceAll(string(js), "--", `-\u002d`)
+	return body + "\n\n<!-- meta: " + safe + " -->"
 }
 
 // spillFetchHint renders the retrieval instructions appended to every spill
@@ -244,6 +248,16 @@ func xmlMarshalResult(v any, toolName, outputDir string) *mcp.CallToolResult {
 // class this migration removes.
 func xmlMarshalErrorFragment(err error) string {
 	return fmt.Sprintf("<error>%s</error>", escapeXML(err.Error()))
+}
+
+// marshalXMLDocument renders a complete XML document for response ladders.
+// If encoding fails, keep the standard error fragment without a prolog.
+func marshalXMLDocument(v any) string {
+	data, err := xml.Marshal(v)
+	if err != nil {
+		return xmlMarshalErrorFragment(err)
+	}
+	return xml.Header + string(data)
 }
 
 // xmlMarshalFragment marshals v as a bare XML fragment (no xml.Header prolog),

@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/anatolykoptev/vaelor/internal/goanalysis"
-	sciplib "github.com/sourcegraph/scip/bindings/go/scip"
+	sciplib "github.com/scip-code/scip/bindings/go/scip"
 )
 
 func TestStdlibFilterSkipsUnresolvedStdlibCalls(t *testing.T) {

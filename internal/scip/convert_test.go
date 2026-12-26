@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	gocodescip "github.com/anatolykoptev/vaelor/internal/scip"
-	sciplib "github.com/sourcegraph/scip/bindings/go/scip"
+	sciplib "github.com/scip-code/scip/bindings/go/scip"
 )
 
 func TestConvertToEdges_Empty(t *testing.T) {

@@ -17,7 +17,9 @@ import (
 	"github.com/anatolykoptev/vaelor/internal/compare"
 	"github.com/anatolykoptev/vaelor/internal/graphx"
 	"github.com/anatolykoptev/vaelor/internal/impact"
+	"github.com/anatolykoptev/vaelor/internal/ingest"
 	"github.com/anatolykoptev/vaelor/internal/mcpmeta"
+	"github.com/anatolykoptev/vaelor/internal/parser"
 	"github.com/anatolykoptev/vaelor/internal/prompts"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -25,9 +27,9 @@ import (
 // ImpactInput is the input schema for the impact_analysis tool.
 type ImpactInput struct {
 	Repo     string `json:"repo" jsonschema:"Repository: GitHub slug (owner/repo), full GitHub URL, or absolute local host path"`
-	Symbol   string `json:"symbol" jsonschema:"Function or method name to analyze impact for"`
+	Symbol   string `json:"symbol" jsonschema:"Function or method name to analyze impact for, optionally Receiver.Method"`
 	Depth    int    `json:"depth,omitempty" jsonschema:"Max traversal depth for transitive callers (default 5, max 10)"`
-	Focus    string `json:"focus,omitempty" jsonschema:"Subdirectory path to limit scope (e.g. internal/auth), or space-separated keywords (e.g. 'auth handler')"`
+	Focus    string `json:"focus,omitempty" jsonschema:"File, subdirectory (e.g. internal/auth) or space-separated path keywords (e.g. 'auth handler') to disambiguate the target. Callers outside it stay visible"`
 	Language string `json:"language,omitempty" jsonschema:"Limit to files of this language (e.g. go, python)"`
 	MaxBytes int    `json:"max_bytes,omitempty" jsonschema:"Response budget in bytes (default 8192). When the response exceeds this, a progressively condensed rendering is returned with a note saying how it was shortened."`
 	// MaxCallers caps how many direct callers are listed per page (default
@@ -72,12 +74,20 @@ func registerImpact(server *mcp.Server, cfg Config, deps analyze.Deps, sem *Sema
 			"Shows direct callers, transitive callers, affected packages, " +
 			"and risk classification (low/medium/high). " +
 			"Useful before refactoring to understand what might break. " +
+			"Lists the candidates when several declarations match: narrow with focus or Receiver.Method. " +
 			"Suggests semantically similar symbols when the target is not found. " +
 			"Lists up to max_callers (default 100) direct callers per page; page on with offset. " +
 			"include_snippets adds the source lines around each listed call site.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input ImpactInput) (*mcp.CallToolResult, error) {
 		return handleImpact(ctx, input, deps, sem, outputDir)
 	})
+}
+
+func impactDepth(depth int) int {
+	if depth <= 0 {
+		return defaultImpactDepth
+	}
+	return min(depth, maxImpactDepth)
 }
 
 func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem *SemanticDeps, outputDir string) (*mcp.CallToolResult, error) {
@@ -94,42 +104,21 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 	}
 	defer cleanup()
 
-	depth := input.Depth
-	if depth <= 0 {
-		depth = defaultImpactDepth
-	}
-	if depth > maxImpactDepth {
-		depth = maxImpactDepth
-	}
+	depth := impactDepth(input.Depth)
 
+	// Focus selects the target below. Passing it to the build would drop every
+	// caller outside it and report a live symbol as unaffected.
 	cg, err := impactBuildFromRepo(ctx, callgraph.TraceRepoInput{
 		Root:     root,
-		Focus:    input.Focus,
 		Language: input.Language,
 	})
 	if err != nil {
 		return errResult(fmt.Sprintf("build call graph: %s", err)), nil
 	}
 
-	result := impact.Analyze(ctx, cg, input.Symbol, impact.Options{
-		MaxDepth: depth,
-		OxCodes:  deps.OxCodes,
-		Root:     root,
-		Language: input.Language,
-		Refs:     deps.Refs,
-		Repo:     input.Repo,
-	})
-
-	if !result.Found {
-		msg := fmt.Sprintf("symbol %q not found in repository", input.Symbol)
-		suggestions := semanticSuggest(ctx, sem, root, input.Symbol, input.Language)
-		if input.Compact {
-			return compactMissingSymbol(ctx, input.Symbol, msg, suggestions), nil
-		}
-		if suggestions != "" {
-			return textResult(formatToolErrorWithSuggestions("impact_analysis", msg, suggestions)), nil
-		}
-		return errResult(msg), nil
+	result, early := analyzeImpactTarget(ctx, cg, input, depth, root, deps, sem)
+	if early != nil {
+		return early, nil
 	}
 
 	// Compute git-churn hotspots and annotate callers whose files are among the
@@ -201,6 +190,9 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 	if snippetNote != "" {
 		notes = append(notes, snippetNote)
 	}
+	if n := len(result.HiddenCallers); n > 0 {
+		notes = append(notes, fmt.Sprintf("hidden_callers (%d) are unconfirmed text references, not counted in total_affected, blast_radius or risk_score", n))
+	}
 	if n := callgraph.WarmNote(cg.Warm, cg.WarmCause); n != "" {
 		notes = append(notes, n)
 	}
@@ -221,7 +213,7 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 	// The closure is invoked lazily inside rung 1's rendering, and only when
 	// the no-narrative probe fits the budget (see formatImpactFullLazy).
 	genNarrative := func() string {
-		if result.TotalAffected == 0 {
+		if result.TotalAffected == 0 && len(result.HiddenCallers) == 0 {
 			return ""
 		}
 		prefix := fmt.Sprintf("Changed symbol: %s\n\nImpact analysis:\n", input.Symbol)
@@ -295,6 +287,73 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 		body = mcpmeta.MarkBudgetApplied(body)
 	}
 	return textResult(body), nil
+}
+
+// analyzeImpactTarget picks the one declaration input names and analyzes it.
+// A non-nil tool result ends the call: the name is ambiguous, lies outside
+// focus, or was not found.
+func analyzeImpactTarget(ctx context.Context, cg *callgraph.CallGraph, input ImpactInput, depth int, root string, deps analyze.Deps, sem *SemanticDeps) (*impact.Result, *mcp.CallToolResult) {
+	all := callgraph.FindSymbols(cg.Symbols, input.Symbol)
+	matches := impactTargets(all, root, input.Focus, deps.PathMappings)
+	if len(matches) > 1 {
+		declareJSONDocument(ctx)
+		return nil, ambiguousResult(input.Symbol, matches, deps.PathMappings, input.MaxBytes)
+	}
+	if len(all) > 0 && len(matches) == 0 {
+		hint := lookupHint(UnderstandInput{Symbol: input.Symbol}, all, nil, root, deps.PathMappings)
+		return nil, impactMissing(ctx, input, hint, "")
+	}
+
+	opts := impact.Options{
+		MaxDepth: depth,
+		OxCodes:  deps.OxCodes,
+		Root:     root,
+		Language: input.Language,
+		Refs:     deps.Refs,
+		Repo:     input.Repo,
+	}
+	// No match leaves Target nil: the name may still be a file in the USES index.
+	if len(matches) == 1 {
+		opts.Target = matches[0]
+	}
+	result := impact.Analyze(ctx, cg, input.Symbol, opts)
+	if !result.Found {
+		return nil, impactMissing(ctx, input, fmt.Sprintf("symbol %q not found in repository", input.Symbol),
+			semanticSuggest(ctx, sem, root, input.Symbol, input.Language))
+	}
+	return result, nil
+}
+
+// impactMissing renders a failed lookup in the requested format.
+func impactMissing(ctx context.Context, input ImpactInput, msg, suggestions string) *mcp.CallToolResult {
+	if input.Compact {
+		return compactMissingSymbol(ctx, input.Symbol, msg, suggestions)
+	}
+	if suggestions != "" {
+		return textResult(formatToolErrorWithSuggestions("impact_analysis", msg, suggestions))
+	}
+	return errResult(msg)
+}
+
+// impactTargets is focusTargets plus the keyword and glob forms of focus that
+// ingest accepts, matched against repo-relative paths.
+func impactTargets(symbols []*parser.Symbol, root, focus string, mappings []analyze.PathMapping) []*parser.Symbol {
+	matches := focusTargets(symbols, root, focus, mappings)
+	if focus == "" || len(matches) > 0 {
+		return matches
+	}
+	keywords := ingest.IsKeywordFocus(focus)
+	for _, sym := range symbols {
+		rel := filepath.ToSlash(gitRelPath(root, sym.File))
+		ok := keywords && ingest.MatchKeywords(focus, rel)
+		if !keywords {
+			ok, _ = filepath.Match(focus, rel)
+		}
+		if ok {
+			matches = append(matches, sym)
+		}
+	}
+	return matches
 }
 
 // topHotspotSet returns a set of the top-N hotspot file paths.
@@ -623,7 +682,7 @@ func omittedCallerListsNote(transitive, hidden int) string {
 		return ""
 	}
 	note := fmt.Sprintf("%s left out of this response so the direct-caller page fits the size budget; "+
-		"they are still counted in total_affected and the *_count fields, and listed in the full result "+
+		"they are still counted in the *_count fields, and listed in the full result "+
 		"when a full-result pointer ends this response", strings.Join(lists, " and "))
 	if transitive > 0 {
 		note += "; depth=1 drops the transitive walk"
@@ -685,7 +744,12 @@ func pageDirectCallers(callers []impact.AffectedSymbol, input ImpactInput, tier 
 	if offset == 0 && len(tail) == 0 {
 		return page, ""
 	}
-	return page, directCallersTruncationNote(len(page), len(callers), offset, size, tail, input.Repo, input.Symbol, tier)
+	note := directCallersTruncationNote(len(page), len(callers), offset, size, tail, input.Repo, input.Symbol, tier)
+	if input.Focus != "" {
+		// Without it the next page could resolve to several declarations.
+		note += fmt.Sprintf(". Keep focus=%q on every page", input.Focus)
+	}
+	return page, note
 }
 
 // withoutSnippets returns a copy of the output whose direct callers carry no

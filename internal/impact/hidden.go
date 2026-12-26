@@ -4,13 +4,54 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
 
+	"github.com/anatolykoptev/vaelor/internal/callgraph"
 	"github.com/anatolykoptev/vaelor/internal/oxcodes"
 )
 
 const maxHiddenCallerSearch = 30
 
-// HiddenCaller represents a potential caller found via text search.
+// dropConfirmedCalls removes the text matches that only repeat a call edge the
+// graph already has. A match on such a line stays when the line also mentions
+// name outside a call, as in register(name, name()).
+func dropConfirmedCalls(hidden []HiddenCaller, calls []callgraph.CallEdge, name, root string) []HiddenCaller {
+	if len(hidden) == 0 || len(calls) == 0 {
+		return hidden
+	}
+	type site struct {
+		file string
+		line int
+	}
+	at := func(file string, line int) site {
+		if !filepath.IsAbs(file) {
+			file = filepath.Join(root, file)
+		}
+		return site{filepath.Clean(file), line}
+	}
+	confirmed := make(map[site]bool, len(calls))
+	for _, e := range calls {
+		// An edge without a caller is not listed anywhere else.
+		if e.Caller != nil {
+			confirmed[at(e.Caller.File, int(e.Line))] = true
+		}
+	}
+	mention := regexp.MustCompile(`\b` + regexp.QuoteMeta(name) + `\b(?:\s*\()?`)
+	return slices.DeleteFunc(hidden, func(h HiddenCaller) bool {
+		if !confirmed[at(h.File, h.Line)] {
+			return false
+		}
+		// A lone mention is the edge itself, even without parentheses (Ruby).
+		found := mention.FindAllString(h.Text, -1)
+		return len(found) < 2 || !slices.ContainsFunc(found, func(m string) bool { return !strings.HasSuffix(m, "(") })
+	})
+}
+
+// HiddenCaller is an unconfirmed reference found via text search. It is
+// evidence to check, never part of the affected counts or the risk.
 type HiddenCaller struct {
 	File       string  `json:"file"`
 	Line       int     `json:"line"`

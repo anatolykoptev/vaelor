@@ -206,7 +206,7 @@ func TestHasTestAttribute(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			sym := &parser.Symbol{Attributes: tt.attrs}
-			got := hasTestAttribute(sym)
+			got := sym.HasTestAttribute()
 			if got != tt.want {
 				t.Errorf("hasTestAttribute() = %v, want %v", got, tt.want)
 			}

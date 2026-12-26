@@ -92,14 +92,6 @@ func wildcardToRegexp(pattern string) (*regexp.Regexp, error) {
 	return regexp.Compile(regexStr)
 }
 
-// matchesSymbol reports whether sym matches the pattern and kind filter.
-func matchesSymbol(sym *parser.Symbol, pattern *regexp.Regexp, kind parser.NodeKind) bool {
-	if kind != "" && sym.Kind != kind {
-		return false
-	}
-	return pattern.MatchString(sym.Name)
-}
-
 // extractPackages deduplicates directory names from file RelPaths.
 func extractPackages(files []*ingest.File) []string {
 	seen := make(map[string]struct{})

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -280,6 +281,195 @@ func TestSplitTable(t *testing.T) {
 		gotSch, gotTbl := splitTable(tc.in)
 		if gotSch != tc.wantSch || gotTbl != tc.wantTable {
 			t.Errorf("splitTable(%q) = (%q, %q), want (%q, %q)", tc.in, gotSch, gotTbl, tc.wantSch, tc.wantTable)
+		}
+	}
+}
+
+func TestSchemaStatements(t *testing.T) {
+	t.Parallel()
+
+	const ddl = `CREATE EXTENSION IF NOT EXISTS vector;
+CREATE TABLE IF NOT EXISTS public.items (
+    id TEXT); -- trailing; comment
+create index if not exists idx_items ON public.items (id);
+ALTER TABLE items
+    ADD COLUMN IF NOT EXISTS model TEXT;
+`
+	want := []struct {
+		sql    string
+		parsed SchemaStatement
+		desc   string
+	}{
+		{"CREATE EXTENSION IF NOT EXISTS vector", SchemaStatement{Kind: SchemaExtension, Name: "vector"}, "create extension vector"},
+		{"CREATE TABLE IF NOT EXISTS public.items (\n    id TEXT)", SchemaStatement{Kind: SchemaTable, Table: "items"}, "create table items"},
+		{"create index if not exists idx_items ON public.items (id)", SchemaStatement{Kind: SchemaIndex, Name: "idx_items", Table: "items"}, "create index idx_items"},
+		{"ALTER TABLE items\n    ADD COLUMN IF NOT EXISTS model TEXT", SchemaStatement{Kind: SchemaColumn, Table: "items", Column: "model"}, "add column model"},
+	}
+
+	got := SplitSchemaSQL(ddl)
+	if len(got) != len(want) {
+		t.Fatalf("SplitSchemaSQL returned %d statements, want %d: %q", len(got), len(want), got)
+	}
+	for i, w := range want {
+		if got[i] != w.sql {
+			t.Errorf("statement %d = %q, want %q", i, got[i], w.sql)
+		}
+		parsed, err := ParseSchemaStatement(got[i])
+		if err != nil || parsed != w.parsed {
+			t.Errorf("ParseSchemaStatement(%q) = (%+v, %v), want %+v", got[i], parsed, err, w.parsed)
+		}
+		if desc := parsed.Describe(); desc != w.desc {
+			t.Errorf("Describe(%+v) = %q, want %q", parsed, desc, w.desc)
+		}
+	}
+
+	if _, err := ParseSchemaStatement("DROP TABLE items"); err == nil {
+		t.Error("ParseSchemaStatement accepted an unsupported statement")
+	}
+	if _, err := SchemaObjectExists(context.Background(), &fakeQueryExecer{}, SchemaStatement{Kind: "view"}); err == nil {
+		t.Error("SchemaObjectExists accepted an unknown kind")
+	}
+}
+
+// fakeSchemaTx records the transaction's statements and its end.
+type fakeSchemaTx struct {
+	pgx.Tx
+	log     []string
+	failSQL string
+	execErr error
+}
+
+func (tx *fakeSchemaTx) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
+	tx.log = append(tx.log, sql)
+	if sql == tx.failSQL {
+		return pgconn.CommandTag{}, tx.execErr
+	}
+	return pgconn.CommandTag{}, nil
+}
+
+func (tx *fakeSchemaTx) Commit(context.Context) error {
+	tx.log = append(tx.log, "COMMIT")
+	return nil
+}
+
+func (tx *fakeSchemaTx) Rollback(context.Context) error {
+	tx.log = append(tx.log, "ROLLBACK")
+	return nil
+}
+
+type fakeSchemaQuerier struct {
+	fakeQueryExecer
+	tx *fakeSchemaTx
+}
+
+func (q *fakeSchemaQuerier) Begin(context.Context) (pgx.Tx, error) {
+	q.tx.log = append(q.tx.log, "BEGIN")
+	return q.tx, nil
+}
+
+func TestApplySchemaActions(t *testing.T) {
+	t.Parallel()
+
+	const (
+		lockTimeout  = "SET LOCAL lock_timeout = '3s'"
+		indexTimeout = "SET LOCAL statement_timeout = '120s'"
+	)
+	actions := []SchemaAction{
+		{SQL: "table", Desc: "create table t"},
+		{SQL: "index1", Desc: "create index i1", NeedsIndexTimeout: true},
+		{SQL: "index2", Desc: "create index i2", NeedsIndexTimeout: true},
+	}
+	boom := errors.New("boom")
+	cases := []struct {
+		name    string
+		actions []SchemaAction
+		failSQL string
+		wantErr string
+		want    []string
+	}{
+		{name: "no actions, no transaction"},
+		{
+			// The deferred Rollback after Commit is a no-op in pgx.
+			name:    "timeouts precede DDL and index timeout is set once",
+			actions: actions,
+			want:    []string{"BEGIN", lockTimeout, "table", indexTimeout, "index1", "index2", "COMMIT", "ROLLBACK"},
+		},
+		{
+			name:    "failure stops the run and rolls back",
+			actions: actions,
+			failSQL: "index1",
+			wantErr: "create index i1: boom",
+			want:    []string{"BEGIN", lockTimeout, "table", indexTimeout, "index1", "ROLLBACK"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tx := &fakeSchemaTx{failSQL: tc.failSQL, execErr: boom}
+			err := ApplySchemaActions(context.Background(), &fakeSchemaQuerier{tx: tx}, tc.actions)
+			if tc.wantErr == "" && err != nil {
+				t.Fatalf("ApplySchemaActions: %v", err)
+			}
+			if tc.wantErr != "" && (!errors.Is(err, boom) || err.Error() != tc.wantErr) {
+				t.Errorf("error = %v, want %q wrapping boom", err, tc.wantErr)
+			}
+			if !slices.Equal(tx.log, tc.want) {
+				t.Errorf("statements = %q, want %q", tx.log, tc.want)
+			}
+		})
+	}
+}
+
+func TestKeyedPairValues(t *testing.T) {
+	t.Parallel()
+
+	values, args := KeyedPairValues("repo", []string{"a", "b"}, []string{"x", "y"})
+	if want := "($2,$3),($4,$5)"; values != want {
+		t.Errorf("values = %q, want %q", values, want)
+	}
+	if want := []any{"repo", "a", "x", "b", "y"}; !slices.Equal(args, want) {
+		t.Errorf("args = %v, want %v", args, want)
+	}
+}
+
+func TestSchemaOutcome(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		err  error
+		want string
+	}{
+		{nil, "ok"},
+		{fmt.Errorf("wrap: %w", &pgconn.PgError{Code: "57014"}), "timeout"},
+		{fmt.Errorf("wrap: %w", &pgconn.PgError{Code: "55P03"}), "lock_timeout"},
+		{&pgconn.PgError{Code: "42501"}, "error"},
+		{errors.New("boom"), "error"},
+	}
+	for _, tc := range cases {
+		if got := SchemaOutcome(tc.err); got != tc.want {
+			t.Errorf("SchemaOutcome(%v) = %q, want %q", tc.err, got, tc.want)
+		}
+	}
+}
+
+func TestRowExists(t *testing.T) {
+	t.Parallel()
+
+	boom := errors.New("boom")
+	cases := []struct {
+		scanErr error
+		want    bool
+		wantErr error
+	}{
+		{nil, true, nil},
+		{pgx.ErrNoRows, false, nil},
+		{boom, false, boom},
+	}
+	for _, tc := range cases {
+		got, err := RowExists(context.Background(), &fakeQueryExecer{preCheckErr: tc.scanErr}, "SELECT 1")
+		if got != tc.want || !errors.Is(err, tc.wantErr) {
+			t.Errorf("RowExists with scan error %v = (%v, %v), want (%v, %v)", tc.scanErr, got, err, tc.want, tc.wantErr)
 		}
 	}
 }

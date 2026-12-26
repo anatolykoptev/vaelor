@@ -206,10 +206,10 @@ func shouldIgnoreDir(name string) bool {
 	return false
 }
 
-// shouldIgnoreFile returns true when the file should be skipped based on its
+// ShouldIgnoreFile returns true when the file should be skipped based on its
 // name (exact match) or extension (binary extension list).
 // It also handles compound extensions like ".min.js".
-func shouldIgnoreFile(name string) bool {
+func ShouldIgnoreFile(name string) bool {
 	if ignoreFiles[name] {
 		return true
 	}

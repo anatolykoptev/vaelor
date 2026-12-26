@@ -239,3 +239,18 @@ func processCaptureWithCaps(
 func trimQuotes(s string) string {
 	return strings.Trim(s, `"'`)
 }
+
+// symbolFromIdentifier records the full declaration even when the name is nested.
+func (p *parserBase) symbolFromIdentifier(node, name *sitter.Node, source []byte, kind NodeKind) *Symbol {
+	if name == nil {
+		return nil
+	}
+	return &Symbol{
+		Name:      name.Content(source),
+		Kind:      kind,
+		Language:  p.Language(),
+		StartLine: node.StartPoint().Row + 1,
+		EndLine:   node.EndPoint().Row + 1,
+		Signature: extractSignature(node, source),
+	}
+}

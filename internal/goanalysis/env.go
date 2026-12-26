@@ -71,11 +71,18 @@ const (
 	goPathDir  = "/tmp/gopath"
 )
 
-// GoCacheDir returns the build cache GoEnv pins every analysis go command to
-// (appended after os.Environ, so it wins for trusted and untrusted roots
-// alike). The background gocache trimmer reads it so it bounds the cache the
-// server actually fills, even when the ambient GOCACHE points elsewhere.
-func GoCacheDir() string { return goCacheDir }
+// GoCacheDir lets editors share an existing cache. A missing external drive
+// must not cause Go to recreate the mount path on the internal disk.
+func GoCacheDir() string {
+	if os.Getenv("VAELOR_LIVE_WORKTREE") == "1" {
+		if dir := os.Getenv("GOCACHE"); filepath.IsAbs(dir) {
+			if st, err := os.Stat(dir); err == nil && st.IsDir() {
+				return dir
+			}
+		}
+	}
+	return goCacheDir
+}
 
 // scrubHomeDirMode is the mode for the scrub HOME directory: the scrub HOME is
 // private to the uid, so other users cannot read or write it.
@@ -158,7 +165,7 @@ func untrustedGoEnv(dir, reason string) []string {
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + scrubHome(),
 		"GOENV=off",
-		"GOCACHE=" + goCacheDir,
+		"GOCACHE=" + GoCacheDir(),
 		"GOPATH=" + goPathDir,
 		fmt.Sprintf("GOFLAGS=%s -p=%d -trimpath -buildvcs=false", ModFlag(dir), buildParallelism()),
 		"GOPROXY=" + proxyWithoutDirect(os.Getenv("GOPROXY")),

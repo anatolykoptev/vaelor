@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.23.0](https://github.com/anatolykoptev/go-mcpserver/compare/v0.22.2...v0.23.0) (2026-12-09)
+
+
+### Added
+
+* **keyfile:** export WellFormed for pre-lookup token checks ([#62](https://github.com/anatolykoptev/go-mcpserver/issues/62)) ([857d3ae](https://github.com/anatolykoptev/go-mcpserver/commit/857d3ae176e316695e6aff87e636dc3dfeb4c3f2))
+
+
+### Documentation
+
+* bring repository documents up to the repo-standards set ([#54](https://github.com/anatolykoptev/go-mcpserver/issues/54)) ([662e462](https://github.com/anatolykoptev/go-mcpserver/commit/662e46271c22170fa1e7475492f4883c664f73ba))
+
+## [0.22.2](https://github.com/anatolykoptev/go-mcpserver/compare/v0.22.1...v0.22.2) (2026-11-08)
+
+
+### Fixed
+
+* send the bearer token only to the configured endpoint origin ([#55](https://github.com/anatolykoptev/go-mcpserver/issues/55)) ([ce34275](https://github.com/anatolykoptev/go-mcpserver/commit/ce34275ebbeb90b7f6eb01e880a844d023c2fd83))
+
+## [0.22.1](https://github.com/anatolykoptev/go-mcpserver/compare/v0.22.0...v0.22.1) (2026-10-15)
+
+
+### Fixed
+
+* **keyfile:** scoped-method allowlist, clock-step-safe reload gate, refusal signatures, deploy docs ([#50](https://github.com/anatolykoptev/go-mcpserver/issues/50)) ([7888171](https://github.com/anatolykoptev/go-mcpserver/commit/78881712a5fee5d8b0c3f05e4ade1f4e287ac4cf)), closes [#49](https://github.com/anatolykoptev/go-mcpserver/issues/49)
+
+## [0.22.0](https://github.com/anatolykoptev/go-mcpserver/compare/v0.21.0...v0.22.0) (2026-10-15)
+
+
+### Added
+
+* **keyfile:** experimental hashed per-key token verifier with tool scoping ([#47](https://github.com/anatolykoptev/go-mcpserver/issues/47)) ([fdf3d28](https://github.com/anatolykoptev/go-mcpserver/commit/fdf3d28a57978c7798c521e8d86cfaec3f6ed994))
+
 ## [0.21.0](https://github.com/anatolykoptev/go-mcpserver/compare/v0.20.0...v0.21.0) (2026-10-10)
 
 

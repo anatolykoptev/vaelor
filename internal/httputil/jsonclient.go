@@ -48,6 +48,14 @@ func New(baseURL string, opts ...Option) *Client {
 	return c
 }
 
+// NewWithTimeout uses the standard client timeout unless timeout is positive.
+func NewWithTimeout(baseURL string, timeout time.Duration) *Client {
+	if timeout > 0 {
+		return New(baseURL, WithTimeout(timeout))
+	}
+	return New(baseURL)
+}
+
 // NewWithHTTPClient creates a Client that reuses an existing *http.Client.
 // This preserves connection pooling when the caller already manages an
 // http.Client instance (e.g. promclient, jaegerclient, dozorclient).

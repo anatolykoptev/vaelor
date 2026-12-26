@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/anatolykoptev/vaelor/internal/pgutil"
@@ -105,6 +106,13 @@ func (s *Store) NearestByRepo(ctx context.Context, repo string, k int) ([]Record
 		return nil, err
 	}
 	defer rows.Close()
+	return scanRecords(rows)
+}
+
+// scanRecords reads all rows of a (repo, symbol, risk_level, review_outcome,
+// flag, note, pr_url) projection, mapping NULL risk_level and review_outcome
+// to "". The caller closes rows.
+func scanRecords(rows pgx.Rows) ([]Record, error) {
 	var out []Record
 	for rows.Next() {
 		var r Record
@@ -156,22 +164,7 @@ func (s *Store) Nearest(ctx context.Context, repo, symbol string, k int) ([]Reco
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Record
-	for rows.Next() {
-		var r Record
-		var risk, outcome *string
-		if err := rows.Scan(&r.Repo, &r.Symbol, &risk, &outcome, &r.Flag, &r.Note, &r.PRURL); err != nil {
-			return nil, err
-		}
-		if risk != nil {
-			r.RiskLevel = *risk
-		}
-		if outcome != nil {
-			r.ReviewOutcome = *outcome
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return scanRecords(rows)
 }
 
 // NearestVector returns up to k prior learnings closest to the given query
@@ -201,22 +194,7 @@ func (s *Store) NearestVector(ctx context.Context, query string, k int) ([]Recor
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Record
-	for rows.Next() {
-		var r Record
-		var risk, outcome *string
-		if err := rows.Scan(&r.Repo, &r.Symbol, &risk, &outcome, &r.Flag, &r.Note, &r.PRURL); err != nil {
-			return nil, err
-		}
-		if risk != nil {
-			r.RiskLevel = *risk
-		}
-		if outcome != nil {
-			r.ReviewOutcome = *outcome
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return scanRecords(rows)
 }
 
 // vectorArg formats a Go slice into pgvector literal or NULL.

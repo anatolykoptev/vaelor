@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 
-	sciplib "github.com/sourcegraph/scip/bindings/go/scip"
+	sciplib "github.com/scip-code/scip/bindings/go/scip"
 )
 
 // Index holds the parsed contents of a SCIP index file.

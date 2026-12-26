@@ -4,7 +4,7 @@ import (
 	"sort"
 
 	"github.com/anatolykoptev/vaelor/internal/goanalysis"
-	sciplib "github.com/sourcegraph/scip/bindings/go/scip"
+	sciplib "github.com/scip-code/scip/bindings/go/scip"
 )
 
 // scipLineToOneBased converts a SCIP 0-indexed line to 1-indexed.

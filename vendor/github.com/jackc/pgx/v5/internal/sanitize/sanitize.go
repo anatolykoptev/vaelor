@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5/internal/pgdatetime"
 )
 
 // Part is either a string or an int. A string is raw SQL. An int is a
@@ -81,8 +83,12 @@ func (q *Query) Sanitize(args ...any) (string, error) {
 			case string:
 				p = QuoteString(buf.AvailableBuffer(), arg)
 			case time.Time:
-				p = arg.Truncate(time.Microsecond).
-					AppendFormat(buf.AvailableBuffer(), "'2006-01-02 15:04:05.999999999Z07:00:00'")
+				// pgtype's timestamptz text encoder writes the same format. Going through
+				// the same code keeps the two from drifting apart, and time.Format cannot
+				// express PostgreSQL's BC era or its variable width year anyway.
+				p = append(buf.AvailableBuffer(), '\'')
+				p = pgdatetime.AppendTimestamp(p, arg.UTC(), "Z")
+				p = append(p, '\'')
 			default:
 				return "", fmt.Errorf("invalid arg type: %T", arg)
 			}
@@ -269,7 +275,25 @@ func rawState(l *sqlLexer) stateFn {
 				return nil
 			}
 		}
+
+		// Dollar signs within an unquoted identifier are part of the name.
+		if isSQLIdentifierStart(r) {
+			for l.pos < len(l.src) {
+				next, width := utf8.DecodeRuneInString(l.src[l.pos:])
+				if next == utf8.RuneError && width != replacementcharacterwidth {
+					break
+				}
+				if !(isSQLIdentifierStart(next) || next >= '0' && next <= '9' || next == '$') {
+					break
+				}
+				l.pos += width
+			}
+		}
 	}
+}
+
+func isSQLIdentifierStart(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '_' || r >= 0x80
 }
 
 func singleQuoteState(l *sqlLexer) stateFn {
@@ -386,7 +410,7 @@ func scanDollarQuoteTag(src string) (int, bool) {
 		if r == '$' {
 			return i, true
 		}
-		if !isDollarTagRune(r, first) {
+		if (r == utf8.RuneError && w != replacementcharacterwidth) || !isDollarTagRune(r, first) {
 			return 0, false
 		}
 		first = false
@@ -405,7 +429,7 @@ func isDollarTagRune(r rune, first bool) bool {
 		return true
 	case !first && '0' <= r && r <= '9':
 		return true
-	case r >= 0x80 && r != utf8.RuneError:
+	case r >= 0x80:
 		return true
 	}
 	return false
@@ -444,9 +468,6 @@ func oneLineCommentState(l *sqlLexer) stateFn {
 		l.pos += width
 
 		switch r {
-		case '\\':
-			_, width = utf8.DecodeRuneInString(l.src[l.pos:])
-			l.pos += width
 		case '\n', '\r':
 			return rawState
 		case utf8.RuneError:

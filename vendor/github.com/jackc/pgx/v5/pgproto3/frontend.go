@@ -58,13 +58,18 @@ type Frontend struct {
 	maxBodyLen int // maxBodyLen is the maximum length of a message body in octets. If a message body exceeds this length, Receive will return an error.
 	msgType    byte
 	partialMsg bool
+	rawMessage *RawBackendMessage
 	authType   uint32
 }
 
 // NewFrontend creates a new Frontend.
+//
+// The maximum accepted message body length defaults to the same ~1 GiB limit the PostgreSQL
+// server enforces on inbound messages (PQ_LARGE_MESSAGE_LIMIT in src/include/libpq/libpq.h).
+// Use [Frontend.SetMaxBodyLen] to change or remove the limit.
 func NewFrontend(r io.Reader, w io.Writer) *Frontend {
 	cr := newChunkReader(r, 0)
-	return &Frontend{cr: cr, w: w}
+	return &Frontend{cr: cr, w: w, maxBodyLen: maxMessageBodyLen}
 }
 
 // Send sends a message to the backend (i.e. the server). The message is buffered until Flush is called. Any error
@@ -303,7 +308,8 @@ func translateEOFtoErrUnexpectedEOF(err error) error {
 	return err
 }
 
-// Receive receives a message from the backend. The returned message is only valid until the next call to Receive.
+// Receive receives a message from the backend. The returned message is only valid
+// until the next call to Receive, PeekMessageType, or ReceiveRaw.
 func (f *Frontend) Receive() (BackendMessage, error) {
 	if !f.partialMsg {
 		header, err := f.cr.Next(5)
