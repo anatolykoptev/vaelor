@@ -4,18 +4,13 @@ import (
 	"context"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"testing"
 )
 
 func TestUnixCacheStats(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "ox-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.Remove(dir)
-	path := filepath.Join(dir, "api.sock")
+	// Keep the socket name within the platform limit even with a long TMPDIR.
+	t.Chdir(t.TempDir())
+	const path = "api.sock"
 	ln, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)
