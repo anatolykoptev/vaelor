@@ -44,6 +44,7 @@ func packageVariableResult(ctx context.Context, client *oxcodes.Client, root str
 	resp.Dataflow.FilesAnalyzed = result.FilesAnalyzed
 	offset = min(offset, len(items))
 	page.Items = items[offset : offset+min(limit, len(items)-offset)]
+	budget := xmlBodyBudget(ctx, budgetOverride(input.MaxBytes))
 	for {
 		end := offset + len(page.Items)
 		if end < len(items) {
@@ -53,7 +54,7 @@ func packageVariableResult(ctx context.Context, client *oxcodes.Client, root str
 		if err != nil {
 			return nil, err
 		}
-		if len(xml.Header)+len(data) <= budgetOverride(input.MaxBytes) {
+		if len(xml.Header)+len(data) <= budget {
 			return textResult(mcpmeta.MarkBudgetApplied(xml.Header + string(data))), nil
 		}
 		if len(page.Items) <= 1 {

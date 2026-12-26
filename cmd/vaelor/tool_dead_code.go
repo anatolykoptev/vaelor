@@ -218,7 +218,7 @@ func handleDeadCode(ctx context.Context, input DeadCodeInput, deps analyze.Deps,
 	env := mcpmeta.Envelope{Hint: hint}
 	env = mcpmeta.WithFreshness(env, root, deps.IndexedSHA(ctx, codegraph.GraphNameFor(root)))
 	recordEnvelope(ctx, env)
-	resp, err = pageDeadCode(resp, narrative, root, input.Offset)
+	resp, err = pageDeadCode(resp, narrative, root, input.Offset, xmlBodyBudget(ctx, mcpmeta.DefaultBudget))
 	if err != nil {
 		return errResult(fmt.Sprintf("marshal: %s", err)), nil
 	}
@@ -245,10 +245,10 @@ func sortDeadSymbols(symbols []xmlDeadSymbol) {
 // response budget. Otherwise it keeps the whole symbols from offset that fit,
 // with repo-relative paths and a bounded narrative, and describes the cut in
 // the page element.
-func pageDeadCode(resp xmlDeadCodeResponse, narrative, root string, offset int) (xmlDeadCodeResponse, error) {
+func pageDeadCode(resp xmlDeadCodeResponse, narrative, root string, offset, budget int) (xmlDeadCodeResponse, error) {
 	all := resp.DeadCode.Symbols
 	if offset == 0 {
-		n, err := deadCodeFit(resp, all)
+		n, err := deadCodeFit(resp, all, budget)
 		if err != nil || n == len(all) {
 			return resp, err
 		}
@@ -281,7 +281,7 @@ func pageDeadCode(resp xmlDeadCodeResponse, narrative, root string, offset int) 
 		page.NarrativeTruncated = true
 	}
 	resp.DeadCode.Page = page
-	n, err := deadCodeFit(resp, rest)
+	n, err := deadCodeFit(resp, rest, budget)
 	if err != nil {
 		return resp, err
 	}
@@ -305,13 +305,19 @@ func pageDeadCode(resp xmlDeadCodeResponse, narrative, root string, offset int) 
 // deadCodeFit counts the leading symbols that fit the response budget next to
 // the rest of resp. It stops at the first one that does not, so the work is
 // bounded by the budget and not by the list.
-func deadCodeFit(resp xmlDeadCodeResponse, symbols []xmlDeadSymbol) (int, error) {
+func deadCodeFit(resp xmlDeadCodeResponse, symbols []xmlDeadSymbol, budget int) (int, error) {
 	resp.DeadCode.Symbols = nil
 	base, err := xml.Marshal(resp)
 	if err != nil {
 		return 0, err
 	}
 	size := len(xml.Header) + len(base)
+	if size > budget && resp.DeadCode.Page != nil {
+		return 0, fmt.Errorf("dead code metadata exceeds the response budget")
+	}
+	if size > budget && len(symbols) == 0 {
+		return 0, fmt.Errorf("dead code summary exceeds the response budget")
+	}
 	start := xml.StartElement{Name: xml.Name{Local: "symbol"}}
 	var buf bytes.Buffer
 	for i := range symbols {
@@ -319,7 +325,7 @@ func deadCodeFit(resp xmlDeadCodeResponse, symbols []xmlDeadSymbol) (int, error)
 		if err := xml.NewEncoder(&buf).EncodeElement(symbols[i], start); err != nil {
 			return 0, err
 		}
-		if size += buf.Len(); size > mcpmeta.DefaultBudget {
+		if size += buf.Len(); size > budget {
 			return i, nil
 		}
 	}

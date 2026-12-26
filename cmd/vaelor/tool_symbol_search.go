@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
-	"math"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -160,9 +159,7 @@ func handleNameSymbolSearch(ctx context.Context, input SymbolSearchInput, deps a
 	recordEnvelope(ctx, mcpmeta.WithFreshness(env, root, deps.IndexedSHA(ctx, codegraph.GraphNameFor(root))))
 
 	// addTool appends the provenance footer after the body: reserve its size.
-	footer := envelopeSnapshot(ctx)
-	footer.DurationMS = math.MaxInt64
-	budget := mcpmeta.DefaultBudget - len(appendMetaFooter("", footer))
+	budget := xmlBodyBudget(ctx, mcpmeta.DefaultBudget)
 	body := formatSymbolSearchPage(input.Query, page, offset, root, budget)
 	if len(body) > budget {
 		return errResult("symbol query or declaration is too large to fit in one page"), nil

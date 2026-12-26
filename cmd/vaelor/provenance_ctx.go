@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"math"
 	"sync"
 
 	"github.com/anatolykoptev/vaelor/internal/mcpmeta"
@@ -136,6 +137,14 @@ func provenanceSnapshot(ctx context.Context) (requested, resolved string, ok boo
 		return "", "", false
 	}
 	return slot.requested, slot.resolved, true
+}
+
+// xmlBodyBudget reserves the final provenance comment before selecting
+// whole rows. The elapsed time is filled in only after the handler returns.
+func xmlBodyBudget(ctx context.Context, budget int) int {
+	footer := envelopeSnapshot(ctx)
+	footer.DurationMS = math.MaxInt64
+	return budget - len(appendMetaFooter("", footer))
 }
 
 // envelopeSnapshot returns a copy of the merged envelope recorded in the

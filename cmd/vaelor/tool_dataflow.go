@@ -66,18 +66,19 @@ type xmlDataflowResponse struct {
 }
 
 type xmlDataflow struct {
-	Repo          string          `xml:"repo,attr"`
-	Language      string          `xml:"language,attr,omitempty"`
-	Focus         string          `xml:"focus,attr"`
-	FilesAnalyzed int             `xml:"filesAnalyzed,attr"`
-	DurationMS    int64           `xml:"durationMs,attr"`
-	Variables     *xmlVariables   `xml:"packageVariables,omitempty"`
-	Quality       *xmlDfQuality   `xml:"quality,omitempty"`
-	DeadFunctions *xmlDfDeadFuncs `xml:"deadFunctions,omitempty"`
-	Security      *xmlDfSecurity  `xml:"security,omitempty"`
-	NextOffset    int             `xml:"nextOffset,attr,omitempty"`
-	Partial       bool            `xml:"partial,attr,omitempty"`
-	PartialReason string          `xml:"partialReason,attr,omitempty"`
+	Repo              string          `xml:"repo,attr"`
+	Language          string          `xml:"language,attr,omitempty"`
+	Focus             string          `xml:"focus,attr"`
+	FilesAnalyzed     int             `xml:"filesAnalyzed,attr"`
+	DurationMS        int64           `xml:"durationMs,attr"`
+	Variables         *xmlVariables   `xml:"packageVariables,omitempty"`
+	Quality           *xmlDfQuality   `xml:"quality,omitempty"`
+	DeadFunctions     *xmlDfDeadFuncs `xml:"deadFunctions,omitempty"`
+	Security          *xmlDfSecurity  `xml:"security,omitempty"`
+	NextOffset        int             `xml:"nextOffset,attr,omitempty"`
+	Partial           bool            `xml:"partial,attr,omitempty"`
+	PartialReason     string          `xml:"partialReason,attr,omitempty"`
+	RetryAfterSeconds int             `xml:"retryAfterSeconds,attr,omitempty"`
 }
 
 type xmlDfQuality struct {
@@ -313,13 +314,16 @@ func handleDataflow(ctx context.Context, input DataflowInput, deps analyze.Deps,
 		return errResult("dataflow analysis failed: no results from ox-codes"), nil
 	}
 
-	return dataflowPage(resp, offset, limit, budgetOverride(input.MaxBytes), outputDir)
+	return dataflowPage(resp, offset, limit, xmlBodyBudget(ctx, budgetOverride(input.MaxBytes)), outputDir)
 }
 
 // Keep sections aligned at a common offset. Cutting XML by bytes loses the
 // remainder of a finding and makes offset+requestedLimit skip unseen rows.
 func dataflowPage(resp xmlDataflowResponse, offset, limit, budget int, outputDir string) (*mcp.CallToolResult, error) {
 	df := &resp.Dataflow
+	if df.Partial {
+		df.RetryAfterSeconds = mcpmeta.DefaultRetryAfterSeconds
+	}
 	applyDataflowPagination(df, offset, limit)
 	shown, total := dataflowRows(df)
 	for {
@@ -331,9 +335,6 @@ func dataflowPage(resp xmlDataflowResponse, offset, limit, budget int, outputDir
 			return errResult(fmt.Sprintf("marshal: %s", err)), nil
 		}
 		text := xml.Header + string(data)
-		if df.Partial {
-			text += mcpmeta.PartialFooter(df.PartialReason, mcpmeta.DefaultRetryAfterSeconds)
-		}
 		if len(text) <= budget {
 			return textResult(mcpmeta.MarkBudgetApplied(text)), nil
 		}

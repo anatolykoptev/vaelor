@@ -162,3 +162,15 @@ func TestDataflowPagesRespectByteBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestDataflowPartialXML(t *testing.T) {
+	resp := xmlDataflowResponse{Dataflow: xmlDataflow{Partial: true, PartialReason: "soft deadline", Quality: &xmlDfQuality{Count: 1, Findings: []xmlQualityFinding{{Line: 1}}}}}
+	res, err := dataflowPage(resp, 0, 1, 1024, "")
+	if err != nil || res.IsError {
+		t.Fatalf("partial: %v %v", err, res)
+	}
+	out := mcpmeta.StripBudgetMarker(resultText(res))
+	if !strings.Contains(out, `partial="true"`) || !strings.Contains(out, `retryAfterSeconds="30"`) || !strings.HasSuffix(out, ">") {
+		t.Fatal(out)
+	}
+}

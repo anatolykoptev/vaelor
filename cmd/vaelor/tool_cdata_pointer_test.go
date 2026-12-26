@@ -242,9 +242,8 @@ func TestDeadCode_LargeListPagesAsWholeXML(t *testing.T) {
 		if res.IsError {
 			t.Fatalf("offset %d: %s", offset, out)
 		}
-		body, _, _ := strings.Cut(out, "\n\n<!-- meta: ")
-		if len(body) > mcpmeta.DefaultBudget {
-			t.Fatalf("offset %d: body is %d bytes", offset, len(body))
+		if len(out) > mcpmeta.DefaultBudget {
+			t.Fatalf("offset %d: response is %d bytes", offset, len(out))
 		}
 		// Read to EOF: Unmarshal alone would ignore text after the root element.
 		dec := xml.NewDecoder(strings.NewReader(out))
