@@ -23,19 +23,19 @@ func TestStdlibFilterSkipsUnresolvedStdlibCalls(t *testing.T) {
 					{
 						Symbol:      "rust-analyzer cargo mycrate 0.1.0 main.rs/MyFunc().",
 						SymbolRoles: int32(sciplib.SymbolRole_Definition),
-						Range:       []int32{0, 0},
+						Range:       []int32{0, 0, 6},
 					},
 					// Reference to clone (stdlib) at line 2 — should be filtered
 					{
 						Symbol:      "rust-analyzer cargo std 1.0.0 core/option/Option#clone().",
 						SymbolRoles: 0,
-						Range:       []int32{1, 5},
+						Range:       []int32{1, 5, 10},
 					},
 					// Reference to MyFunc (project) at line 3 — should be kept
 					{
 						Symbol:      "rust-analyzer cargo mycrate 0.1.0 main.rs/MyFunc().",
 						SymbolRoles: 0,
-						Range:       []int32{2, 5},
+						Range:       []int32{2, 5, 11},
 					},
 				},
 			},
@@ -81,19 +81,19 @@ func TestStdlibFilterKeepsProjectMethodsWithStdlibName(t *testing.T) {
 					{
 						Symbol:      "rust-analyzer cargo mycrate 0.1.0 main.rs/MyFunc().",
 						SymbolRoles: int32(sciplib.SymbolRole_Definition),
-						Range:       []int32{0, 0},
+						Range:       []int32{0, 0, 6},
 					},
 					// Definition of Custom::clone at line 5 (in a different file/section)
 					{
 						Symbol:      "rust-analyzer cargo mycrate 0.1.0 main.rs/Custom#clone().",
 						SymbolRoles: int32(sciplib.SymbolRole_Definition),
-						Range:       []int32{4, 0},
+						Range:       []int32{4, 0, 5},
 					},
 					// Reference to project's clone method at line 2 — should be kept
 					{
 						Symbol:      "rust-analyzer cargo mycrate 0.1.0 main.rs/Custom#clone().",
 						SymbolRoles: 0,
-						Range:       []int32{1, 5},
+						Range:       []int32{1, 5, 10},
 					},
 				},
 			},
