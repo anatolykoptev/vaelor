@@ -62,7 +62,7 @@ type Deps struct {
 	JeffScorer JeffScorer
 }
 
-// Run executes the full code-research pipeline:
+// Run returns an implementation shortlist for FindReuse, otherwise it runs the full pipeline.
 //  1. BM25F keyword seeds (always)
 //  2. Semantic embed seeds (if EmbedClient+EmbedStore available) + RRF fusion
 //  3. Import-DAG BFS expansion (±ExpandHops hops)
@@ -81,6 +81,10 @@ func Run(ctx context.Context, input Input, deps Deps) (*Result, error) {
 	}
 	if input.ExpandHops <= 0 {
 		input.ExpandHops = DefaultExpandHops
+	}
+
+	if input.FindReuse {
+		return runReuseSearch(ctx, input, deps)
 	}
 
 	// --- Step 1: parse repo + build BM25F scores ---

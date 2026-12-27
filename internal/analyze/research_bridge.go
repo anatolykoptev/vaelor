@@ -47,6 +47,51 @@ type ResearchData struct {
 // rendered result, so the research package can apply its own ranking/pruning.
 func AnalyzeForResearch(ctx context.Context, root, query, language, fileGlob string, includeTests, includeBody bool, deps Deps) (*ResearchData, error) {
 	t0 := time.Now()
+	data, parseResults, err := researchSources(ctx, root, language, fileGlob, includeTests, includeBody, deps)
+	if err != nil {
+		return nil, err
+	}
+	data.FileImports, data.PkgFiles = researchImports(root, parseResults)
+
+	// Fused scores (BM25F + Personalized PageRank + exact-match).
+	t_rank := time.Now()
+	queryTerms := extractQueryTerms(query)
+	_, fusedScores := prioritizeFilesWithScores(root, data.Files, parseResults, queryTerms)
+
+	// Boost via pg_trgm symbol name matching when available.
+	if deps.SymbolBooster != nil && deps.RepoKeyFunc != nil {
+		repoKey := deps.RepoKeyFunc(root)
+		fusedScores = BoostBySymbolNames(ctx, fusedScores, deps.SymbolBooster, repoKey, query, language)
+	}
+	slog.Info("research.analyze: ranking done",
+		slog.String("root", root),
+		slog.Int("scored_files", len(fusedScores)),
+		slog.Duration("elapsed", time.Since(t_rank)))
+
+	slog.Info("research.analyze: complete",
+		slog.String("root", root),
+		slog.Duration("total", time.Since(t0)))
+
+	data.FusedScores = fusedScores
+	data.QueryTerms = queryTerms
+	return data, nil
+}
+
+// AnalyzeForReuse collects bodies for local comparison. Only build the
+// package-to-file expansion when a caller asks about a specific origin.
+// Reuse ranks declarations directly, so file ranking and boosts are unnecessary.
+func AnalyzeForReuse(ctx context.Context, root, language, fileGlob string, includeTests, needImports bool, deps Deps) (*ResearchData, error) {
+	data, results, err := researchSources(ctx, root, language, fileGlob, includeTests, true, deps)
+	if err != nil {
+		return nil, err
+	}
+	if needImports {
+		data.FileImports, data.PkgFiles = researchImports(root, results)
+	}
+	return data, nil
+}
+
+func researchSources(ctx context.Context, root, language, fileGlob string, includeTests, includeBody bool, deps Deps) (*ResearchData, []fileParseResult, error) {
 	var langs []string
 	if language != "" {
 		langs = []string{language}
@@ -59,7 +104,7 @@ func AnalyzeForResearch(ctx context.Context, root, query, language, fileGlob str
 		MaxFileBytes: deps.maxFileBytes(),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("ingest: %w", err)
+		return nil, nil, fmt.Errorf("ingest: %w", err)
 	}
 	slog.Info("research.analyze: ingest done",
 		slog.String("root", root),
@@ -94,6 +139,23 @@ func AnalyzeForResearch(ctx context.Context, root, query, language, fileGlob str
 		slog.Int("files", len(ir.Files)),
 		slog.Duration("elapsed", time.Since(t_parse)))
 
+	// File → symbols map.
+	t_syms := time.Now()
+	fileSymbols := make(map[string][]*parser.Symbol, len(parseResults))
+	for _, pr := range parseResults {
+		if pr.result != nil {
+			fileSymbols[pr.file.RelPath] = pr.result.Symbols
+		}
+	}
+	slog.Info("research.analyze: symbol map done",
+		slog.String("root", root),
+		slog.Int("files_with_symbols", len(fileSymbols)),
+		slog.Duration("elapsed", time.Since(t_syms)))
+
+	return &ResearchData{Root: root, Files: ir.Files, FileSymbols: fileSymbols}, parseResults, nil
+}
+
+func researchImports(root string, parseResults []fileParseResult) (map[string][]string, map[string][]string) {
 	// Package-level import graph (local packages only).
 	t_graph := time.Now()
 	pkgGraph := buildImportGraph(root, parseResults, false)
@@ -120,47 +182,7 @@ func AnalyzeForResearch(ctx context.Context, root, query, language, fileGlob str
 		slog.Int("packages", len(pkgFiles)),
 		slog.Duration("elapsed", time.Since(t_graph)))
 
-	// File → symbols map.
-	t_syms := time.Now()
-	fileSymbols := make(map[string][]*parser.Symbol, len(parseResults))
-	for _, pr := range parseResults {
-		if pr.result != nil {
-			fileSymbols[pr.file.RelPath] = pr.result.Symbols
-		}
-	}
-	slog.Info("research.analyze: symbol map done",
-		slog.String("root", root),
-		slog.Int("files_with_symbols", len(fileSymbols)),
-		slog.Duration("elapsed", time.Since(t_syms)))
-
-	// Fused scores (BM25F + Personalized PageRank + exact-match).
-	t_rank := time.Now()
-	queryTerms := extractQueryTerms(query)
-	_, fusedScores := prioritizeFilesWithScores(root, ir.Files, parseResults, queryTerms)
-
-	// Boost via pg_trgm symbol name matching when available.
-	if deps.SymbolBooster != nil && deps.RepoKeyFunc != nil {
-		repoKey := deps.RepoKeyFunc(root)
-		fusedScores = BoostBySymbolNames(ctx, fusedScores, deps.SymbolBooster, repoKey, query, language)
-	}
-	slog.Info("research.analyze: ranking done",
-		slog.String("root", root),
-		slog.Int("scored_files", len(fusedScores)),
-		slog.Duration("elapsed", time.Since(t_rank)))
-
-	slog.Info("research.analyze: complete",
-		slog.String("root", root),
-		slog.Duration("total", time.Since(t0)))
-
-	return &ResearchData{
-		Root:        root,
-		Files:       ir.Files,
-		FileSymbols: fileSymbols,
-		FileImports: fileImports,
-		PkgFiles:    pkgFiles,
-		FusedScores: fusedScores,
-		QueryTerms:  queryTerms,
-	}, nil
+	return fileImports, pkgFiles
 }
 
 // resolveToFiles resolves an import path to local file relPaths using suffix matching.

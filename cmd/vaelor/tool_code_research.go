@@ -18,8 +18,12 @@ import (
 // handler-level tests can override it to avoid heavy parsing.
 var codeResearchBuildFromRepo = callgraph.BuildFromRepo
 
+const codeResearchTool = "code_research"
+
 // CodeResearchInput is the input schema for the code_research tool.
 type CodeResearchInput struct {
+	FindReuse        bool   `json:"find_reuse,omitempty" jsonschema:"Before writing new code, return a ranked implementation shortlist with caller paths and candidate overlaps instead of the general code map. Local static evidence only. Includes call graph lookup."`
+	FromFile         string `json:"from_file,omitempty" jsonschema:"With find_reuse, existing repo-relative source path of the planned change. Shows directory and import relationships to each candidate."`
 	Repo             string `json:"repo,omitempty" jsonschema:"GitHub repo (owner/repo) or local path. Required in practice — omitting it returns a short error naming recently-indexed repos."`
 	Query            string `json:"query" jsonschema:"Natural language query describing what you're looking for (e.g. 'DAG parallel executor implementation', 'how retry logic works')"`
 	Language         string `json:"language,omitempty" jsonschema:"Filter by language (e.g. go, python, typescript). Optional."`
@@ -35,8 +39,8 @@ type CodeResearchInput struct {
 // registerCodeResearch registers the code_research MCP tool.
 func registerCodeResearch(server *mcp.Server, _ Config, deps analyze.Deps, semDeps *SemanticDeps) {
 	addTool(server, &mcp.Tool{
-		Name: "code_research",
-		Description: "Deep code research for large repositories. " +
+		Name: codeResearchTool,
+		Description: "Deep code research for large repositories. Use find_reuse=true before adding code to see existing implementations, how they are called and where duplication is likely. " +
 			"Combines keyword (BM25F with doc-comment indexing), semantic (embeddings), " +
 			"import-graph DAG expansion, and optional call-graph BFS (callers+callees) " +
 			"to find relevant code and produce a compact, LLM-ready map. " +
@@ -62,6 +66,9 @@ func handleCodeResearch(
 		return errResult("query is required"), nil
 	}
 
+	if input.FromFile != "" && !input.FindReuse {
+		return errResult("from_file requires find_reuse=true"), nil
+	}
 	root, cleanup, err := resolveRoot(ctx, input.Repo, "", analyzeDeps)
 	if err != nil {
 		return errResult(fmt.Sprintf("resolve repo: %s", err)), nil
@@ -79,7 +86,7 @@ func handleCodeResearch(
 			return codeResearchBuildFromRepo(cgCtx, callgraph.TraceRepoInput{Root: root})
 		},
 	}
-	if semDeps != nil && semDeps.Client != nil && semDeps.QueryClient != nil && semDeps.Store != nil {
+	if !input.FindReuse && semDeps != nil && semDeps.Client != nil && semDeps.QueryClient != nil && semDeps.Store != nil {
 		// Use QueryClient (not Client) so model-specific prefixes are applied
 		// on the query path. The research package's EmbedClient interface only
 		// calls EmbedQuery, never Embed, so QueryEmbedder satisfies it.
@@ -96,14 +103,16 @@ func handleCodeResearch(
 		resDeps.SymbolSearcher = semDeps.Store
 		// Trigger background re-index for freshness — skipped when the repo is
 		// already indexed at the current main tip (#723).
-		scheduleIndexUnlessCurrent(ctx, *semDeps, "code_research", resDeps.RepoKey, root)
+		scheduleIndexUnlessCurrent(ctx, *semDeps, codeResearchTool, resDeps.RepoKey, root)
 	}
-	if analyzeDeps.Graph != nil {
+	if !input.FindReuse && analyzeDeps.Graph != nil {
 		resDeps.Graph = analyzeDeps.Graph
 		resDeps.GraphRepoKey = root
 	}
 
 	result, err := research.Run(ctx, research.Input{
+		FindReuse:        input.FindReuse,
+		FromFile:         input.FromFile,
 		Root:             root,
 		Query:            input.Query,
 		Language:         input.Language,
@@ -112,7 +121,7 @@ func handleCodeResearch(
 		IncludeBody:      input.IncludeBody,
 		FileGlob:         input.FileGlob,
 		IncludeTests:     input.IncludeTests,
-		IncludeCallGraph: input.IncludeCallGraph,
+		IncludeCallGraph: input.IncludeCallGraph || input.FindReuse,
 	}, resDeps)
 	if err != nil {
 		return errResult(fmt.Sprintf("code_research: %s", err)), nil
@@ -129,11 +138,14 @@ const (
 )
 
 func formatResearchResult(input CodeResearchInput, root string, r *research.Result) string {
+	if input.FindReuse {
+		return formatReuse(input, r)
+	}
 	// Strip workspace prefix from paths for cleaner output.
 	stripRoot := root + "/"
 
 	resp := researchRespXML{
-		Tool:  "code_research",
+		Tool:  codeResearchTool,
 		Query: input.Query,
 		Repo:  input.Repo,
 		Mode:  r.Mode,
