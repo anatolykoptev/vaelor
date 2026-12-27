@@ -69,6 +69,15 @@ type Input struct {
 	// precision for "what calls X" queries. Results are merged with the import
 	// expansion, keeping the shorter distance when both reach the same file.
 	IncludeCallGraph bool
+
+	// FindReuse fills Result.Reuse with existing implementations to check
+	// before writing a new one. Shared helpers and caller sites also need
+	// IncludeCallGraph; without a graph only direct matches are returned and
+	// Result.Warnings says so.
+	FindReuse bool
+
+	// FromFile is an optional, in-scope source path for dependency hints.
+	FromFile string
 }
 
 // DefaultMaxTokens is the default token budget (~8k tokens ≈ comfortable context).
@@ -102,6 +111,46 @@ type Result struct {
 	// Surfaced in the XML response so the agent knows to retry for the
 	// enhanced tier. Does not affect what is computed — purely informational.
 	Warnings []string
+
+	// Reuse lists existing implementations of the queried behaviour, direct
+	// matches first, then shared helpers. Only set when Input.FindReuse is true;
+	// empty when nothing matched well enough.
+	Reuse []ReuseCandidate
+}
+
+// Values of ReuseCandidate.Relation.
+const (
+	// ReuseDirect marks a symbol that matches the query itself.
+	ReuseDirect = "direct"
+	// ReuseShared marks a helper reached through call edges from direct matches.
+	ReuseShared = "shared"
+)
+
+// ReuseCandidate is an existing symbol worth reading before writing a new one.
+// It is a lead, not proof of equivalence, and never a reason to delete code.
+type ReuseCandidate struct {
+	// Symbol is the source declaration, retained only for local overlap checks.
+	Symbol    *parser.Symbol `json:"-" xml:"-"`
+	Placement string         // directory/import relationship to FromFile
+	File      string         // path relative to repo root
+	Name      string
+	Kind      string
+	Receiver  string
+	Line      int    // declaration line
+	Relation  string // ReuseDirect or ReuseShared
+	Reason    string // the evidence, in words
+	// Callers are sample call sites, direct matches first.
+	Callers []ReuseRef
+	// CallerCount is the number of distinct callers within the request's scope.
+	CallerCount int
+}
+
+// ReuseRef is a place where a ReuseCandidate is referenced.
+type ReuseRef struct {
+	File     string // path relative to repo root
+	Name     string // enclosing function
+	Receiver string
+	Line     int // call site line
 }
 
 // SeedSymbol is a symbol that directly matched the query.

@@ -174,3 +174,20 @@ func gatherCounterValue(t *testing.T, name, labelKey, labelVal string) float64 {
 	}
 	return 0.0
 }
+
+func TestIngestRepoNestedWorktrees(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	other := filepath.Join(root, ".worktrees", "experiment")
+	writeFile(t, filepath.Join(root, "main.go"), "package main\nfunc Active() {}\n")
+	writeFile(t, filepath.Join(other, "copy.go"), "package main\nfunc Copy() {}\n")
+	for dir, want := range map[string]string{root: "main.go", other: "copy.go"} {
+		got, err := IngestRepo(t.Context(), IngestOpts{Root: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Files) != 1 || got.Files[0].RelPath != want {
+			t.Fatalf("wanted only %q, got %v", want, got.Files)
+		}
+	}
+}

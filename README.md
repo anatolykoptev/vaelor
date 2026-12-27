@@ -74,6 +74,16 @@ No `LLM_API_KEY` yet? Most tools still run: they skip only the narrative and ran
 ### Understand a codebase
 `explore`: fast, no-clone overview for remote repos. `understand`: symbol deep-dive covering callers, callees, complexity, dead-code score, and any prior review verdicts on that symbol. `code_research`: BM25F plus embeddings plus graph expansion for 10k+ file monorepos.
 
+### Check for existing implementations before writing code
+
+Call `code_research` with `find_reuse=true` and a description or identifier. Add `from_file` to see how the candidates relate to a file you plan to edit.
+
+```json
+{"repo":"/path/to/checkout","query":"parse retry policy","find_reuse":true,"from_file":"client/request.go"}
+```
+
+The shortlist includes direct matches, shared helpers and sample static call sites. It uses parsed source and the call graph without embeddings. Import hints approximate dependency direction. Check package boundaries before moving code. A `compare_with` link marks identical text after name masking or strong Go token overlap among the candidates. Review behavior before consolidating. An empty result can mean that the vocabulary or file scope was too narrow.
+
 ### Know what a change will break
 `impact_analysis`: configurable blast-radius depth (default 5), hotspots reordered by churn, direct callers paged via `max_callers`+`offset` (default 100) with optional `include_snippets` call-site lines. `prepare_change`: impact analysis and dead-code check in one call. `call_trace`: bidirectional call chains with cycle detection and an LLM narrative.
 
