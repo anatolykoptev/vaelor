@@ -212,7 +212,7 @@ func TestRunFindReuseSurfacesSharedHelper(t *testing.T) {
 	writeTraceSteps(t, root, "ABCDEFGH")
 	atLimit := runReuse(t, input, buildFixtureGraph).Reuse
 	i := slices.IndexFunc(atLimit, func(c ReuseCandidate) bool { return c.Name == "trace" })
-	if i < 0 || atLimit[i].CallerCount != 10 || len(atLimit[i].Callers) != 3 || atLimit[i].Callers[2].File != "lang/steps.go" {
+	if i < 0 || i <= slices.IndexFunc(atLimit, func(c ReuseCandidate) bool { return c.Name == "fromIdentifier" }) || atLimit[i].CallerCount != 10 || len(atLimit[i].Callers) != 3 || atLimit[i].Callers[2].File != "lang/steps.go" {
 		t.Fatalf("missing caller sample at share threshold: %+v", atLimit)
 	}
 }
@@ -315,6 +315,7 @@ func TestReuseEdgeSupportRejectsAmbiguousNames(t *testing.T) {
 		edge callgraph.CallEdge
 		want bool
 	}{
+		{"a bare name cannot call a Go method", callgraph.CallEdge{Caller: caller, Callee: closeA}, false},
 		{"bare package function", callgraph.CallEdge{Caller: caller, Callee: free}, true},
 		{"unique name", callgraph.CallEdge{Caller: caller, Callee: only, Receiver: "x"}, true},
 		{"variable does not settle the type", callgraph.CallEdge{Caller: caller, Callee: closeA, Receiver: "x"}, false},
@@ -330,9 +331,9 @@ func TestReuseEdgeSupportRejectsAmbiguousNames(t *testing.T) {
 
 func TestStemWordFoldsInflections(t *testing.T) {
 	t.Parallel()
-	entry := &reuseEntry{sym: &parser.Symbol{Name: "Run", DocComment: "Run retries abandoned jobs."}}
-	matchReuseSymbol(entry, parseReuseQuery("retry abandoned job"), nil)
-	if !entry.inDoc || entry.hits != 3 {
+	entry := &reuseEntry{sym: &parser.Symbol{Name: "Run", DocComment: "Run retries abandoned jobs.", Signature: "func Run(batch QueueBatch)"}}
+	matchReuseSymbol(entry, parseReuseQuery("retry abandoned job batch"), nil)
+	if !entry.inDoc || entry.hits != 4 {
 		t.Fatalf("missing doc evidence: %+v", entry)
 	}
 	root := t.TempDir()

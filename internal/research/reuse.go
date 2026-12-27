@@ -425,7 +425,10 @@ func (c nameCounts) supports(edge *callgraph.CallEdge) bool {
 	switch edge.Receiver {
 	case "":
 		// A bare Go call can only name a function, unique within its package.
-		return callee.Language == "go" && callee.Kind == parser.KindFunction || (sameFile && c.byFile[scopedName{callee.File, callee.Name}] == 1)
+		if callee.Language == "go" {
+			return callee.Kind == parser.KindFunction
+		}
+		return sameFile && c.byFile[scopedName{callee.File, callee.Name}] == 1
 	case "self", "this":
 		return sameFile && callee.Receiver != "" && callee.Receiver == edge.Caller.Receiver
 	}

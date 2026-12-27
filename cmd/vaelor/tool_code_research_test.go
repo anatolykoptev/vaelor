@@ -147,6 +147,12 @@ func TestCodeResearchReuseOverlapEvidence(t *testing.T) {
 		candidate("d.go", "Count", goSum("Count", "units")),
 	}
 	links := reuseOverlaps(items)
+	// Token normalization can make two non-identical bodies tie at 100%.
+	tokenMatch := &reuseOverlap{Measure: "go_token_overlap", Percent: 100}
+	exactMatch := &reuseOverlap{Measure: "same_text_except_name", Percent: 100}
+	if bestOverlap(tokenMatch, exactMatch) != exactMatch || bestOverlap(exactMatch, tokenMatch) != exactMatch {
+		t.Fatal("a normalized tie displaced identical text")
+	}
 	if links[0] != nil || links[3] != nil {
 		t.Fatal("first item and unrelated code must not imply duplication")
 	}

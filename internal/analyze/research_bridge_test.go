@@ -44,7 +44,9 @@ func TestResearchCancellationDuringParse(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	data, err := AnalyzeForReuse(&cancelOnParse{Context: ctx, cancel: cancel}, root, "go", "", false, true, Deps{})
+	// Both research modes share this parse stage. Exercise the established
+	// entry point so this regression can also run against an older checkout.
+	data, err := AnalyzeForResearch(&cancelOnParse{Context: ctx, cancel: cancel}, root, "work", "go", "", false, true, Deps{})
 	if data != nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("partial analysis after cancellation: %v, %v", data, err)
 	}
