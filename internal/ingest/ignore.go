@@ -31,6 +31,7 @@ var ingestSkippedDirsTotal = promauto.NewCounterVec(
 // Populated at package init; may be extended via INDEX_SKIP_DIRS env.
 var defaultIgnoreDirs = map[string]bool{
 	".git":          true,
+	".worktrees":    true, // Avoid counting other checkouts as implementations in this one.
 	".claude":       true,
 	"node_modules":  true,
 	"vendor":        true,
