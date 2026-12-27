@@ -98,16 +98,7 @@ type reuseKey struct {
 // matches, whatever they are named. It only reads the parsed data and the call
 // graph Run already holds; symbols outside data (language, file glob, tests)
 // are never returned, neither as candidates nor as callers.
-func findReuse(input Input, data *analyze.ResearchData, cg *callgraph.CallGraph) []ReuseCandidate {
-	q := parseReuseQuery(input.Query)
-	if len(q.terms) == 0 {
-		return nil
-	}
-	entries, index := scoreReuseSymbols(q, data)
-	direct := selectDirect(q, entries)
-	if len(direct) == 0 {
-		return nil
-	}
+func findReuse(q reuseQuery, data *analyze.ResearchData, direct []*reuseEntry, index map[reuseKey]*reuseEntry, cg *callgraph.CallGraph) []ReuseCandidate {
 	anchors := direct[:min(len(direct), maxReuseAnchors)]
 	callers := reuseCallers(direct, anchors, data, index, cg)
 	shared := selectShared(anchors, callers)
@@ -215,6 +206,10 @@ func countMatchedTerms(df []int, weights []float64) {
 }
 
 func reuseScore(e *reuseEntry, idf []float64, idfSum float64) float64 {
+	if len(idf) == 0 {
+		// Only exact identifiers can have evidence when every subword is a stopword.
+		return 1
+	}
 	var score float64
 	for i, w := range e.weights {
 		score += w * idf[i]
@@ -624,6 +619,11 @@ func stemWord(w string) string {
 // runReuseSearch only uses the parsed files and a local call graph. A caller
 // can supply a relative source file to see existing dependency directions.
 func runReuseSearch(ctx context.Context, in Input, deps Deps) (*Result, error) {
+	out := &Result{Mode: "reuse"}
+	q := parseReuseQuery(in.Query)
+	if len(q.terms) == 0 && len(q.identifiers) == 0 && in.FromFile == "" {
+		return out, ctx.Err()
+	}
 	data, err := analyze.AnalyzeForReuse(ctx, in.Root, in.Language, in.FileGlob, in.IncludeTests, in.FromFile != "", deps.AnalyzeDeps)
 	if err != nil {
 		return nil, fmt.Errorf("analyze: %w", err)
@@ -633,7 +633,11 @@ func runReuseSearch(ctx context.Context, in Input, deps Deps) (*Result, error) {
 			return nil, errors.New("from_file must identify a parsed file within the search scope")
 		}
 	}
-	out := &Result{Mode: "reuse"}
+	entries, index := scoreReuseSymbols(q, data)
+	direct := selectDirect(q, entries)
+	if len(direct) == 0 {
+		return out, ctx.Err()
+	}
 	var cg *callgraph.CallGraph
 	if in.IncludeCallGraph && deps.BuildCallGraph != nil {
 		cg, err = deps.BuildCallGraph(ctx, in.Root)
@@ -649,7 +653,7 @@ func runReuseSearch(ctx context.Context, in Input, deps Deps) (*Result, error) {
 	} else if note := callgraph.WarmNote(cg.Warm, cg.WarmCause); note != "" {
 		out.Warnings = append(out.Warnings, note)
 	}
-	out.Reuse = findReuse(in, data, cg)
+	out.Reuse = findReuse(q, data, direct, index, cg)
 	for i, c := range out.Reuse {
 		out.Reuse[i].Placement = placement(in.FromFile, c.File, data.FileImports)
 	}

@@ -1,7 +1,12 @@
 package analyze
 
 import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
+	"sync/atomic"
 	"testing"
 )
 
@@ -14,5 +19,44 @@ func TestResearchDataFieldName(t *testing.T) {
 	}
 	if _, ok := v.FieldByName("BM25Scores"); ok {
 		t.Fatal("ResearchData.BM25Scores must be removed/renamed")
+	}
+}
+
+// Cancel at the first parse worker check, after walking the root and its one file.
+type cancelOnParse struct {
+	context.Context
+	cancel context.CancelFunc
+	checks atomic.Int32
+}
+
+func (c *cancelOnParse) Err() error {
+	if c.checks.Add(1) == 3 {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+func TestResearchCancellationDuringParse(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "input.go"), []byte("package input\nfunc Work() {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	data, err := AnalyzeForReuse(&cancelOnParse{Context: ctx, cancel: cancel}, root, "go", "", false, true, Deps{})
+	if data != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("partial analysis after cancellation: %v, %v", data, err)
+	}
+}
+
+func TestResearchLongestImportSuffix(t *testing.T) {
+	t.Parallel()
+	packages := map[string][]string{"billing": {"outer.go"}, "internal/billing": {"inner.go"}}
+	for range 50 {
+		got := resolveToFiles("example.org/project/internal/billing", packages)
+		if len(got) != 1 || got[0] != "inner.go" {
+			t.Fatalf("wrong package: %v", got)
+		}
 	}
 }

@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/xml"
 	"go/token"
 
 	"slices"
 
+	"github.com/anatolykoptev/vaelor/internal/mcpmeta"
 	"github.com/anatolykoptev/vaelor/internal/research"
 )
 
@@ -52,7 +54,7 @@ type reuseOverlap struct {
 	Percent int    `xml:"percent,attr"`
 }
 
-func formatReuse(input CodeResearchInput, r *research.Result) string {
+func formatReuse(ctx context.Context, input CodeResearchInput, r *research.Result) string {
 	report := reuseReport{Tool: codeResearchTool, Mode: "reuse", From: input.FromFile, Found: len(r.Reuse), Warnings: r.Warnings}
 	if len(r.Reuse) == 0 {
 		report.Warnings = append(report.Warnings, "No strong implementation match in scope. Try other terms or widen the scope before adding code.")
@@ -80,24 +82,29 @@ func formatReuse(input CodeResearchInput, r *research.Result) string {
 		}
 		report.Items = append(report.Items, row)
 	}
-	return fitReuse(report, input.MaxTokens)
+	return fitReuse(report, input.MaxTokens, xmlBodyBudget(ctx, mcpmeta.DefaultBudget))
 }
 
 // Preserve whole declarations and valid XML, even when paths need escaping.
 // Drop extra caller samples on the last row before removing that row.
-func fitReuse(report reuseReport, maxTokens int) string {
+func fitReuse(report reuseReport, maxTokens, limit int) string {
 	const bytesPerToken = 4
-	limit := maxInlineCharsDefault
 	if maxTokens > 0 && maxTokens < limit/bytesPerToken {
 		limit = maxTokens * bytesPerToken
 	}
 	for {
 		out := xmlMarshalFragment(report)
 		n := len(report.Items)
-		if len(out) <= limit || n == 0 {
+		if len(out) <= limit {
 			return out
 		}
 		report.Truncated = true
+		if n == 0 {
+			// An escaped origin path can itself be larger than the response.
+			report.From = ""
+			report.Warnings = nil
+			return xmlMarshalFragment(report)
+		}
 		last := &report.Items[n-1]
 		switch {
 		case len(last.Callers) > 1:

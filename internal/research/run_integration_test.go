@@ -143,13 +143,18 @@ func trace(string) {}
 	write("lang/swift_test.go", "package lang\n\nfunc convertSwiftSymbol(h *swiftHandler) { h.fromIdentifier(\"x\") }\n")
 
 	// trace is a hub: 2 of its 12 callers are relevant.
+	writeTraceSteps(t, root, "ABCDEFGHIJ")
+	return root
+}
+
+func writeTraceSteps(t *testing.T, root, letters string) {
+	t.Helper()
 	var hub strings.Builder
 	hub.WriteString("package lang\n")
-	for _, c := range "ABCDEFGHIJ" {
+	for _, c := range letters {
 		hub.WriteString("\nfunc step" + string(c) + "() { trace(\"\") }\n")
 	}
-	write("lang/steps.go", hub.String())
-	return root
+	mustWriteFile(t, filepath.Join(root, "lang", "steps.go"), hub.String())
 }
 
 // buildFixtureGraph runs the production parse and name resolution, without go/types.
@@ -202,14 +207,26 @@ func TestRunFindReuseSurfacesSharedHelper(t *testing.T) {
 	if again := runReuse(t, input, buildFixtureGraph).Reuse; !reflect.DeepEqual(got, again) {
 		t.Errorf("ranking is not stable:\n%+v\n%+v", got, again)
 	}
+	// At the minimum share (two matching callers out of ten), keep the
+	// helper and show a third example outside the matching handlers.
+	writeTraceSteps(t, root, "ABCDEFGH")
+	atLimit := runReuse(t, input, buildFixtureGraph).Reuse
+	i := slices.IndexFunc(atLimit, func(c ReuseCandidate) bool { return c.Name == "trace" })
+	if i < 0 || atLimit[i].CallerCount != 10 || len(atLimit[i].Callers) != 3 || atLimit[i].Callers[2].File != "lang/steps.go" {
+		t.Fatalf("missing caller sample at share threshold: %+v", atLimit)
+	}
 }
 
 func TestRunFindReuseNegativeControls(t *testing.T) {
 	t.Parallel()
 	root := reuseFixture(t)
 
+	neverBuild := func(context.Context, string) (*callgraph.CallGraph, error) {
+		t.Fatal("empty results must skip the call graph")
+		return nil, nil
+	}
 	for _, query := range []string{"kubernetes pod eviction scheduler", "swift payment invoice refund", "where are the"} {
-		if got := runReuse(t, Input{Root: root, Query: query}, buildFixtureGraph).Reuse; len(got) != 0 {
+		if got := runReuse(t, Input{Root: root, Query: query}, neverBuild).Reuse; len(got) != 0 {
 			t.Errorf("query %q: want no candidates, got %+v", query, got)
 		}
 	}
@@ -259,17 +276,46 @@ func TestRunFindReuseNegativeControls(t *testing.T) {
 
 func TestReuseEdgeSupportRejectsAmbiguousNames(t *testing.T) {
 	t.Parallel()
+	root := t.TempDir()
+	mustWriteFile(t, filepath.Join(root, "consumer.go"), "package app\nfunc Serve() { closeQueue() }\n")
+	mustWriteFile(t, filepath.Join(root, "queue.go"), "package app\nfunc closeQueue() {}\ntype worker struct{}\nfunc (worker) closeQueue() {}\n")
+	hits := runReuse(t, Input{Root: root, Query: "closeQueue"}, buildFixtureGraph).Reuse
+	if len(hits) != 2 {
+		t.Fatalf("want function and method, got %+v", hits)
+	}
+	for _, h := range hits {
+		if h.Receiver == "" && (len(h.Callers) != 1 || h.Callers[0].Name != "Serve") || h.Receiver != "" && len(h.Callers) > 0 {
+			t.Fatalf("bare call resolved incorrectly: %+v", hits)
+		}
+	}
 	caller := &parser.Symbol{Name: "Run", Kind: parser.KindMethod, Receiver: "A", File: "/r/p/a.go", Language: "go"}
 	closeA := &parser.Symbol{Name: "Close", Kind: parser.KindMethod, Receiver: "A", File: "/r/p/a.go", Language: "go"}
 	closeB := &parser.Symbol{Name: "Close", Kind: parser.KindMethod, Receiver: "B", File: "/r/p/b.go", Language: "go"}
 	only := &parser.Symbol{Name: "Flush", Kind: parser.KindMethod, Receiver: "B", File: "/r/p/b.go", Language: "go"}
-	names := newNameCounts([]*parser.Symbol{caller, closeA, closeB, only})
+	free := &parser.Symbol{Name: "Close", Kind: parser.KindFunction, File: "/r/p/util.go", Language: "go"}
+	symbols := []*parser.Symbol{caller, closeA, closeB, only, free}
+	names := newNameCounts(symbols)
+	cg := &callgraph.CallGraph{Symbols: symbols, Edges: []callgraph.CallEdge{
+		{Caller: caller, Callee: closeB, Receiver: "x"},
+		{Caller: caller, Callee: free},
+	}}
+	index := make(map[reuseKey]*reuseEntry)
+	for _, sym := range symbols {
+		index[reuseKey{sym.File, sym.Name, sym.StartLine}] = &reuseEntry{sym: sym}
+	}
+	if calls := scopedReuseCalls(&analyze.ResearchData{}, index, cg); len(calls) != 1 || calls[0].callee.sym != free {
+		t.Fatalf("unexpected evidence for ambiguous call: %v", calls)
+	}
+	if got := names.byDir[scopedName{"/r/p", "Close"}]; got != 3 {
+		t.Fatalf("want all three Close declarations, got %d", got)
+	}
 
 	for _, tc := range []struct {
 		name string
 		edge callgraph.CallEdge
 		want bool
 	}{
+		{"bare package function", callgraph.CallEdge{Caller: caller, Callee: free}, true},
 		{"unique name", callgraph.CallEdge{Caller: caller, Callee: only, Receiver: "x"}, true},
 		{"variable does not settle the type", callgraph.CallEdge{Caller: caller, Callee: closeA, Receiver: "x"}, false},
 		{"resolved receiver type", callgraph.CallEdge{Caller: caller, Callee: closeB, Receiver: "*p.B"}, true},
@@ -284,16 +330,27 @@ func TestReuseEdgeSupportRejectsAmbiguousNames(t *testing.T) {
 
 func TestStemWordFoldsInflections(t *testing.T) {
 	t.Parallel()
-	for _, group := range [][]string{
-		{"convert", "converts", "converted", "converting"},
-		{"retry", "retries", "retried"},
-		{"parse", "parses", "parsed", "parsing"},
-		{"cache", "caches", "cached", "caching"},
-		{"map", "maps", "mapped", "mapping"},
+	entry := &reuseEntry{sym: &parser.Symbol{Name: "Run", DocComment: "Run retries abandoned jobs."}}
+	matchReuseSymbol(entry, parseReuseQuery("retry abandoned job"), nil)
+	if !entry.inDoc || entry.hits != 3 {
+		t.Fatalf("missing doc evidence: %+v", entry)
+	}
+	root := t.TempDir()
+	mustWriteFile(t, filepath.Join(root, "task.go"), "package task\nfunc retryJob() {}\nfunc runJob() {}\n")
+	hits := runReuse(t, Input{Root: root, Query: "retried jobs"}, nil).Reuse
+	if len(hits) != 1 || hits[0].Name != "retryJob" {
+		t.Fatalf("inflected query matched %+v", hits)
+	}
+	for want, group := range map[string][]string{
+		"convert": {"convert", "converts", "converted", "converting"},
+		"retry":   {"retry", "retries", "retried"},
+		"pars":    {"parse", "parses", "parsed", "parsing"},
+		"cach":    {"cache", "caches", "cached", "caching"},
+		"map":     {"map", "maps", "mapped", "mapping"},
 	} {
-		for _, w := range group[1:] {
-			if stemWord(w) != stemWord(group[0]) {
-				t.Errorf("%s and %s must share a stem: %s, %s", group[0], w, stemWord(group[0]), stemWord(w))
+		for _, w := range group {
+			if got := stemWord(w); got != want {
+				t.Errorf("stemWord(%q)=%q, want %q", w, got, want)
 			}
 		}
 	}
@@ -370,6 +427,15 @@ func TestRunFindReuseQualifiedNames(t *testing.T) {
 
 	// A question word should not demand another match from a terse declaration.
 	mustWriteFile(t, filepath.Join(root, "lang", "routing.go"), "package lang\nfunc acceptsStream() bool { return true }\n")
+	all := runReuse(t, Input{Root: root, Query: "MapCapture"}, nil).Reuse
+	if len(all) != maxReuseCandidates {
+		t.Fatalf("empty reserved slots should be filled, got %d", len(all))
+	}
+	mustWriteFile(t, filepath.Join(root, "lang", "only.go"), "package lang\nfunc findReuse() {}\nfunc findHelper() {}\n")
+	in.Query = "findReuse"
+	if only := runReuse(t, in, nil).Reuse; len(only) != 1 || only[0].Name != "findReuse" {
+		t.Fatalf("lost exact identifier: %+v", only)
+	}
 	in.Query = "check whether client accepts stream transport"
 	got = runReuse(t, in, nil).Reuse
 	if len(got) != 1 || got[0].Name != "acceptsStream" {

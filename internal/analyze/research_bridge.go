@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/anatolykoptev/vaelor/internal/codesearch"
@@ -134,6 +135,10 @@ func researchSources(ctx context.Context, root, language, fileGlob string, inclu
 
 	t_parse := time.Now()
 	parseResults := parseFilesParallel(ctx, ir.Files, includeBody, deps.ParseCache)
+	// Cancelled workers leave unfilled slots. Never hand them to the graph or ranking stages.
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	slog.Info("research.analyze: parse done",
 		slog.String("root", root),
 		slog.Int("files", len(ir.Files)),
@@ -185,17 +190,13 @@ func researchImports(root string, parseResults []fileParseResult) (map[string][]
 	return fileImports, pkgFiles
 }
 
-// resolveToFiles resolves an import path to local file relPaths using suffix matching.
+// resolveToFiles uses the longest complete package suffix, independent of map order.
 func resolveToFiles(importPath string, pkgFiles map[string][]string) []string {
-	if files, ok := pkgFiles[importPath]; ok {
-		return files
-	}
-	for localPkg, files := range pkgFiles {
-		if len(importPath) > len(localPkg) &&
-			importPath[len(importPath)-len(localPkg)-1] == '/' &&
-			importPath[len(importPath)-len(localPkg):] == localPkg {
+	for importPath != "" {
+		if files, ok := pkgFiles[importPath]; ok {
 			return files
 		}
+		_, importPath, _ = strings.Cut(importPath, "/")
 	}
 	return nil
 }

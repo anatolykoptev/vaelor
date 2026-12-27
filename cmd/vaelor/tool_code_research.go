@@ -127,6 +127,9 @@ func handleCodeResearch(
 		return errResult(fmt.Sprintf("code_research: %s", err)), nil
 	}
 
+	if input.FindReuse {
+		return textResult(formatReuse(ctx, input, result)), nil
+	}
 	return textResult(formatResearchResult(input, root, result)), nil
 }
 
@@ -138,9 +141,6 @@ const (
 )
 
 func formatResearchResult(input CodeResearchInput, root string, r *research.Result) string {
-	if input.FindReuse {
-		return formatReuse(input, r)
-	}
 	// Strip workspace prefix from paths for cleaner output.
 	stripRoot := root + "/"
 
