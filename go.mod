@@ -5,7 +5,7 @@ go 1.27.3
 toolchain go1.27.5
 
 require (
-	github.com/anatolykoptev/go-kit v0.97.28
+	github.com/anatolykoptev/go-kit v0.97.30
 	github.com/anatolykoptev/go-mcpserver v0.23.0
 	github.com/cespare/xxhash/v2 v2.3.0
 	github.com/go-sourcemap/sourcemap v2.1.4+incompatible

@@ -1,7 +1,7 @@
 # github.com/LarsArtmann/gogenfilter/v3 v3.8.0
 ## explicit; go 1.27
 github.com/LarsArtmann/gogenfilter/v3
-# github.com/anatolykoptev/go-kit v0.97.28
+# github.com/anatolykoptev/go-kit v0.97.30
 ## explicit; go 1.27.3
 github.com/anatolykoptev/go-kit/cache
 github.com/anatolykoptev/go-kit/cli
