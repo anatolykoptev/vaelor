@@ -92,11 +92,6 @@ var binaryExtensions = map[string]bool{
 	".so":    true,
 	".dylib": true,
 	".a":     true,
-	".o":     true,
-	// compiled bytecode
-	".pyc":   true,
-	".pyo":   true,
-	".class": true,
 	".jar":   true,
 	".war":   true,
 	// images
@@ -176,8 +171,20 @@ var ignoreFiles = map[string]bool{
 	".gitignore":     true,
 	".gitattributes": true,
 	".editorconfig":  true,
-	".DS_Store":      true,
-	"Thumbs.db":      true,
+}
+
+// IsInertArtifact is the small subset of skipped files that cannot supply
+// declarations, policy, or dependency metadata to a review. Accept basenames only.
+func IsInertArtifact(name string) bool {
+	switch name {
+	case ".DS_Store", "Thumbs.db":
+		return true
+	}
+	switch filepath.Ext(name) {
+	case ".o", ".class", ".pyc", ".pyo":
+		return true
+	}
+	return false
 }
 
 // binarySniffLen is how many bytes we read to detect binary content.
@@ -211,7 +218,7 @@ func shouldIgnoreDir(name string) bool {
 // name (exact match) or extension (binary extension list).
 // It also handles compound extensions like ".min.js".
 func ShouldIgnoreFile(name string) bool {
-	if ignoreFiles[name] {
+	if ignoreFiles[name] || IsInertArtifact(name) {
 		return true
 	}
 	// Check compound extensions (.min.js, .min.css) first.
