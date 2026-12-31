@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.85.2](https://github.com/anatolykoptev/vaelor/compare/v1.85.1...v1.85.2) (2026-12-31)
+
+
+### Dependencies
+
+* update go-kit, pgx, doublestar and backoff ([#1158](https://github.com/anatolykoptev/vaelor/issues/1158)) ([4ba6e10](https://github.com/anatolykoptev/vaelor/commit/4ba6e107b5d70f807f14da8e9437b22d6245d0a8))
+
 ## [1.85.1](https://github.com/anatolykoptev/vaelor/compare/v1.85.0...v1.85.1) (2026-12-31)
 
 
