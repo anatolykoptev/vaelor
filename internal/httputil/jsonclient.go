@@ -88,6 +88,14 @@ func (c *Client) GetJSON(ctx context.Context, path string, dst any) error {
 	return c.doJSON(ctx, http.MethodGet, path, nil, dst)
 }
 
+// StatusError is a non-2xx response. Body holds the start of what the server sent.
+type StatusError struct {
+	Code int
+	Body string
+}
+
+func (e *StatusError) Error() string { return fmt.Sprintf("HTTP %d: %s", e.Code, e.Body) }
+
 // PostJSON issues POST <base><path> with body marshalled as JSON and decodes
 // the response into dst (may be nil).
 func (c *Client) PostJSON(ctx context.Context, path string, body, dst any) error {
@@ -126,7 +134,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body, dst any)
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		excerpt, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(excerpt)))
+		return &StatusError{Code: resp.StatusCode, Body: strings.TrimSpace(string(excerpt))}
 	}
 	if dst == nil {
 		return nil

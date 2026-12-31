@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"encoding/xml"
@@ -268,7 +269,8 @@ func computeCodeHealth(
 	}
 
 	recs := compare.ComputeRecommendations(metrics, outliers, 5)
-	oxChecks := explore.RunOxCodesHealthChecks(ctx, deps.OxCodes, root, input.Language)
+	// ox-codes requires a language; default to the one the report prints.
+	oxChecks := explore.RunOxCodesHealthChecks(ctx, deps.OxCodes, root, cmp.Or(input.Language, sr.snap.Language))
 
 	resp := buildHealthXML(sr.snap.Name, sr.snap.Language, metrics, metrics.Score, hotspots, relStats, recs, fr.fr, fr.vr, oxChecks, archMetrics, sr.snap.Partial)
 

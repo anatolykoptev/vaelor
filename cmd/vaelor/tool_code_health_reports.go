@@ -39,21 +39,40 @@ type xmlHealth struct {
 }
 
 // xmlOxCodesChecks holds additional quality indicators from ox-codes scoped search.
+// A check that did not run has no count attribute and a notRun element instead.
 type xmlOxCodesChecks struct {
-	TodoCount       int `xml:"todoCount,attr"`
-	UnhandledErrors int `xml:"unhandledErrors,attr"`
-	MagicNumbers    int `xml:"magicNumbers,attr"`
+	TodoCount       *int             `xml:"todoCount,attr,omitempty"`
+	UnhandledErrors *int             `xml:"unhandledErrors,attr,omitempty"`
+	MagicNumbers    *int             `xml:"magicNumbers,attr,omitempty"`
+	NotRun          []xmlCheckNotRun `xml:"notRun,omitempty"`
+}
+
+type xmlCheckNotRun struct {
+	Check  string `xml:"check,attr"`
+	Reason string `xml:",chardata"`
 }
 
 func convertOxCodesChecks(c *explore.OxCodesHealthChecks) *xmlOxCodesChecks {
 	if c == nil {
 		return nil
 	}
-	return &xmlOxCodesChecks{
-		TodoCount:       c.TodoCount,
-		UnhandledErrors: c.UnhandledErrors,
-		MagicNumbers:    c.MagicNumbers,
+	x := &xmlOxCodesChecks{
+		TodoCount:       &c.TodoCount,
+		UnhandledErrors: &c.UnhandledErrors,
+		MagicNumbers:    &c.MagicNumbers,
 	}
+	for _, n := range c.NotRun {
+		x.NotRun = append(x.NotRun, xmlCheckNotRun{Check: n.Check, Reason: n.Reason})
+		switch n.Check {
+		case explore.CheckTodoCount:
+			x.TodoCount = nil
+		case explore.CheckUnhandledErrors:
+			x.UnhandledErrors = nil
+		case explore.CheckMagicNumbers:
+			x.MagicNumbers = nil
+		}
+	}
+	return x
 }
 
 type xmlRecommendations struct {
