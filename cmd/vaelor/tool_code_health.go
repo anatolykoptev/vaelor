@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -98,6 +99,7 @@ func registerCodeHealth(server *mcp.Server, cfg Config, deps analyze.Deps, semDe
 		if input.Repo == "" {
 			return errResult("repo is required"), nil
 		}
+		input.Language = strings.ToLower(strings.TrimSpace(input.Language))
 
 		root, cleanup, err := resolveRoot(ctx, input.Repo, "", deps)
 		if err != nil {
@@ -121,10 +123,9 @@ func registerCodeHealth(server *mcp.Server, cfg Config, deps analyze.Deps, semDe
 		}
 
 		// Cache-first: large repos take 30-90s and exceed the 60s MCP timeout.
-		// Skip cache for sarif format (different output structure), special focus modes,
-		// and language-filtered reports (the cache key has no language dimension).
+		// Skip cache only for sarif format (different output structure) and special focus modes.
 		if graphStore != nil && useHealthCache(input) {
-			repoKey := codegraph.GraphNameFor(root)
+			repoKey := healthCacheKey(root, input.Language)
 			_ = graphStore.EnsureHealthCacheTable(ctx)
 			if cached := graphStore.LoadHealthCache(ctx, repoKey); cached != nil {
 				return largeTextResult(cached.ResultXML, "code_health", outputDir), nil
@@ -155,11 +156,21 @@ func registerCodeHealth(server *mcp.Server, cfg Config, deps analyze.Deps, semDe
 	})
 }
 
-// useHealthCache reports whether the repository-wide XML cache applies to this
-// call. The cache key has no language dimension, so language-filtered reports
-// must neither read nor write it.
+// useHealthCache reports whether the XML cache applies to this call. Focused
+// and SARIF reports have a different shape; language is part of the cache key.
 func useHealthCache(input CodeHealthInput) bool {
-	return input.Format != healthFormatSARIF && input.Focus == "" && input.Language == ""
+	return input.Format != healthFormatSARIF && input.Focus == ""
+}
+
+// healthCacheKey names the cached report for one repository and language. The
+// language is normalized so case and surrounding whitespace cannot split the
+// cache; an empty language keeps the repository-wide key unchanged.
+func healthCacheKey(root, language string) string {
+	key := codegraph.GraphNameFor(root)
+	if language = strings.ToLower(strings.TrimSpace(language)); language != "" {
+		key += ":" + language
+	}
+	return key
 }
 
 // computeCodeHealth runs the full code health analysis and returns the result.
@@ -298,10 +309,10 @@ func computeCodeHealth(
 	}
 	rawXML := xml.Header + string(data)
 
-	// Persist to cache for fast subsequent lookups (1h TTL). Language-filtered
-	// reports bypass the repository-only cache key, just as on reads.
+	// Persist to cache for fast subsequent lookups (1h TTL) under the same
+	// language-aware key used by reads and by the in-flight build guard.
 	if graphStore != nil && useHealthCache(input) {
-		repoKey := codegraph.GraphNameFor(root)
+		repoKey := healthCacheKey(root, input.Language)
 		score, grade := extractScoreGrade(rawXML)
 		if cacheErr := graphStore.UpsertHealthCache(ctx, repoKey, root, grade, rawXML, score, 3600); cacheErr != nil {
 			slog.Warn("code_health: cache upsert failed", slog.String("repo", root), slog.Any("error", cacheErr))
