@@ -315,7 +315,13 @@ func TestResearchQualifierDoesNotRevealARepository(t *testing.T) {
 	env := map[string]string{"RESEARCH_GITHUB_TOKEN": sharedToken, "RESEARCH_GITHUB_PRIVATE_OWNERS": "mine"}
 	for _, query := range []string{"repo:other/secret", `"go" @other/secret`, "@other/secret event relay"} {
 		_, private := f.research(t, env, "--github-query", query)
-		f.authorization(t, func(*http.Request) string { return "" })
+		// No search carries a token. A public repository it found may be read with one.
+		f.authorization(t, func(req *http.Request) string {
+			if strings.HasPrefix(req.URL.Path, "/search/") {
+				return ""
+			}
+			return strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
+		})
 		_, missing := f.research(t, env, "--github-query", strings.ReplaceAll(query, "secret", "absent"))
 		if got := strings.ReplaceAll(private, "secret", "absent"); got != missing {
 			t.Errorf("%s: reports differ:\n%s\n%s", query, private, missing)
