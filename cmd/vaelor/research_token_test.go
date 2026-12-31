@@ -29,8 +29,9 @@ type fakeGitHub struct {
 	mu       sync.Mutex
 	requests []*http.Request
 	redirect bool
-	stale    bool // the public search still calls a private repository public
-	mcp      bool // research through the MCP tool, not the CLI command
+	stale    bool   // the public search still calls a private repository public
+	mcp      bool   // research through the MCP tool, not the CLI command
+	language string // github_language of an MCP call
 }
 
 var fakeRepos = map[string]bool{ // name to private
@@ -65,8 +66,10 @@ func (f *fakeGitHub) RoundTrip(req *http.Request) (*http.Response, error) {
 		return "package lib\nfunc EventRelay() { _ = \"" + name + "\" }\n"
 	}
 	path := req.URL.Path
-	if _, qualified, ok := strings.Cut(req.URL.Query().Get("q"), "repo:"); ok {
-		// As GitHub does: 422 for a repository the caller cannot see.
+	// As GitHub does, "@owner/repo" reads as "repo:owner/repo".
+	q := strings.ReplaceAll(req.URL.Query().Get("q"), "@", "repo:")
+	if _, qualified, ok := strings.Cut(q, "repo:"); ok {
+		// 422 for a repository the caller cannot see.
 		name, _, _ := strings.Cut(qualified, " ")
 		private, known := fakeRepos[name]
 		if !known || private && req.Header.Get("Authorization") == "" {
@@ -123,11 +126,14 @@ func (f *fakeGitHub) research(t *testing.T, env map[string]string, args ...strin
 	defer func() { http.DefaultTransport = savedTransport; slog.SetDefault(savedLog) }()
 	f.requests = nil
 	if f.mcp {
-		res, err := handleCodeResearch(t.Context(), CodeResearchInput{GitHubQuery: "event relay"}, analyze.Deps{}, nil)
+		res, err := handleCodeResearch(t.Context(), CodeResearchInput{GitHubQuery: "event relay", GitHubLanguage: f.language}, analyze.Deps{}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		out.WriteString(textContentOf(t, res))
+		if res.IsError {
+			return research.GitHubReport{}, out.String()
+		}
 	} else {
 		cmd := newResearchCommand()
 		cmd.SetOut(&out)
@@ -307,11 +313,19 @@ func TestResearchPrivateOwnerListIsValidatedAtStartup(t *testing.T) {
 func TestResearchQualifierDoesNotRevealARepository(t *testing.T) {
 	f := &fakeGitHub{}
 	env := map[string]string{"RESEARCH_GITHUB_TOKEN": sharedToken, "RESEARCH_GITHUB_PRIVATE_OWNERS": "mine"}
-	_, private := f.research(t, env, "--github-query", "repo:other/secret")
-	f.authorization(t, func(*http.Request) string { return "" })
-	_, missing := f.research(t, env, "--github-query", "repo:other/absent")
-	if got := strings.ReplaceAll(private, "other/secret", "other/absent"); got != missing {
-		t.Fatalf("reports differ:\n%s\n%s", private, missing)
+	for _, query := range []string{"repo:other/secret", `"go" @other/secret`, "@other/secret event relay"} {
+		_, private := f.research(t, env, "--github-query", query)
+		f.authorization(t, func(*http.Request) string { return "" })
+		_, missing := f.research(t, env, "--github-query", strings.ReplaceAll(query, "secret", "absent"))
+		if got := strings.ReplaceAll(private, "secret", "absent"); got != missing {
+			t.Errorf("%s: reports differ:\n%s\n%s", query, private, missing)
+		}
+	}
+	// The language joins the query too. It is refused before any request.
+	f.mcp, f.language = true, "go @other/secret"
+	_, out := f.research(t, env)
+	if len(f.requests) != 0 || !strings.Contains(out, "unsupported github_language") {
+		t.Errorf("language: %d requests, %s", len(f.requests), out)
 	}
 }
 
