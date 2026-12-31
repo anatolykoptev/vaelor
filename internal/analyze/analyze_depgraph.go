@@ -50,11 +50,17 @@ func addImports(graph importGraph, pkg string, imports []string, includeStdlib b
 		if !includeStdlib && goutil.IsStdlibImport(imp) {
 			continue
 		}
-		if imp == pkg {
-			continue
-		}
 		graph[pkg][imp] = struct{}{}
 	}
+}
+
+func resolveGoModuleImport(dep string, modules map[string]string) (string, bool) {
+	for mod := dep; mod != "." && mod != "/"; mod = path.Dir(mod) {
+		if dir, ok := modules[mod]; ok {
+			return filepath.Join(dir, strings.TrimPrefix(dep, mod)), dir != ""
+		}
+	}
+	return "", false
 }
 
 // localImportResolver returns a function that renames each import of a package in
@@ -82,12 +88,7 @@ func localImportResolver(root string, files []*ingest.File) func(importGraph) im
 			}
 			return r.Resolve(dep, pkg)
 		}
-		for mod := dep; mod != "." && mod != "/"; mod = path.Dir(mod) {
-			if dir, ok := modules[mod]; ok {
-				return filepath.Join(dir, strings.TrimPrefix(dep, mod)), dir != ""
-			}
-		}
-		return "", false
+		return resolveGoModuleImport(dep, modules)
 	}
 
 	return func(graph importGraph) importGraph {

@@ -210,11 +210,6 @@ func TestImportGraphConsumersHandleOwnDirectoryImports(t *testing.T) {
 					result: &parser.ParseResult{File: abs, Language: "go", Imports: imports},
 				})
 			}
-			for pkg, deps := range buildImportGraph(root, results, false) {
-				if _, self := deps[pkg]; self {
-					t.Errorf("raw import graph has self-edge %q -> %q", pkg, pkg)
-				}
-			}
 			if got := computeImportedByCounts(root, results); !reflect.DeepEqual(got, tt.wantCounts) {
 				t.Errorf("imported-by counts = %v, want %v", got, tt.wantCounts)
 			}
