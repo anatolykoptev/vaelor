@@ -173,7 +173,7 @@ func (s *Symbol) HasTestAttribute() bool {
 		return s.hasRustTestAttribute()
 	}
 	for _, attr := range s.Attributes {
-		if strings.Contains(attr, testAttributeName) {
+		if strings.Contains(attr, "test") {
 			return true
 		}
 	}
