@@ -37,10 +37,10 @@ func SupportedLanguages() []string {
 
 // extLanguageOverride maps extensions where the handler's Language() doesn't
 // match the canonical language name for that extension. For example, the
-// TypeScript handler also handles .js/.mjs/.cjs (same tree-sitter grammar) but
+// TSX handler also handles .jsx/.js/.mjs/.cjs (same tree-sitter grammar) but
 // those files are "javascript", not "typescript".
 //
-// Keep entries in sync with typescriptHandler.Extensions() — if a new JS
+// Keep entries in sync with tsxHandler.Extensions() — if a new JS
 // variant is added there, it must appear here too.
 var extLanguageOverride = map[string]string{
 	".js":  "javascript",

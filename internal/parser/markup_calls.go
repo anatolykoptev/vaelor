@@ -36,18 +36,19 @@ func remapCallLines(calls []CallSite, lineMap []uint32) []CallSite {
 	return remapped
 }
 
-// scriptRegionCalls runs the plain-TypeScript CallsQuery over a preprocessor
+// scriptRegionCalls runs base's CallsQuery (tsLang, or tsxLang for a Vue JSX
+// script) over a preprocessor
 // handler's extracted <script>/frontmatter VirtualSource and remaps call-site
 // line numbers from virtual to original-file coordinates. It is the calls-path
 // analogue of parseVirtualWithRemap (the Symbol path): the preprocessor handlers
 // (Astro, Svelte) run the delegated grammar over the SCRIPT region ONLY, so the
 // template body is served solely by MarkupCalls — one producer per region, no
 // duplicate/garbled edges from parsing the raw non-TS file.
-func scriptRegionCalls(ctx context.Context, path string, vs *preproc.VirtualSource, ps *sitter.Parser) ([]CallSite, error) {
+func scriptRegionCalls(ctx context.Context, base *parserBase, path string, vs *preproc.VirtualSource, ps *sitter.Parser) ([]CallSite, error) {
 	if vs == nil || len(vs.Code) == 0 {
 		return nil, nil
 	}
-	caps := tsLang.Capabilities()
+	caps := base.Capabilities()
 	if caps.CallsQuery == nil || caps.SitterLanguage == nil {
 		return nil, nil
 	}
@@ -119,7 +120,7 @@ func markupExprReparse(ctx context.Context, path string, vs *preproc.VirtualSour
 // calls come from the extracted frontmatter + <script> VirtualSource, clean and
 // line-remapped — never a raw CallsQuery over the .astro file.
 func (h *astroHandler) ScriptCalls(path string, src []byte, opts ParseOpts) ([]CallSite, error) {
-	return scriptRegionCalls(opts.Ctx, path, preproc.ExtractAstro(src), opts.Parser)
+	return scriptRegionCalls(opts.Ctx, &tsLang.parserBase, path, preproc.ExtractAstro(src), opts.Parser)
 }
 
 // MarkupCalls satisfies markupCallSource (see calls.go): the Astro handler's
@@ -136,7 +137,7 @@ func (h *astroHandler) MarkupCalls(path string, src []byte, opts ParseOpts) ([]C
 // calls come from the extracted <script>/<script module> VirtualSource, clean and
 // line-remapped — never a raw CallsQuery over the .svelte file.
 func (h *svelteHandler) ScriptCalls(path string, src []byte, opts ParseOpts) ([]CallSite, error) {
-	return scriptRegionCalls(opts.Ctx, path, preproc.ExtractSvelte(src), opts.Parser)
+	return scriptRegionCalls(opts.Ctx, &tsLang.parserBase, path, preproc.ExtractSvelte(src), opts.Parser)
 }
 
 // MarkupCalls satisfies markupCallSource (see calls.go) for Svelte: the template
@@ -167,7 +168,7 @@ func (h *svelteHandler) MarkupCalls(path string, src []byte, opts ParseOpts) ([]
 // leak impossible, while producing byte-identical calls to the old path on every
 // valid Vue SFC.
 func (h *vueHandler) ScriptCalls(path string, src []byte, opts ParseOpts) ([]CallSite, error) {
-	return scriptRegionCalls(opts.Ctx, path, preproc.ExtractVue(src), opts.Parser)
+	return scriptRegionCalls(opts.Ctx, vueScriptBase(src), path, preproc.ExtractVue(src), opts.Parser)
 }
 
 // MarkupCalls satisfies markupCallSource (see calls.go) for Vue. It returns nil:

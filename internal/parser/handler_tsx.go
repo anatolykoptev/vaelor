@@ -10,7 +10,9 @@ import (
 //go:embed queries/tsx_calls.scm
 var tsxCallsQueryBytes []byte
 
-// tsxHandler handles .tsx and .jsx files using the TSX grammar (TypeScript + JSX).
+// tsxHandler handles .tsx and JavaScript files using the TSX grammar (TypeScript +
+// JSX). JSX is legal in .js/.mjs/.cjs as well as .jsx, and the TypeScript grammar
+// cannot parse it (#1183).
 // Reuses the TypeScript tags/rels queries (all TS node types exist in TSX grammar)
 // but uses a separate calls query with JSX-specific patterns.
 type tsxHandler struct {
@@ -33,7 +35,7 @@ func init() {
 	registerHandler(tsxLang)
 }
 
-func (h *tsxHandler) Extensions() []string { return []string{".tsx", ".jsx"} }
+func (h *tsxHandler) Extensions() []string { return []string{".tsx", ".jsx", ".js", ".mjs", ".cjs"} }
 
 // MapCapture delegates to the shared TypeScript capture mapper.
 // TSX shares all symbol types with TypeScript (function, class, method, etc.)
@@ -41,34 +43,32 @@ func (h *tsxHandler) MapCapture(captureName string, node *sitter.Node, source []
 	return tsLang.MapCapture(captureName, node, source)
 }
 
-// Parse overrides parserBase.Parse to correct each emitted Symbol.Language.
-// The shared MapCapture (tsLang.MapCapture, handler_typescript.go) hardcodes
-// Language:"typescript" on every symbol — correct for .tsx, wrong for .jsx
-// (DetectLanguageFromPath maps .jsx -> "javascript", matching GitHub Linguist).
-// applyDetectedSymbolLanguage fixes it override-first WITHOUT mutating the
-// shared parserBase.lang field or tsLang.MapCapture's literals — the
-// boundaries-HIGH trap (plan ADR 5): a global flip there would mislabel every
-// .tsx and every plain .ts too. This override only touches symbols flowing
-// through THIS handler's Parse, keeping .tsx byte-identical ("typescript").
+// Parse overrides parserBase.Parse to apply the shared post-processing: the
+// MapCapture it borrows from tsLang hardcodes Language:"typescript", which is
+// right for .tsx and wrong for JavaScript files, and .svelte.js rune modules
+// need their rune symbols.
 func (h *tsxHandler) Parse(path string, src []byte, opts ParseOpts) (*ParseResult, error) {
 	result, err := h.parserBase.Parse(path, src, opts)
 	if err != nil {
 		return nil, err
 	}
-	applyDetectedSymbolLanguage(result, path, opts)
+	if err := finalizeJSFamilySymbols(result, path, src, opts); err != nil {
+		return nil, err
+	}
 	return result, nil
 }
 
 // ParseWithCalls shares ONE tree-sitter parse for symbols+calls (issue #400) then
-// applies the same Symbol.Language correction as Parse (mirroring the boundaries-HIGH
-// trap guarded there: only symbols flowing through THIS handler are relabeled). The
-// shared parse runs the identical TSX grammar over the identical raw src as Parse, so
-// symbols equal Parse's and calls equal ExtractCalls's.
+// applies the same post-processing as Parse. The shared parse runs the identical
+// TSX grammar over the identical raw src, so symbols equal Parse's and calls equal
+// ExtractCalls's.
 func (h *tsxHandler) ParseWithCalls(path string, src []byte, opts ParseOpts) (*ParseResult, []CallSite, bool, error) {
 	result, calls, shared, err := h.parserBase.ParseWithCalls(path, src, opts)
 	if err != nil || !shared {
 		return result, calls, shared, err
 	}
-	applyDetectedSymbolLanguage(result, path, opts)
+	if err := finalizeJSFamilySymbols(result, path, src, opts); err != nil {
+		return nil, nil, true, err
+	}
 	return result, calls, true, nil
 }

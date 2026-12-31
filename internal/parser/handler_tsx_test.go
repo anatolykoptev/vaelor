@@ -98,7 +98,7 @@ func TestJSTSFamily_OptsLanguageOverrideHonored(t *testing.T) {
 }
 
 // TestSvelteRuneModule_SymbolLanguageUniform guards the intra-file split caught
-// in re-review: in a .svelte.js/.svelte.ts rune module, typescriptHandler.Parse
+// in re-review: in a .svelte.js/.svelte.ts rune module, finalizeJSFamilySymbols
 // appends KindRune symbols alongside the ordinary (function/class) symbols, and
 // applyDetectedSymbolLanguage must relabel BOTH so every symbol in one file shares
 // one Language == DetectLanguageFromPath(path). The regressive version corrected

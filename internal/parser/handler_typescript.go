@@ -17,7 +17,7 @@ var tsCallsQueryBytes []byte
 //go:embed queries/typescript_rels.scm
 var tsRelsQueryBytes []byte
 
-// typescriptHandler implements LanguageHandler for TypeScript and JavaScript source files.
+// typescriptHandler implements LanguageHandler for TypeScript source files.
 type typescriptHandler struct {
 	parserBase
 }
@@ -40,18 +40,16 @@ func init() {
 }
 
 func (h *typescriptHandler) Extensions() []string {
-	return []string{".ts", ".js", ".mjs", ".cjs", ".cts", ".mts"}
+	return []string{".ts", ".cts", ".mts"}
 }
 
-// Parse parses the source file. For .svelte.ts and .svelte.js files, rune symbols
-// are appended after normal TypeScript parsing — these files are Svelte 5 rune modules
-// (shared state outside .svelte components) and use the same rune syntax.
+// Parse parses the source file and applies the TS/JS-family symbol post-processing.
 func (h *typescriptHandler) Parse(path string, src []byte, opts ParseOpts) (*ParseResult, error) {
 	result, err := h.parserBase.Parse(path, src, opts)
 	if err != nil {
 		return nil, err
 	}
-	if err := h.finalizeSymbols(result, path, src, opts); err != nil {
+	if err := finalizeJSFamilySymbols(result, path, src, opts); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -66,20 +64,20 @@ func (h *typescriptHandler) ParseWithCalls(path string, src []byte, opts ParseOp
 	if err != nil || !shared {
 		return result, calls, shared, err
 	}
-	if err := h.finalizeSymbols(result, path, src, opts); err != nil {
+	if err := finalizeJSFamilySymbols(result, path, src, opts); err != nil {
 		return nil, nil, true, err
 	}
 	return result, calls, true, nil
 }
 
-// finalizeSymbols applies the TS/JS-family symbol post-processing shared by Parse
-// and ParseWithCalls: append Svelte 5 rune symbols for .svelte.ts/.svelte.js rune
-// modules, then correct every symbol's Language (the shared MapCapture and the rune
-// collector both hardcode "typescript") to agree with DetectLanguageFromPath —
+// finalizeJSFamilySymbols is the symbol post-processing shared by the TypeScript
+// and TSX handlers: append Svelte 5 rune symbols for .svelte.ts/.svelte.js rune
+// modules (shared state outside .svelte components, same rune syntax), then
+// correct every symbol's Language (the shared MapCapture and the rune collector
+// both hardcode "typescript") to agree with DetectLanguageFromPath —
 // override-first for backfill hash reproduction. The rune append runs first so
-// ordinary + rune symbols are relabeled uniformly. Kept in one place so the two
-// entry points can never diverge.
-func (h *typescriptHandler) finalizeSymbols(result *ParseResult, path string, src []byte, opts ParseOpts) error {
+// ordinary + rune symbols are relabeled uniformly.
+func finalizeJSFamilySymbols(result *ParseResult, path string, src []byte, opts ParseOpts) error {
 	if strings.HasSuffix(path, ".svelte.ts") || strings.HasSuffix(path, ".svelte.js") {
 		runeSyms, err := collectRuneSymbols(opts.Ctx, src, path, opts.Parser)
 		if err != nil {

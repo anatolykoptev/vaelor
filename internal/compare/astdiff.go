@@ -16,6 +16,7 @@ import (
 	"github.com/smacker/go-tree-sitter/ruby"
 	"github.com/smacker/go-tree-sitter/rust"
 	"github.com/smacker/go-tree-sitter/swift"
+	"github.com/smacker/go-tree-sitter/typescript/tsx"
 	"github.com/smacker/go-tree-sitter/typescript/typescript"
 	"github.com/smacker/gum"
 )
@@ -120,7 +121,10 @@ func lookupLanguage(language string) *sitter.Language {
 		return golang.GetLanguage()
 	case "python":
 		return python.GetLanguage()
-	case "javascript", "typescript":
+	case "javascript":
+		// The TSX grammar: JSX is legal in JavaScript files (#1183).
+		return tsx.GetLanguage()
+	case "typescript":
 		return typescript.GetLanguage()
 	case "rust":
 		return rust.GetLanguage()

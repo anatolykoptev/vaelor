@@ -90,7 +90,7 @@ func TestHandlerCapabilitiesOnDemand(t *testing.T) {
 // registrationFixtures maps every extension in the live handler registry to
 // a minimal, handler-appropriate source snippet containing at least one
 // symbol. Sibling extensions served by the same handler (e.g. .c/.h,
-// .cpp/.cc/.cxx/.hpp, .ts/.js/.mjs/.cjs/.cts/.mts, .tsx/.jsx, .kt/.kts,
+// .cpp/.cc/.cxx/.hpp, .ts/.cts/.mts, .tsx/.jsx/.js/.mjs/.cjs, .kt/.kts,
 // .html/.gohtml/.tmpl) intentionally reuse the same bytes — the handler
 // doesn't change parsing behavior by extension, only Language()/dispatch.
 // Fixtures for languages that already have a testdata/sample.* file reuse it
