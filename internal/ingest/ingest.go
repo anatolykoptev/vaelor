@@ -287,19 +287,9 @@ func handleFile(relPath, absPath string, d fs.DirEntry, opts IngestOpts, pattern
 		return true, "oversize", nil
 	}
 
-	if opts.Focus != "" {
-		if IsKeywordFocus(opts.Focus) {
-			if !MatchKeywords(opts.Focus, relPath) {
-				slog.Debug("ingest: file skipped", slog.String("path", relPath), slog.String("reason", "focus_excluded"))
-				return false, "focus_excluded", nil
-			}
-		} else {
-			matched, _ := filepath.Match(opts.Focus, relPath)
-			if !matched && !strings.HasPrefix(relPath, opts.Focus) {
-				slog.Debug("ingest: file skipped", slog.String("path", relPath), slog.String("reason", "focus_excluded"))
-				return false, "focus_excluded", nil
-			}
-		}
+	if opts.Focus != "" && !MatchFocus(opts.Focus, relPath) {
+		slog.Debug("ingest: file skipped", slog.String("path", relPath), slog.String("reason", "focus_excluded"))
+		return false, "focus_excluded", nil
 	}
 
 	return false, "", &File{
@@ -309,6 +299,16 @@ func handleFile(relPath, absPath string, d fs.DirEntry, opts IngestOpts, pattern
 		Size:     size,
 		ModTime:  modTime,
 	}
+}
+
+// MatchFocus reports whether relPath is selected by focus: every keyword of a
+// keyword focus, otherwise a glob match or a path prefix.
+func MatchFocus(focus, relPath string) bool {
+	if IsKeywordFocus(focus) {
+		return MatchKeywords(focus, relPath)
+	}
+	matched, _ := filepath.Match(focus, relPath)
+	return matched || strings.HasPrefix(relPath, focus)
 }
 
 // IsKeywordFocus returns true when focus looks like a keyword query

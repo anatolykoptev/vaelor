@@ -30,11 +30,11 @@ type DepGraphInput struct {
 	// Format controls output: json (adjacency list), dot (Graphviz), mermaid, or summary.
 	Format string `json:"format,omitempty" jsonschema:"Output format: json | dot | mermaid | summary (default: mermaid)"`
 
-	// Focus limits the graph to a specific package or module.
-	Focus string `json:"focus,omitempty" jsonschema:"Package or subdirectory to focus on (e.g. internal/auth), or space-separated keywords (e.g. 'auth handler')"`
+	// Focus limits the graph to what the matching packages import.
+	Focus string `json:"focus,omitempty" jsonschema:"Package or subdirectory to focus on (e.g. internal/auth), a glob, or space-separated keywords (e.g. 'auth handler')"`
 
-	// Depth limits graph traversal depth from focused node.
-	Depth int `json:"depth,omitempty" jsonschema:"Max traversal depth from focus node (default: 3, 0=unlimited)"`
+	// Depth is how many imports away from the focus the graph reaches.
+	Depth int `json:"depth,omitempty" jsonschema:"How far from the focus to follow imports: 1 = direct imports of the focused packages, 2 = also their imports, and so on (default: 1; ignored without focus)"`
 
 	// MaxDepth is a deprecated alias for Depth.
 	MaxDepth int `json:"max_depth,omitempty" jsonschema:"Deprecated: use depth instead"`

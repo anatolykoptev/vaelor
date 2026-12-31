@@ -6,12 +6,14 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/anatolykoptev/vaelor/internal/fsutil"
 	"github.com/anatolykoptev/vaelor/internal/goutil"
 	"github.com/anatolykoptev/vaelor/internal/importresolve"
+	"github.com/anatolykoptev/vaelor/internal/ingest"
 )
 
 // importGraph maps a package path to the set of packages it imports.
@@ -55,18 +57,19 @@ func addImports(graph importGraph, pkg string, imports []string, includeStdlib b
 	}
 }
 
-// resolveLocalImports renames each import of a package in this repository to the
-// directory that keys the package in the graph. Cycle detection and the root
+// localImportResolver returns a function that renames each import of a package in
+// this repository to the directory that keys the package in the graph. Cycle detection and the root
 // list need both ends of an edge to use the same name. A Go import is local when
 // a go.mod in the repository declares its module, a relative import when its
 // target exists. Any other import keeps its path: matching by suffix would turn
-// github.com/pkg/errors into a local pkg/errors.
-func resolveLocalImports(graph importGraph, root string, results []fileParseResult) importGraph {
+// github.com/pkg/errors into a local pkg/errors. files is every file an import
+// may point to, parsed or not.
+func localImportResolver(root string, files []*ingest.File) func(importGraph) importGraph {
 	pkgDirs := make(map[string]struct{})
-	fileSet := make(map[string]struct{}, len(results))
-	for _, pr := range results {
-		pkgDirs[filepath.Dir(pr.file.RelPath)] = struct{}{}
-		fileSet[pr.file.RelPath] = struct{}{}
+	fileSet := make(map[string]struct{}, len(files))
+	for _, f := range files {
+		pkgDirs[filepath.Dir(f.RelPath)] = struct{}{}
+		fileSet[f.RelPath] = struct{}{}
 	}
 	modules := goModuleDirs(root, pkgDirs)
 	r := importresolve.New(pkgDirs, fileSet, importresolve.Config{})
@@ -87,21 +90,23 @@ func resolveLocalImports(graph importGraph, root string, results []fileParseResu
 		return "", false
 	}
 
-	out := make(importGraph, len(graph))
-	for pkg, deps := range graph {
-		out[pkg] = make(map[string]struct{}, len(deps))
-		for dep := range deps {
-			if dir, ok := localDir(dep, pkg); ok {
-				if dep = dir; dep == "." {
-					dep = rootPkg
+	return func(graph importGraph) importGraph {
+		out := make(importGraph, len(graph))
+		for pkg, deps := range graph {
+			out[pkg] = make(map[string]struct{}, len(deps))
+			for dep := range deps {
+				if dir, ok := localDir(dep, pkg); ok {
+					if dep = dir; dep == "." {
+						dep = rootPkg
+					}
+				}
+				if dep != pkg {
+					out[pkg][dep] = struct{}{}
 				}
 			}
-			if dep != pkg {
-				out[pkg][dep] = struct{}{}
-			}
 		}
+		return out
 	}
-	return out
 }
 
 // goModuleDirs maps each module path declared by a go.mod in dirs or their
@@ -138,39 +143,59 @@ const maxGoModBytes = 1 << 20
 
 var goModuleLine = regexp.MustCompile(`(?m)^module\s*\(?\s*"?([^\s"()]+)`)
 
-// filterGraph returns a subgraph reachable from focus within maxDepth hops.
-// maxDepth <= 0 means no limit.
-func filterGraph(graph importGraph, focus string, maxDepth int) importGraph {
-	result := make(importGraph)
-	visited := make(map[string]int)
-
-	var walk func(node string, depth int)
-	walk = func(node string, depth int) {
-		if _, seen := visited[node]; seen {
-			return
-		}
-		if maxDepth > 0 && depth > maxDepth {
-			return
-		}
-		visited[node] = depth
-
-		deps, ok := graph[node]
-		if !ok {
-			return
-		}
-		result[node] = deps
-		for dep := range deps {
-			walk(dep, depth+1)
+// focusedImportGraph walks breadth-first from the packages that have a file in
+// focus and returns the imports of every package fewer than depth imports away.
+// parse runs once per level, so only the packages shown are read.
+func focusedImportGraph(
+	root string, files []*ingest.File, focus string, depth int,
+	parse func([]*ingest.File) importGraph,
+) importGraph {
+	pkgFiles := make(map[string][]*ingest.File)
+	seen := make(map[string]bool)
+	var frontier []string
+	for _, f := range files {
+		pkg := goutil.PackageDir(root, f.Path)
+		pkgFiles[pkg] = append(pkgFiles[pkg], f)
+		if !seen[pkg] && ingest.MatchFocus(focus, f.RelPath) {
+			seen[pkg] = true
+			frontier = append(frontier, pkg)
 		}
 	}
 
-	for pkg := range graph {
-		if strings.Contains(pkg, focus) {
-			walk(pkg, 0)
+	graph := make(importGraph)
+	for ; depth > 0 && len(frontier) > 0; depth-- {
+		var level []*ingest.File
+		for _, pkg := range frontier {
+			level = append(level, pkgFiles[pkg]...)
+		}
+		frontier = nil
+		for pkg, deps := range parse(level) {
+			graph[pkg] = deps
+			for dep := range deps {
+				if !seen[dep] && pkgFiles[dep] != nil {
+					seen[dep] = true
+					frontier = append(frontier, dep)
+				}
+			}
 		}
 	}
+	return graph
+}
 
-	return result
+// mergeFiles returns files plus the entries of extra that it does not list.
+// Neither slice is modified: both may belong to the ingest cache.
+func mergeFiles(files, extra []*ingest.File) []*ingest.File {
+	listed := make(map[string]bool, len(files))
+	for _, f := range files {
+		listed[f.RelPath] = true
+	}
+	out := slices.Clip(files)
+	for _, f := range extra {
+		if !listed[f.RelPath] {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // renderGraph formats the import graph in the requested output format.
