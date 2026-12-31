@@ -88,7 +88,7 @@ func NewResearchGitHub(token string, owners []ResearchOwner, opts ...GitHubForge
 		a.groups[i] = append(a.groups[i], o.Login)
 	}
 	if missing {
-		a.notes = append(a.notes, "private search is off for owners without a token: set RESEARCH_GITHUB_TOKEN")
+		a.notes = append(a.notes, "private search is off for owners without a token: use owner=token or a shared research token")
 	}
 	g.research = a
 	if token != "" || len(a.owners) > 0 {

@@ -140,3 +140,32 @@ func TestLocalResearchDoesNotRunTheHelper(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, runs())
 }
+
+func TestResearchHelperUserIsNotToldToSetTheToken(t *testing.T) {
+	helper, _ := writeHelper(t, "exit 0")
+	for path, hints := range map[string]int{"": 1, helper: 0} {
+		env := map[string]string{"GITHUB_TOKEN": deadToken}
+		if path != "" {
+			env["RESEARCH_GITHUB_HELPER"] = path
+		}
+		f := &fakeGitHub{repoStatus: http.StatusForbidden}
+		_, out := f.research(t, env)
+		assert.Equal(t, hints, strings.Count(out, "set RESEARCH_GITHUB_TOKEN"), "helper %q: %s", path, out)
+	}
+}
+
+func TestResearchHelperStderrIsDropped(t *testing.T) {
+	const marker = "helper-diagnostic"
+	helper, runs := writeHelper(t, "echo "+marker+" >&2")
+	captured, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	require.NoError(t, err)
+	saved := os.Stderr
+	os.Stderr = captured
+	t.Cleanup(func() { os.Stderr = saved })
+	(&fakeGitHub{}).research(t, map[string]string{"RESEARCH_GITHUB_HELPER": helper})
+	written, err := os.ReadFile(captured.Name())
+	require.NoError(t, err)
+	require.NoError(t, captured.Close())
+	require.Equal(t, 1, runs())
+	assert.NotContains(t, string(written), marker)
+}

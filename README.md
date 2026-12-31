@@ -306,6 +306,7 @@ RESEARCH_GITHUB_PRIVATE_OWNERS=<same format as the variable>
 ```
 
 - If either of the two variables is set in the environment, even to an empty value, the helper is not run.
+- The helper must put a time limit on its own calls: on timeout only the helper process itself is stopped, not the processes it started.
 - If the helper fails, research runs anonymously and the report carries a warning with a short reason, never the helper's output. It fails if the path is not absolute, it cannot be run, it exits with an error, takes over 10 seconds, leaves its output open, prints over 64 KiB, prints any other line or a malformed owner list.
 
 ## Architecture
