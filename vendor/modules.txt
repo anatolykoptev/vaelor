@@ -1,7 +1,7 @@
 # github.com/LarsArtmann/gogenfilter/v3 v3.8.0
 ## explicit; go 1.27
 github.com/LarsArtmann/gogenfilter/v3
-# github.com/anatolykoptev/go-kit v0.97.28
+# github.com/anatolykoptev/go-kit v0.97.30
 ## explicit; go 1.27.3
 github.com/anatolykoptev/go-kit/cache
 github.com/anatolykoptev/go-kit/cli
@@ -30,10 +30,10 @@ github.com/anatolykoptev/go-mcpserver
 # github.com/beorn7/perks v1.0.1
 ## explicit; go 1.11
 github.com/beorn7/perks/quantile
-# github.com/bmatcuk/doublestar/v4 v4.10.7
+# github.com/bmatcuk/doublestar/v4 v4.10.9
 ## explicit; go 1.16
 github.com/bmatcuk/doublestar/v4
-# github.com/cenkalti/backoff/v7 v7.1.3
+# github.com/cenkalti/backoff/v7 v7.1.5
 ## explicit; go 1.23
 github.com/cenkalti/backoff/v7
 # github.com/cespare/xxhash/v2 v2.3.0
@@ -87,7 +87,7 @@ github.com/jackc/pgpassfile
 # github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761
 ## explicit; go 1.14
 github.com/jackc/pgservicefile
-# github.com/jackc/pgx/v5 v5.14.0
+# github.com/jackc/pgx/v5 v5.14.1
 ## explicit; go 1.25.0
 github.com/jackc/pgx/v5
 github.com/jackc/pgx/v5/internal/connstring
