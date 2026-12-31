@@ -2,17 +2,21 @@ package forge
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"golang.org/x/sync/errgroup"
 )
 
 const (
+	githubWebHost = "github.com"
 	// defaultContextResults caps how many top results get their Context
 	// populated when ContextResults is unset.
 	defaultContextResults = 5
@@ -30,6 +34,27 @@ func contentFingerprint(content string) uint64 {
 		h.Write([]byte{0})
 	}
 	return h.Sum64()
+}
+
+var fullCommit = regexp.MustCompile(`^([a-fA-F0-9]{40}|[a-fA-F0-9]{64})$`)
+
+// IsCommitSHA accepts full Git object IDs in either repository format.
+// A pinned read must also compare the full ID returned by the repository.
+func IsCommitSHA(s string) bool { return fullCommit.MatchString(s) }
+
+// The SHA in a code-search item identifies the blob. Only the canonical
+// file permalink can identify the commit that the snippet came from.
+func searchCommit(raw, repo, file string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host != githubWebHost || u.User != nil {
+		return ""
+	}
+	tail, ok := strings.CutPrefix(u.Path, "/"+repo+"/blob/")
+	sha, path, found := strings.Cut(tail, "/")
+	if !ok || !found || path != file || !IsCommitSHA(sha) {
+		return ""
+	}
+	return sha
 }
 
 // expandCodeSearchContext fetches the full file for the top results and
@@ -53,7 +78,7 @@ func (g *GitHubForge) expandCodeSearchContext(ctx context.Context, results []Cod
 	for i := 0; i < limit; i++ {
 		r := &results[i]
 		grp.Go(func() error {
-			content, err := g.fetchRepoFileContent(ctx, r.Repo, r.Path)
+			content, err := g.FileAtCommit(ctx, r.Repo, r.Commit, r.Path)
 			if err != nil || content == "" {
 				return nil
 			}
@@ -62,7 +87,7 @@ func (g *GitHubForge) expandCodeSearchContext(ctx context.Context, results []Cod
 				return nil
 			}
 			if isMarkdownSearchPath(r.Path) {
-				win = sanitizeSearchFragment(win, nil, append(terms, r.Matched...))
+				win = sanitizeSearchFragment(win, nil, append(terms[:len(terms):len(terms)], r.Matched...))
 			}
 			r.Context, r.ContextStart = win, start
 			return nil
@@ -71,11 +96,19 @@ func (g *GitHubForge) expandCodeSearchContext(ctx context.Context, results []Cod
 	_ = grp.Wait()
 }
 
-// fetchRepoFileContent returns the raw file content of repo/path on the
-// default branch. Returns "" (not an error) when the file is gone.
-func (g *GitHubForge) fetchRepoFileContent(ctx context.Context, repo, filePath string) (string, error) {
-	apiURL := fmt.Sprintf("%s/repos/%s/contents/%s", g.apiBase, repo, escapeContentPath(filePath))
+// FileAtCommit reads a bounded source file at exactly the supplied revision.
+// An unknown revision never falls back to the default branch.
+func (g *GitHubForge) FileAtCommit(ctx context.Context, repo, commit, filePath string) (string, error) {
+	if !IsCommitSHA(commit) || !validSourceRepo(repo) || !fs.ValidPath(filePath) || filePath == "." || strings.ContainsAny(filePath, "\\\x00") {
+		return "", errors.New("invalid GitHub source coordinates")
+	}
+	apiURL := fmt.Sprintf("%s/repos/%s/contents/%s?ref=%s", g.apiBase, repo, escapeContentPath(filePath), commit)
 
+	// Only the credential-free client uses the public raw host. Normal
+	// authenticated GitHub API clients keep their original contents route.
+	if g.rawBase != "" {
+		apiURL = g.rawBase + "/" + repo + "/" + commit + "/" + escapeContentPath(filePath)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
 		return "", fmt.Errorf("build contents request: %w", err)
@@ -83,23 +116,22 @@ func (g *GitHubForge) fetchRepoFileContent(ctx context.Context, repo, filePath s
 	req.Header.Set(ghHeaderAccept, ghMediaTypeRaw)
 	req.Header.Set(ghHeaderAPIVersion, ghAPIVersion)
 
-	resp, err := g.doGitHubRequest(ctx, req)
+	resp, err := g.doGitHubRequestLimited(ctx, req, maxContextFileBytes)
 	if err != nil {
 		return "", err
 	}
-	defer func() {
-		_, _ = io.Copy(io.Discard, resp.Body)
-		_ = resp.Body.Close()
-	}()
+	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxContextFileBytes+1))
+	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return "", fmt.Errorf("read contents response: %w", err)
 	}
-	if len(body) > maxContextFileBytes {
-		return "", nil
-	}
 	return string(body), nil
+}
+
+func validSourceRepo(repo string) bool {
+	slug, err := NormalizeGitHubRepo(repo)
+	return err == nil && slug == repo && fs.ValidPath(repo)
 }
 
 // escapeContentPath escapes a repo file path for use in a contents URL,

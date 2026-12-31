@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -13,6 +14,27 @@ func newTestGitHubForge(t *testing.T, mux *http.ServeMux) *GitHubForge {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return newGitHubForgeWithBase("test-token", AppConfig{}, srv.URL)
+}
+
+// fixtureTransport runs the same HTTP handlers without opening a listener.
+// Only the client under test uses it. Other parallel requests are unaffected.
+type fixtureTransport struct{ http.Handler }
+
+func (h fixtureTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		defer req.Body.Close()
+	}
+	recorder := httptest.NewRecorder()
+	h.ServeHTTP(recorder, req)
+	resp := recorder.Result()
+	resp.Request = req
+	return resp, nil
+}
+
+func fixtureForge(handler http.Handler, opts ...GitHubForgeOption) *GitHubForge {
+	g := newGitHubForgeWithBase("", AppConfig{}, "https://api.github.test", opts...)
+	g.http.Transport = fixtureTransport{handler}
+	return g
 }
 
 func TestGitHubForgeKind(t *testing.T) {
@@ -192,6 +214,7 @@ func TestGitHubSearchRepos(t *testing.T) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
+			"incomplete_results": true,
 			"items": []map[string]any{
 				{
 					"full_name":        "foo/bar",
@@ -208,10 +231,14 @@ func TestGitHubSearchRepos(t *testing.T) {
 	})
 
 	g := newTestGitHubForge(t, mux)
-	results, err := g.SearchRepos(context.Background(), "golang cli", "stars")
+	page, err := g.SearchRepos(context.Background(), "golang cli", "stars")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
+	if !page.Incomplete {
+		t.Error("GitHub partial page treated as complete")
+	}
+	results := page.Results
 	if len(results) != 1 {
 		t.Fatalf("len(results) = %d, want 1", len(results))
 	}
@@ -362,5 +389,113 @@ func TestAppConfigIsConfigured(t *testing.T) {
 				t.Errorf("IsConfigured() = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestGitHubSourceRejectsChangedRevision(t *testing.T) {
+	t.Parallel()
+	sha, tree := strings.Repeat("1", 40), strings.Repeat("2", 40)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/demo/repo/commits", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[{"sha":"` + sha + `","commit":{"tree":{"sha":"` + tree + `"}}}]`))
+	})
+	mux.HandleFunc("GET /repos/demo/repo/git/trees/"+tree, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"sha":"` + sha + `","tree":[]}`))
+	})
+	g := fixtureForge(mux)
+	for _, ref := range []string{"", sha, tree, "main", "abc123"} {
+		if _, err := g.SourceTree(t.Context(), "demo/repo", ref); err == nil {
+			t.Fatalf("accepted wrong commit or tree for %q", ref)
+		}
+	}
+}
+
+func TestPublicGitHubRawFileIsPinnedAndBounded(t *testing.T) {
+	t.Parallel()
+	sha := strings.Repeat("7", 40)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /demo/lib/"+sha+"/src/hello%20world.go", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("public reads should not include credentials")
+		}
+		_, _ = w.Write([]byte("package src"))
+	})
+	mux.HandleFunc("GET /demo/lib/"+sha+"/extra.go", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/other-ref", http.StatusFound)
+	})
+	mux.HandleFunc("GET /other-ref", func(http.ResponseWriter, *http.Request) { t.Error("unexpected redirect") })
+	g := NewPublicGitHub()
+	g.http.Transport = fixtureTransport{mux}
+	if data, err := g.FileAtCommit(t.Context(), "demo/lib", sha, "src/hello world.go"); err != nil || data != "package src" {
+		t.Fatalf("read pinned file %q: %v", data, err)
+	}
+	for _, file := range []string{"extra.go", "../other.go", "/abs.go", "a/../b.go", "a\\b.go"} {
+		if _, err := g.FileAtCommit(t.Context(), "demo/lib", sha, file); err == nil {
+			t.Errorf("accepted %q", file)
+		}
+	}
+	body := strings.NewReader(strings.Repeat("z", 100))
+	if _, err := readGitHubBody(body, 5); err == nil || body.Len() != 94 {
+		t.Fatal("read past the first oversize byte")
+	}
+	if b, err := readGitHubBody(strings.NewReader("12345"), 5); err != nil || string(b) != "12345" {
+		t.Fatal("rejected exact limit")
+	}
+}
+
+func TestGitHubSourceObjectFormats(t *testing.T) {
+	t.Parallel()
+	for _, n := range []int{40, 64} {
+		commit, tree := strings.Repeat("a", n), strings.Repeat("2", n)
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /repos/demo/repo/commits", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`[{"sha":"` + commit + `","commit":{"tree":{"sha":"` + tree + `"}}}]`))
+		})
+		mux.HandleFunc("GET /repos/demo/repo/git/trees/"+tree, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"sha":"` + tree + `","tree":[]}`))
+		})
+		mux.HandleFunc("GET /demo/repo/"+commit+"/work.go", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte("package work"))
+		})
+		g := NewPublicGitHub()
+		g.http.Transport = fixtureTransport{mux}
+		for _, pin := range []string{"", commit} {
+			got, err := g.SourceTree(t.Context(), "demo/repo", pin)
+			if err != nil || got.Commit != commit {
+				t.Fatalf("lost a full %d-character revision: %v %v", n, got, err)
+			}
+		}
+		if _, err := g.SourceTree(t.Context(), "demo/repo", tree); err == nil {
+			t.Fatal("accepted a different revision")
+		}
+		if src, err := g.FileAtCommit(t.Context(), "demo/repo", commit, "work.go"); err != nil || src != "package work" {
+			t.Fatalf("lost pinned source for %d characters: %q %v", n, src, err)
+		}
+		for _, invalid := range []string{commit[:n-1], commit + "a", commit[:n-1] + "x", "refs/heads/main"} {
+			if IsCommitSHA(invalid) {
+				t.Fatalf("accepted a non-object ID: %q", invalid)
+			}
+		}
+	}
+}
+
+func TestGitHubSourceRejectsMixedObjectFormats(t *testing.T) {
+	t.Parallel()
+	commit, tree := strings.Repeat("a", 64), strings.Repeat("b", 40)
+	mux := http.NewServeMux()
+	var resolved bool
+	mux.HandleFunc("GET /repos/demo/repo/commits", func(w http.ResponseWriter, r *http.Request) {
+		resolved = r.URL.Query().Get("sha") == commit
+		_, _ = w.Write([]byte(`[{"sha":"` + commit + `","commit":{"tree":{"sha":"` + tree + `"}}}]`))
+	})
+	mux.HandleFunc("GET /repos/demo/repo/git/trees/"+tree, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("read a tree in another object format")
+		_, _ = w.Write([]byte(`{"sha":"` + tree + `","tree":[]}`))
+	})
+	if _, err := fixtureForge(mux).SourceTree(t.Context(), "demo/repo", commit); err == nil {
+		t.Fatal("accepted a tree in a different object format")
+	}
+	if !resolved {
+		t.Fatal("rejected a valid pin before inspecting the commit and tree IDs")
 	}
 }

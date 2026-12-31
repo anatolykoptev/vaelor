@@ -34,9 +34,10 @@ func TextHash(text string) uint64 {
 // for per-repo metrics (implementsEdgesTotal, etc.) and as the AGE graph name.
 // Shared between codegraph.GraphNameFor and callgraph.extractGoImplements so
 // both produce the same key for the same repo without a cross-package import.
+// A ref-specific clone keys as its repository (see TrimCloneRef).
 func RepoKey(repoPath string) string {
 	h := fnv.New32a()
-	h.Write([]byte(repoPath))
+	h.Write([]byte(TrimCloneRef(repoPath)))
 	var buf [4]byte
 	binary.BigEndian.PutUint32(buf[:], h.Sum32())
 	return "code_" + hex.EncodeToString(buf[:])

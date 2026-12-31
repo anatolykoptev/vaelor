@@ -12,6 +12,7 @@ import (
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
 	"github.com/anatolykoptev/vaelor/internal/compare"
 	"github.com/anatolykoptev/vaelor/internal/ingest"
+	"github.com/anatolykoptev/vaelor/internal/oxcodes"
 	"github.com/anatolykoptev/vaelor/internal/parser"
 )
 
@@ -35,6 +36,9 @@ type Input struct {
 	Root     string
 	Language string
 	Focus    string
+
+	// OxCodes, when set, runs dead_code's string-reference pass.
+	OxCodes *oxcodes.Client
 
 	// BuildCallGraph is an optional seam for the repo call-graph builder.
 	// nil uses callgraph.BuildFromRepo. Tool handlers inject their own seam so
@@ -159,7 +163,7 @@ func Run(ctx context.Context, input Input) (*Result, error) {
 
 	callCounts := countIncomingCalls(cg)
 	topSymbols := buildTopSymbols(cg.Symbols, callCounts, input.Root)
-	dcSummary := buildDeadCodeSummary(cg)
+	dcSummary := buildDeadCodeSummary(ctx, cg, input)
 	langStats := buildLanguageStats(ir.Files)
 	packages := buildPackageList(ir.Files, input.Root)
 	depHL := buildDepHighlights(ir.Files, pr.imports, input.Root)

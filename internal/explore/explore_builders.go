@@ -1,6 +1,7 @@
 package explore
 
 import (
+	"context"
 	"path/filepath"
 	"sort"
 
@@ -12,10 +13,8 @@ import (
 )
 
 // buildDeadCodeSummary runs dead code analysis and returns a compact summary.
-func buildDeadCodeSummary(cg *callgraph.CallGraph) *DeadCodeSummary {
-	dcResult := deadcode.Analyze(cg, deadcode.Options{
-		Relationships: cg.TypeRels,
-	})
+func buildDeadCodeSummary(ctx context.Context, cg *callgraph.CallGraph, input Input) *DeadCodeSummary {
+	dcResult := deadcode.Analyze(cg, deadcode.RepoOptions(ctx, cg, input.Root, input.Language, input.OxCodes))
 	if dcResult.DeadCount == 0 {
 		return nil
 	}

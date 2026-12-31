@@ -23,16 +23,15 @@ type rubyHandler struct {
 var rubyLang = &rubyHandler{}
 
 func init() {
-	lang := ruby.GetLanguage()
-	rubyLang.parserBase = parserBase{
-		lang: "ruby",
-		caps: Capabilities{
+	rubyLang.parserBase = newParserBase("ruby", func() Capabilities {
+		lang := ruby.GetLanguage()
+		return Capabilities{
 			SitterLanguage: lang,
 			TagsQuery:      mustCompileQuery(rubyQueryBytes, lang, "ruby.scm"),
 			CallsQuery:     mustCompileQuery(rubyCallsQueryBytes, lang, "ruby_calls.scm"),
 			MapCapture:     rubyLang.MapCapture,
-		},
-	}
+		}
+	})
 	registerHandler(rubyLang)
 }
 

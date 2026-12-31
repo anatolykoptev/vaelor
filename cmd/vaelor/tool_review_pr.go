@@ -143,23 +143,8 @@ func handleReviewPR(ctx context.Context, input ReviewPRInput, deps analyze.Deps,
 	// Enrich changed symbols with graph signals (community_move / high_surprise).
 	review.ApplyGraphFlags(ctx, deps.Graph, root, result.ChangedSymbols, nil)
 
-	// Annotate removed symbols with dead_code_score when available.
-	if graphStore != nil {
-		for i := range result.ChangedSymbols {
-			s := &result.ChangedSymbols[i]
-			if s.ChangeType != review.ChangeRemoved {
-				continue
-			}
-			if s.Symbol == nil {
-				continue
-			}
-			score, ok := graphStore.LoadDeadCodeScore(ctx, root, s.Symbol.Name, s.Symbol.File)
-			if ok && score > 0.25 {
-				s.DeadCodeScore = score
-				s.DeadCodeNote = fmt.Sprintf("CE dead-code probability %.0f%% - likely safe to remove", float64(score)*100)
-			}
-		}
-	}
+	// Scores belong to the indexed checkout (root), not the temporary PR tree.
+	annotateDeltaRemovals(ctx, root, graphStore, result)
 
 	if dryRun {
 		return reviewPRDryRun(ctx, input, deps, result)

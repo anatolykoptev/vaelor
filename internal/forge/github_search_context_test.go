@@ -73,7 +73,7 @@ func TestSearchCode_ContextExpansion(t *testing.T) {
 			"items": []map[string]any{
 				{
 					"name": "f.go", "path": "src/f.go",
-					"html_url":   "https://github.com/o/r/blob/main/src/f.go",
+					"html_url":   "https://github.com/o/r/blob/0123456789abcdef0123456789abcdef01234567/src/f.go",
 					"repository": map[string]any{"full_name": "o/r"},
 					"text_matches": []map[string]any{
 						{"fragment": frag, "matches": []map[string]any{{"text": "target", "indices": []int{5, 11}}}},
@@ -122,7 +122,7 @@ func TestSearchCode_ContextLocateByMatchedTerm(t *testing.T) {
 			"items": []map[string]any{
 				{
 					"name": "f.go", "path": "f.go",
-					"html_url":   "https://github.com/o/r/blob/main/f.go",
+					"html_url":   "https://github.com/o/r/blob/0123456789abcdef0123456789abcdef01234567/f.go",
 					"repository": map[string]any{"full_name": "o/r"},
 					"text_matches": []map[string]any{
 						{"fragment": "different rendering", "matches": []map[string]any{{"text": "needle-matched", "indices": []int{0, 14}}}},
@@ -167,5 +167,54 @@ func TestBuildGitHubCodeSearchQuery_ExcludePaths(t *testing.T) {
 	// Invalid char rejected.
 	if _, err := buildGitHubCodeSearchQuery("func", nil, nil, nil, "", []string{"foo;rm -rf"}); err == nil {
 		t.Error("expected error for invalid exclude path")
+	}
+}
+
+// A mutable ref, blob ID or another engine's hit cannot pin a REST snippet.
+func TestSearchCode_PinnedContext(t *testing.T) {
+	t.Parallel()
+	const pinned = "0123456789abcdef0123456789abcdef01234567"
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /search/code", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"items": []map[string]any{
+				{"name": "x.go", "path": "a b/x.go", "sha": strings.Repeat("c", 40),
+					"html_url":     "https://github.com/o/r/blob/" + pinned + "/a%20b/x.go",
+					"repository":   map[string]any{"full_name": "o/r"},
+					"text_matches": []map[string]any{{"fragment": "func target() {}"}}},
+				{"name": "z.go", "path": "z.go", "html_url": "https://github.com/o/r/blob/main/z.go",
+					"repository":   map[string]any{"full_name": "o/r"},
+					"text_matches": []map[string]any{{"fragment": "func target2() {}"}}},
+			},
+		})
+	})
+	mux.HandleFunc("GET /repos/o/r/contents/{path...}", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("ref") != pinned || r.PathValue("path") != "a b/x.go" {
+			t.Errorf("unpinned or misdirected fetch: %s", r.URL)
+			return
+		}
+		_, _ = w.Write([]byte("package p\nfunc target() {}\n"))
+	})
+	res, err := fixtureForge(mux).SearchCode(t.Context(), "target", nil, SearchCodeOptions{ContextLines: 1})
+	if err != nil || len(res.Results) != 2 {
+		t.Fatalf("search: %+v, %v", res, err)
+	}
+	a, b := res.Results[0], res.Results[1]
+	if a.Commit != pinned || a.ContextStart != 1 || !strings.Contains(a.Context, "func target()") || b.Commit != "" || b.Context != "" {
+		t.Fatalf("revision mismatch: %+v", res)
+	}
+}
+
+func TestSearchCode_DoesNotSpliceRevisions(t *testing.T) {
+	t.Parallel()
+	a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	for _, other := range []string{b, "", a} {
+		first := CodeResult{Repo: "o/r", Path: "x.go", Commit: a, Content: "func entry()", Context: "entry at first revision", Engine: "github"}
+		next := CodeResult{Repo: first.Repo, Path: first.Path, Commit: other, Content: first.Content, Engine: "sourcegraph", Lines: []int{9}, Stars: 14}
+		res := mergeCodeSearchExtras(CodeSearchResult{Results: []CodeResult{first}}, []CodeResult{next}, 2)
+		r := res.Results[0]
+		if r.Commit != a || r.Context != first.Context || (len(r.Lines) > 0) != (other == a) {
+			t.Errorf("imported metadata from %q: %+v", other, r)
+		}
 	}
 }

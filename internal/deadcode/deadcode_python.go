@@ -28,6 +28,7 @@ var pythonDunderMethods = map[string]bool{
 	"__missing__": true, "__reduce__": true, "__reduce_ex__": true,
 	"__copy__": true, "__deepcopy__": true,
 	"__await__": true, "__sizeof__": true,
+	"__post_init__": true, // called by the dataclass-generated __init__
 }
 
 // isPythonFrameworkEntryPoint returns true if a Python symbol has decorators

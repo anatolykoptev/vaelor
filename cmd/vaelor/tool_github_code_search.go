@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
 	"github.com/anatolykoptev/vaelor/internal/forge"
+	"github.com/anatolykoptev/vaelor/internal/mcpmeta"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -55,6 +57,7 @@ type githubCodeSearchOutput struct {
 	Query             string                   `json:"query"`
 	Count             int                      `json:"count"`
 	Total             int                      `json:"total"`
+	TotalKnown        bool                     `json:"total_known"`
 	IncompleteResults bool                     `json:"incomplete_results"`
 	Results           []githubCodeSearchResult `json:"results"`
 }
@@ -71,6 +74,7 @@ func registerGithubCodeSearch(server *mcp.Server, _ Config, deps analyze.Deps) {
 			"those are broader searches that rank pages and findings, this matches code with GitHub search syntax. " +
 			"Also prefer it over `web_url_read` when you have a GitHub search URL. " +
 			"Supports GitHub search syntax: 'func resize language:python', 'className path:src/'. " +
+			"total is always a number; total_known=false means it counts observed result rows before output trimming, not a verified provider total. " +
 			"Requires GITHUB_TOKEN for higher rate limits.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input GithubCodeSearchInput) (*mcp.CallToolResult, error) {
 		return handleGithubCodeSearch(ctx, input, deps)
@@ -129,14 +133,23 @@ func handleGithubCodeSearch(ctx context.Context, input GithubCodeSearchInput, de
 		return errResult(msg), nil
 	}
 
+	return codeSearchJSON(ctx, result), nil
+}
+
+func codeSearchJSON(ctx context.Context, result forge.CodeSearchResult) *mcp.CallToolResult {
 	out := githubCodeSearchOutput{
-		Query:             result.Query,
-		Count:             len(result.Results),
-		Total:             result.Total,
-		IncompleteResults: result.Incomplete,
-		Results:           make([]githubCodeSearchResult, 0, len(result.Results)),
+		Query:   result.Query,
+		Results: make([]githubCodeSearchResult, 0, len(result.Results)),
 	}
 
+	// Preserve the v1.85 numeric total contract. A partial page may have no
+	// provider total; fallback engines can add hits beyond that count.
+	// In either case report a lower bound, not a fabricated exact total.
+	out.TotalKnown = result.TotalKnown && !result.Incomplete && result.Total >= len(result.Results)
+	out.Total = len(result.Results)
+	if out.TotalKnown {
+		out.Total = result.Total
+	}
 	for _, r := range result.Results {
 		out.Results = append(out.Results, githubCodeSearchResult{
 			Path:         r.Path,
@@ -153,5 +166,35 @@ func handleGithubCodeSearch(ctx context.Context, input GithubCodeSearchInput, de
 		})
 	}
 
-	return jsonMarshalResult(out), nil
+	rows := out.Results
+	return searchDocument(ctx, len(rows), func(n int) any {
+		out.Results = rows[:n]
+		out.Count = n
+		out.IncompleteResults = result.Incomplete || !out.TotalKnown || n < len(rows) || out.Total > n
+		return out
+	})
+}
+
+// searchDocument fits a prefix of complete results after JSON escaping.
+// The MCP wrapper can now attach provenance without modifying the document.
+func searchDocument(ctx context.Context, count int, document func(int) any) *mcp.CallToolResult {
+	var best []byte
+	low, high := min(count, 1), count
+	for n := count; low <= high; n = low + (high-low)/2 {
+		data, err := json.Marshal(document(n))
+		if err != nil {
+			return errResult(fmt.Sprintf("marshal: %s", err))
+		}
+		if len(data) > mcpmeta.DefaultBudget {
+			high = n - 1
+			continue
+		}
+		best = data
+		low = n + 1
+	}
+	if best == nil {
+		return errResult("search document exceeds the output budget, narrow the query or request fewer context lines")
+	}
+	declareJSONDocument(ctx)
+	return textResult(string(best))
 }

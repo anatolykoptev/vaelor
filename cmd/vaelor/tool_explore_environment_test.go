@@ -20,7 +20,7 @@ func TestBuildExploreOutput_EnvironmentField_PresentWithManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	out, err := buildExploreOutput(t.Context(), root, ExploreInput{})
+	out, err := buildExploreOutput(t.Context(), root, ExploreInput{}, nil)
 	if err != nil {
 		t.Fatalf("buildExploreOutput: %v", err)
 	}
@@ -70,7 +70,7 @@ func TestBuildExploreOutput_EnvironmentField_OmittedWithoutManifest(t *testing.T
 		t.Fatal(err)
 	}
 
-	out, err := buildExploreOutput(t.Context(), root, ExploreInput{})
+	out, err := buildExploreOutput(t.Context(), root, ExploreInput{}, nil)
 	if err != nil {
 		t.Fatalf("buildExploreOutput: %v", err)
 	}

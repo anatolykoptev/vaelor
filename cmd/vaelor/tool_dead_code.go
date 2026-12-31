@@ -130,15 +130,9 @@ func handleDeadCode(ctx context.Context, input DeadCodeInput, deps analyze.Deps,
 		return errResult(fmt.Sprintf("build call graph: %s", err)), nil
 	}
 
-	result := deadcode.Analyze(cg, deadcode.Options{
-		IncludeExported: input.IncludeExported,
-		HookCallbacks:   cg.HookCallbacks,
-		Relationships:   cg.TypeRels,
-		OxCodes:         deps.OxCodes,
-		Root:            root,
-		Language:        input.Language,
-		Ctx:             ctx,
-	})
+	opts := deadcode.RepoOptions(ctx, cg, root, input.Language, deps.OxCodes)
+	opts.IncludeExported = input.IncludeExported
+	result := deadcode.Analyze(cg, opts)
 
 	// Convert dead symbols to XML structs.
 	symbols := make([]xmlDeadSymbol, len(result.DeadSymbols))
@@ -160,9 +154,8 @@ func handleDeadCode(ctx context.Context, input DeadCodeInput, deps analyze.Deps,
 
 	// Enrich with pre-computed CE scores from AGE graph.
 	if store != nil {
-		repoKey := codegraph.GraphNameFor(root)
 		for i := range symbols {
-			if score, ok := store.LoadDeadCodeScore(ctx, repoKey, symbols[i].Name, symbols[i].File); ok {
+			if score, ok := store.LoadDeadCodeScore(ctx, root, symbols[i].Name, symbols[i].File); ok {
 				symbols[i].CEScore = score
 			}
 		}

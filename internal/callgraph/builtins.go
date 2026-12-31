@@ -69,10 +69,10 @@ var jsBuiltinCallNames = map[string]bool{
 	"require": true, "queueMicrotask": true,
 }
 
-// isBuiltinCallName reports whether an unqualified call `name(...)` in a
+// IsBuiltinCallName reports whether an unqualified call `name(...)` in a
 // file of language lang refers to a language builtin/type conversion
 // rather than any project symbol.
-func isBuiltinCallName(lang, name string) bool {
+func IsBuiltinCallName(lang, name string) bool {
 	set, ok := builtinCallNames[lang]
 	return ok && set[name]
 }

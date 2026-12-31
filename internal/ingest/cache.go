@@ -329,7 +329,7 @@ func ResetCache() {
 // The walk reuses ingest's defaultIgnoreDirs (#592 review MAJOR perf fix):
 // node_modules/vendor/target/etc. are skipped so vendored files neither drive
 // source-graph freshness nor get opened+read on every AGE tool call. We check
-// defaultIgnoreDirs directly rather than shouldIgnoreDir to avoid inflating
+// ignoredDirectory rather than shouldIgnoreDir to avoid inflating
 // the vaelor_ingest_skipped_dirs_total counter on every freshness walk — that
 // metric tracks the ingest indexer, not the cache-freshness path.
 func RepoContentHash(root string) string {
@@ -395,7 +395,7 @@ type hashEntry struct {
 }
 
 // collectHashEntries walks root the way RepoContentHash always has — hidden
-// names and defaultIgnoreDirs skipped, depth capped — and returns every file
+// names and output folders skipped, depth capped — and returns every file
 // with its relative path and size, digests still unset.
 func collectHashEntries(root string) []hashEntry {
 	var entries []hashEntry
@@ -403,7 +403,12 @@ func collectHashEntries(root string) []hashEntry {
 	var walk func(string, int)
 	walk = func(current string, depth int) {
 		if depth > contentHashMaxDepth {
-			return
+			// JVM package hierarchies routinely exceed the ordinary cache
+			// limit. Track source changes as far down as the ingest walk.
+			rel, err := filepath.Rel(root, current)
+			if err != nil || depth > maxWalkDepth || !inJVMSourceSet(rel) {
+				return
+			}
 		}
 		des, err := os.ReadDir(current)
 		if err != nil {
@@ -418,9 +423,12 @@ func collectHashEntries(root string) []hashEntry {
 			if de.IsDir() {
 				// Skip ignore-dirs (node_modules, vendor, target, …) so
 				// vendored files don't drive source-graph freshness.
-				if !defaultIgnoreDirs[name] {
-					walk(full, depth+1)
+				if defaultIgnoreDirs[name] {
+					if rel, err := filepath.Rel(root, full); err != nil || ignoredDirectory(rel) {
+						continue
+					}
 				}
+				walk(full, depth+1)
 				continue
 			}
 			if rel, err := filepath.Rel(root, full); err == nil {

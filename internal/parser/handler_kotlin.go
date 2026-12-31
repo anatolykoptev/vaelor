@@ -26,17 +26,16 @@ type kotlinHandler struct {
 var kotlinLang = &kotlinHandler{}
 
 func init() {
-	lang := kotlin.GetLanguage()
-	kotlinLang.parserBase = parserBase{
-		lang: "kotlin",
-		caps: Capabilities{
+	kotlinLang.parserBase = newParserBase("kotlin", func() Capabilities {
+		lang := kotlin.GetLanguage()
+		return Capabilities{
 			SitterLanguage:     lang,
 			TagsQuery:          mustCompileQuery(kotlinQueryBytes, lang, "kotlin.scm"),
 			CallsQuery:         mustCompileQuery(kotlinCallsQueryBytes, lang, "kotlin_calls.scm"),
 			RelationshipsQuery: mustCompileQuery(kotlinRelsQueryBytes, lang, "kotlin_rels.scm"),
 			MapCapture:         kotlinLang.MapCapture,
-		},
-	}
+		}
+	})
 	registerHandler(kotlinLang)
 }
 

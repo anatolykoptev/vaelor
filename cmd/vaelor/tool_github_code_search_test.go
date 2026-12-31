@@ -25,8 +25,9 @@ func (f *fakeGitHubCodeSearchForge) FetchREADME(ctx context.Context, slug string
 
 func (f *fakeGitHubCodeSearchForge) SearchCode(ctx context.Context, query string, repos []string, opts ...forge.SearchCodeOptions) (forge.CodeSearchResult, error) {
 	return forge.CodeSearchResult{
-		Query: query,
-		Total: 1,
+		Query:      query,
+		Total:      1,
+		TotalKnown: true,
 		Results: []forge.CodeResult{
 			{
 				Name:    "main.go",
@@ -43,8 +44,8 @@ func (f *fakeGitHubCodeSearchForge) SearchIssues(ctx context.Context, query stri
 	return nil, nil
 }
 
-func (f *fakeGitHubCodeSearchForge) SearchRepos(ctx context.Context, query, sort string) ([]forge.RepoSearchResult, error) {
-	return nil, nil
+func (f *fakeGitHubCodeSearchForge) SearchRepos(ctx context.Context, query, sort string) (forge.RepoSearchPage, error) {
+	return forge.RepoSearchPage{}, nil
 }
 
 func TestHandleGithubCodeSearch(t *testing.T) {

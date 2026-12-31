@@ -27,17 +27,16 @@ type cppHandler struct {
 var cppLang = &cppHandler{}
 
 func init() {
-	lang := cpp.GetLanguage()
-	cppLang.parserBase = parserBase{
-		lang: "cpp",
-		caps: Capabilities{
+	cppLang.parserBase = newParserBase("cpp", func() Capabilities {
+		lang := cpp.GetLanguage()
+		return Capabilities{
 			SitterLanguage:     lang,
 			TagsQuery:          mustCompileQuery(cppQueryBytes, lang, "cpp.scm"),
 			CallsQuery:         mustCompileQuery(cppCallsQueryBytes, lang, "cpp_calls.scm"),
 			RelationshipsQuery: mustCompileQuery(cppRelsQueryBytes, lang, "cpp_rels.scm"),
 			MapCapture:         cppLang.MapCapture,
-		},
-	}
+		}
+	})
 	registerHandler(cppLang)
 }
 
