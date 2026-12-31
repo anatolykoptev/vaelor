@@ -44,87 +44,77 @@ func defaultRetryConfig() RetryConfig {
 // handling. It consumes the response body on success and returns a response
 // whose Body can be read by the caller. The body is closed on error paths.
 func (g *GitHubForge) doGitHubRequest(ctx context.Context, req *http.Request) (*http.Response, error) {
+	return g.doGitHubRequestLimited(ctx, req, 0)
+}
+
+// Limit the first read, before retries buffer the response in memory.
+func readGitHubBody(body io.Reader, limit int64) ([]byte, error) {
+	if limit <= 0 {
+		return io.ReadAll(body)
+	}
+	data, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if int64(len(data)) > limit {
+		return nil, errors.New("GitHub response exceeds size limit")
+	}
+	return data, err
+}
+
+func (g *GitHubForge) doGitHubRequestLimited(ctx context.Context, req *http.Request, limit int64) (*http.Response, error) {
 	cfg := defaultRetryConfig()
 	backoff := cfg.InitialWait
-	baseReq := req
-
 	for attempt := 0; attempt <= cfg.MaxRetries; attempt++ {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		resp, wait, err := g.githubAttempt(ctx, req, limit, backoff, attempt == cfg.MaxRetries)
+		if resp != nil || err != nil {
+			return resp, err
+		}
+		if err := waitOrDone(ctx, wait); err != nil {
+			return nil, err
+		}
+		backoff = nextBackoff(backoff, cfg)
+	}
+	return nil, errors.New("github request: max retries exceeded")
+}
 
-		attemptCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		req := baseReq.WithContext(attemptCtx)
-		resp, err := g.http.Do(req)
+// A nil response and a nil error mean retry after the returned delay.
+// Finish reading and close the response before cancelling this attempt.
+func (g *GitHubForge) githubAttempt(ctx context.Context, req *http.Request, limit int64, backoff time.Duration, last bool) (*http.Response, time.Duration, error) {
+	const timeout = 15 * time.Second
+	attemptCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	resp, err := g.http.Do(req.WithContext(attemptCtx))
+	if err != nil {
+		if last || !isRetryableError(err) {
+			return nil, 0, err
+		}
+		return nil, backoff, nil
+	}
+	if resp.StatusCode == http.StatusOK {
+		body, err := readGitHubBody(resp.Body, limit)
+		_ = resp.Body.Close()
 		if err != nil {
-			cancel()
-			if attempt == cfg.MaxRetries || !isRetryableError(err) {
-				return nil, err
-			}
-			if err := waitOrDone(ctx, backoff); err != nil {
-				return nil, err
-			}
-			backoff = nextBackoff(backoff, cfg)
-			continue
+			return nil, 0, err
 		}
-
-		if resp.StatusCode == http.StatusOK {
-			body, err := io.ReadAll(resp.Body)
-			_ = resp.Body.Close()
-			cancel()
-			if err != nil {
-				return nil, err
-			}
-			resp.Body = io.NopCloser(bytes.NewReader(body))
-			return resp, nil
-		}
-
-		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
-			wait, ok := githubRateLimitWait(resp)
-			if ok {
-				_ = resp.Body.Close()
-				if wait > maxRateLimitWait {
-					cancel()
-					return nil, githubRateLimitError(resp)
-				}
-				if wait < 0 {
-					wait = 0
-				}
-				cancel()
-				if wait > 0 {
-					if err := waitOrDone(ctx, wait); err != nil {
-						return nil, err
-					}
-				}
-				continue
-			}
-			// 403 without rate-limit headers is a hard failure.
-			if resp.StatusCode == http.StatusForbidden {
-				cancel()
-				return nil, newGitHubAPIError(resp, "github request")
-			}
-			// 429 without rate-limit headers falls through to generic retry.
-		}
-
-		if isRetryableStatus(resp.StatusCode) {
-			if attempt == cfg.MaxRetries {
-				cancel()
-				return nil, newGitHubAPIError(resp, "github request")
-			}
-			_ = resp.Body.Close()
-			cancel()
-			if err := waitOrDone(ctx, backoff); err != nil {
-				return nil, err
-			}
-			backoff = nextBackoff(backoff, cfg)
-			continue
-		}
-
-		cancel()
-		return nil, newGitHubAPIError(resp, "github request")
+		resp.Body = io.NopCloser(bytes.NewReader(body))
+		return resp, 0, nil
 	}
 
-	return nil, fmt.Errorf("github request: max retries exceeded")
+	if isGitHubLimitStatus(resp.StatusCode) {
+		if wait, ok := githubRateLimitWait(resp); ok {
+			_ = resp.Body.Close()
+			if last || wait > maxRateLimitWait {
+				return nil, 0, githubRateLimitError(resp)
+			}
+			return nil, max(0, wait), nil
+		}
+	}
+	if !last && isRetryableStatus(resp.StatusCode) {
+		_ = resp.Body.Close()
+		return nil, backoff, nil
+	}
+	return nil, 0, newGitHubAPIError(resp, "github request")
 }
 
 // githubRateLimitWait extracts the suggested wait from a rate-limited response.
@@ -247,6 +237,17 @@ func isRetryableStatus(status int) bool {
 	default:
 		return false
 	}
+}
+
+// IsGitHubAccessLimited distinguishes a denied or throttled request from
+// a query-specific error. A different search phrase cannot fix the former.
+func IsGitHubAccessLimited(err error) bool {
+	var apiErr *githubAPIError
+	return errors.As(err, &apiErr) && isGitHubLimitStatus(apiErr.statusCode)
+}
+
+func isGitHubLimitStatus(status int) bool {
+	return status == http.StatusForbidden || status == http.StatusTooManyRequests
 }
 
 // IsTransientAPIError reports whether err is a GitHub API error whose status

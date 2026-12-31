@@ -84,7 +84,8 @@ func Run(ctx context.Context, input Input, deps Deps) (*Result, error) {
 	}
 
 	if input.FindReuse {
-		return runReuseSearch(ctx, input, deps)
+		result, _, err := runReuseSearch(ctx, input, deps)
+		return result, err
 	}
 
 	// --- Step 1: parse repo + build BM25F scores ---

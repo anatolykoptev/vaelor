@@ -22,16 +22,15 @@ type csharpHandler struct {
 var csharpLang = &csharpHandler{}
 
 func init() {
-	lang := csharp.GetLanguage()
-	csharpLang.parserBase = parserBase{
-		lang: "csharp",
-		caps: Capabilities{
+	csharpLang.parserBase = newParserBase("csharp", func() Capabilities {
+		lang := csharp.GetLanguage()
+		return Capabilities{
 			SitterLanguage: lang,
 			TagsQuery:      mustCompileQuery(csharpQueryBytes, lang, "csharp.scm"),
 			CallsQuery:     mustCompileQuery(csharpCallsQueryBytes, lang, "csharp_calls.scm"),
 			MapCapture:     csharpLang.MapCapture,
-		},
-	}
+		}
+	})
 	registerHandler(csharpLang)
 }
 

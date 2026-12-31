@@ -101,12 +101,12 @@ func TestConvertBBResult(t *testing.T) {
 	}
 }
 
-// newBlackbirdTestServer emulates the go-wowa interact endpoint. Requests
+// blackbirdHandler emulates the go-wowa interact endpoint. Requests
 // carrying a get_cookies action get the profile jar + UA; evaluate actions get
 // fr (the embeddedData extraction result).
-func newBlackbirdTestServer(t *testing.T, fr bbFetchResult, reqs *atomic.Int32) *httptest.Server {
+func blackbirdHandler(t *testing.T, fr bbFetchResult, reqs *atomic.Int32) http.HandlerFunc {
 	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
 		if reqs != nil {
 			reqs.Add(1)
 		}
@@ -148,7 +148,22 @@ func newBlackbirdTestServer(t *testing.T, fr bbFetchResult, reqs *atomic.Int32) 
 			},
 		}
 		_ = json.NewEncoder(w).Encode(resp)
-	}))
+	}
+}
+
+func newBlackbirdTestServer(t *testing.T, fr bbFetchResult, reqs *atomic.Int32) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(blackbirdHandler(t, fr, reqs))
+}
+
+func autoBlackbirdFixture(t *testing.T, result bbFetchResult, calls *atomic.Int32, api http.HandlerFunc) *GitHubForge {
+	t.Helper()
+	bb := newBBClient("https://browser.test", "https://github.test", WithBlackbirdCache(kitcache.New(kitcache.Config{L1MaxItems: 64})))
+	bb.http.Transport = fixtureTransport{blackbirdHandler(t, result, calls)}
+	bb.ghHTTP.Transport = fixtureTransport{http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	})}
+	return fixtureForge(api, WithBlackbird(bb), WithCache(kitcache.New(kitcache.Config{L1MaxItems: 64})))
 }
 
 // newBBClient builds a client pointed at the wowa mock with ghBase set to the
@@ -334,8 +349,8 @@ func TestBlackbirdSearchHappyPath(t *testing.T) {
 	if r.Repo != "a/b" || r.Engine != "blackbird" {
 		t.Errorf("bad result: %+v", r)
 	}
-	if res.Total != 1 {
-		t.Errorf("Total = %d, want 1", res.Total)
+	if res.Total != 1 || res.TotalKnown {
+		t.Errorf("blackbird result count is an observed lower bound: %+v", res)
 	}
 }
 
@@ -384,24 +399,14 @@ func TestBlackbirdLoginRedirect(t *testing.T) {
 // escalate to blackbird; a full GitHub result must NOT touch the browser.
 func TestAutoBlackbirdLastResort(t *testing.T) {
 	var bbCalls atomic.Int32
-	bbSrv := newBlackbirdTestServer(t, bbFetchResult{
+	g := autoBlackbirdFixture(t, bbFetchResult{
 		Status:  200,
 		Payload: `{"results":[{"repo_nwo":"only/bb","path":"only.go","language_name":"Go","ref_name":"refs/heads/main","commit_sha":"cafe","line_number":1,"snippets":[{"format":"SNIPPET_FORMAT_HTML","starting_line_number":1,"ending_line_number":1,"lines":["<mark>hit</mark>"]}]}],"result_count":1,"page_count":1,"logged_in":true}`,
-	}, &bbCalls)
-	defer bbSrv.Close()
-
-	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	}, &bbCalls, func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"total_count": 0, "incomplete_results": false, "items": []any{},
 		})
-	}))
-	defer ghSrv.Close()
-
-	gh := rejectGithub(t, http.StatusForbidden)
-	defer gh.Close()
-
-	bb := newBBClient(bbSrv.URL, gh.URL, WithBlackbirdCache(kitcache.New(kitcache.Config{L1MaxItems: 64})))
-	g := newGitHubForgeWithBase("", AppConfig{}, ghSrv.URL, WithBlackbird(bb), WithCache(kitcache.New(kitcache.Config{L1MaxItems: 64})))
+	})
 
 	res, err := g.SearchCode(context.Background(), "uniqueterm", nil, SearchCodeOptions{Engine: "auto"})
 	if err != nil {
@@ -418,22 +423,12 @@ func TestAutoBlackbirdLastResort(t *testing.T) {
 // TestAutoGitHubErrorEscalates: a GitHub failure (e.g. 422 on blackbird-only
 // syntax) in auto mode escalates to the fallback engine instead of failing.
 func TestAutoGitHubErrorEscalates(t *testing.T) {
-	bbSrv := newBlackbirdTestServer(t, bbFetchResult{
+	g := autoBlackbirdFixture(t, bbFetchResult{
 		Status:  200,
 		Payload: `{"results":[{"repo_nwo":"only/bb","path":"only.go","commit_sha":"cafe","line_number":1,"snippets":[{"starting_line_number":1,"lines":["<mark>hit</mark>"]}]}],"result_count":1,"page_count":1,"logged_in":true}`,
-	}, nil)
-	defer bbSrv.Close()
-
-	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	}, nil, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnprocessableEntity)
-	}))
-	defer ghSrv.Close()
-
-	gh := rejectGithub(t, http.StatusForbidden)
-	defer gh.Close()
-
-	bb := newBBClient(bbSrv.URL, gh.URL, WithBlackbirdCache(kitcache.New(kitcache.Config{L1MaxItems: 64})))
-	g := newGitHubForgeWithBase("", AppConfig{}, ghSrv.URL, WithBlackbird(bb), WithCache(kitcache.New(kitcache.Config{L1MaxItems: 64})))
+	})
 
 	res, err := g.SearchCode(context.Background(), "ServeHTTP NOT is:archived", nil, SearchCodeOptions{Engine: "auto"})
 	if err != nil {
@@ -503,5 +498,22 @@ func TestAutoBlackbirdSkippedWhenFull(t *testing.T) {
 	}
 	if bbCalls.Load() != 0 {
 		t.Errorf("blackbird called %d times despite full GitHub result", bbCalls.Load())
+	}
+}
+
+func TestBlackbirdBoundedAndFilteredTotalsAreUnknown(t *testing.T) {
+	payload := strings.Replace(testRouteJSON(), `"result_count":1`, `"result_count":20`, 1)
+	g := autoBlackbirdFixture(t, bbFetchResult{Status: 200, Payload: payload}, nil, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/a/b" {
+			_, _ = w.Write([]byte(`{"stargazers_count":1}`))
+			return
+		}
+		http.Error(w, "unexpected", 500)
+	})
+	for _, tc := range []struct{ minStars, want int }{{0, 1}, {10, 0}} {
+		result, err := g.SearchCode(t.Context(), "hit", nil, SearchCodeOptions{Engine: "blackbird", MaxResults: 1, MinStars: tc.minStars})
+		if err != nil || len(result.Results) != tc.want || result.TotalKnown || result.Total != tc.want {
+			t.Fatalf("bounded/filtered web count is not a known total (minStars=%d): %+v (%v)", tc.minStars, result, err)
+		}
 	}
 }

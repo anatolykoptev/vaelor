@@ -286,6 +286,10 @@ func (g *goResolver) uniqueNamedType(file, pkg, name string) *parser.Symbol {
 // structFieldType returns the declared type of the named (non-embedded) field of
 // struct typeName in pf, nil when absent.
 func structFieldType(pf *goParsedFile, typeName, field string) goast.Expr {
+	return fieldTypeOf(structDeclType(pf, typeName), field)
+}
+
+func structDeclType(pf *goParsedFile, typeName string) goast.Expr {
 	if pf == nil {
 		return nil
 	}
@@ -296,7 +300,7 @@ func structFieldType(pf *goParsedFile, typeName, field string) goast.Expr {
 		}
 		for _, spec := range gd.Specs {
 			if ts, ok := spec.(*goast.TypeSpec); ok && ts.Name.Name == typeName {
-				return fieldTypeOf(ts.Type, field)
+				return ts.Type
 			}
 		}
 	}
@@ -341,4 +345,71 @@ func (g *goResolver) methodOfNamedType(structFile string, fieldType goast.Expr, 
 		hit = sym
 	}
 	return hit
+}
+
+// supportsMethod checks the receiver at the selector, not just the spelling
+// of its final identifier. Values inferred from other calls need go/types.
+func (g *goResolver) supportsMethod(cs *parser.CallSite, callee *parser.Symbol) bool {
+	pf := g.parsed(cs.File)
+	if pf == nil || cs.Receiver == "" {
+		return false
+	}
+	for _, decl := range pf.file.Decls {
+		fn, ok := decl.(*goast.FuncDecl)
+		if !ok || fn.Body == nil || pf.fset.Position(fn.Pos()).Line > int(cs.Line) ||
+			pf.fset.Position(fn.End()).Line < int(cs.Line) {
+			continue
+		}
+		var matched, conflict bool
+		goast.Inspect(fn.Body, func(node goast.Node) bool {
+			sel, ok := node.(*goast.SelectorExpr)
+			if !ok || sel.Sel.Name != cs.Name || pf.fset.Position(sel.Sel.Pos()).Line != int(cs.Line) {
+				return true
+			}
+			switch x := sel.X.(type) {
+			case *goast.Ident:
+				if x.Name == cs.Receiver {
+					matched = true
+					typ := declaredIdentType(fn, x.Name)
+					conflict = conflict || typ == nil || !g.hasMethod(cs.File, typ, callee)
+				}
+			case *goast.SelectorExpr:
+				if x.Sel.Name == cs.Receiver {
+					matched = true
+					conflict = conflict || g.resolveFieldMethod(cs) != callee
+				}
+			}
+			return !conflict
+		})
+		if matched {
+			return !conflict
+		}
+	}
+	return false
+}
+
+// Also recognize a method promoted from a single directly embedded type.
+func (g *goResolver) hasMethod(file string, typ goast.Expr, callee *parser.Symbol) bool {
+	if direct := g.methodOfNamedType(file, typ, callee.Name); direct != nil {
+		return direct == callee
+	}
+	owner := g.namedStruct(file, typ)
+	if owner == nil {
+		return false
+	}
+	st, ok := structDeclType(g.parsed(owner.File), owner.Name).(*goast.StructType)
+	if !ok {
+		return false
+	}
+	var embedded goast.Expr
+	for _, field := range st.Fields.List {
+		if len(field.Names) != 0 {
+			continue
+		}
+		if embedded != nil {
+			return false
+		}
+		embedded = field.Type
+	}
+	return embedded != nil && g.methodOfNamedType(owner.File, embedded, callee.Name) == callee
 }

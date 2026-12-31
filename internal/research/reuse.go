@@ -52,7 +52,10 @@ const (
 	reuseScoreScale = 1e6
 )
 
-const reuseNoGraphWarning = "reuse: call graph unavailable, shared helpers and caller sites were not searched"
+const (
+	reuseNoGraphWarning     = "reuse: call graph unavailable, shared helpers and caller sites were not searched"
+	reuseStaticCallsWarning = "reuse: callers were matched without type information, a missing caller does not mean there is none"
+)
 
 // reuseStopwords extends the canonical stopwords with words that describe the
 // request ("find an existing helper") rather than the behaviour being sought.
@@ -70,27 +73,37 @@ type reuseQuery struct {
 	terms []reuseTerm
 	// identifiers are lowercase compound names written in the query.
 	identifiers map[string]bool
+	// In code comparisons, a phrase can also be written as a single token.
+	joined map[string][2]string
 }
 
 // reuseEntry is one in-scope symbol and its match against the query.
 type reuseEntry struct {
-	rel     string
-	sym     *parser.Symbol
-	weights []float64 // best field weight per query term, nil when no term hit
-	named   bool      // a term hit the name or receiver
-	inName  bool      // a term hit the name
-	inDoc   bool
-	exact   bool // the query spells this symbol's compound name
-	hits    int
-	score   float64
+	rel          string
+	sym          *parser.Symbol
+	weights      []float64 // best field weight per query term, nil when no term hit
+	named        bool      // a term hit the name, receiver or corroborating public callee names
+	inName       bool      // a term hit the name
+	inDoc        bool
+	exact        bool // the query spells this symbol's compound name
+	hits         int
+	score        float64
+	callLead     string // direct support for a GitHub comparison
+	bodyEvidence bool
+	namedAction  bool // strong action and subject in a public declaration
+	concrete     int  // ranking credit for public action and subject evidence
 }
 
 // hasEvidence reports whether something beyond path or signature matched.
 func (e *reuseEntry) hasEvidence() bool { return e.named || e.inDoc || e.exact }
 
 type reuseKey struct {
-	rel, name string
-	line      uint32
+	rel, name, receiver string
+	line                uint32
+}
+
+func keyForSymbol(rel string, s *parser.Symbol) reuseKey {
+	return reuseKey{rel, s.Name, s.Receiver, s.StartLine}
 }
 
 // findReuse ranks existing implementations of the queried behaviour. Direct
@@ -153,12 +166,11 @@ func parseReuseQuery(query string) reuseQuery {
 	return q
 }
 
-// scoreReuseSymbols matches every in-scope symbol against the query. Terms are
-// weighted by rarity, so a word used across the whole repository counts little.
-func scoreReuseSymbols(q reuseQuery, data *analyze.ResearchData) ([]*reuseEntry, map[reuseKey]*reuseEntry) {
+// Collect the field matches once. The local corpus and small independent
+// public samples have different amounts of information about word frequency.
+func collectReuseSymbols(q reuseQuery, data *analyze.ResearchData) ([]*reuseEntry, map[reuseKey]*reuseEntry) {
 	var entries []*reuseEntry
 	index := make(map[reuseKey]*reuseEntry)
-	df := make([]int, len(q.terms))
 	for _, f := range data.Files {
 		if langutil.IsGeneratedFile(f.RelPath) {
 			continue
@@ -170,18 +182,32 @@ func scoreReuseSymbols(q reuseQuery, data *analyze.ResearchData) ([]*reuseEntry,
 			if sym == nil || !isReusableKind(sym.Kind) {
 				continue
 			}
-			key := reuseKey{rel, sym.Name, sym.StartLine}
+			key := keyForSymbol(rel, sym)
 			if index[key] != nil {
 				continue
 			}
 			e := &reuseEntry{rel: rel, sym: sym}
 			matchReuseSymbol(e, q, pathStems)
-			countMatchedTerms(df, e.weights)
 			index[key] = e
 			entries = append(entries, e)
 		}
 	}
 
+	return entries, index
+}
+
+// Within one checkout, words used across the whole repository count less.
+func scoreReuseSymbols(q reuseQuery, data *analyze.ResearchData, github bool) ([]*reuseEntry, map[reuseKey]*reuseEntry) {
+	entries, index := collectReuseSymbols(q, data)
+	var ops map[*parser.Symbol]taskOperations
+	if github {
+		ops = matchingOperations(q, data)
+		entries = comparisonEntries(q, entries, ops)
+	}
+	df := make([]int, len(q.terms))
+	for _, e := range entries {
+		countMatchedTerms(df, e.weights)
+	}
 	idf := make([]float64, len(q.terms))
 	var idfSum float64
 	for i, n := range df {
@@ -193,6 +219,9 @@ func scoreReuseSymbols(q reuseQuery, data *analyze.ResearchData) ([]*reuseEntry,
 			continue
 		}
 		e.score = reuseScore(e, idf, idfSum)
+		if github {
+			ops[e.sym].rank(q, e)
+		}
 	}
 	return entries, index
 }
@@ -295,19 +324,23 @@ func isDirectMatch(e *reuseEntry, terms int) bool {
 	if e.sym.HasTestAttribute() || isEntryPoint(e.sym) || e.score <= 0 {
 		return false
 	}
-	if e.exact {
+	if e.exact || e.namedAction {
 		return true
 	}
 	if terms == 1 {
 		return e.inName
 	}
-	// Two terms, or 40% of a longer query, capped so that prose can still match.
+	return e.hits >= requiredTerms(terms, e.named)
+}
+
+// Two terms, or 40% of a longer query, capped so that prose can still match.
+func requiredTerms(terms int, named bool) int {
 	need := min(max(2, int(math.Ceil(minQueryShare*float64(terms)))), maxDirectTerms)
-	if !e.named {
+	if !named {
 		// Documentation shares common words by chance: ask for one more.
 		need = min(need+1, terms)
 	}
-	return e.hits >= need
+	return need
 }
 
 // isEntryPoint reports functions the runtime calls and nobody can reuse.
@@ -370,7 +403,7 @@ func scopedReuseCalls(data *analyze.ResearchData, index map[reuseKey]*reuseEntry
 		if !ok {
 			rel = filepath.ToSlash(sym.File)
 		}
-		return index[reuseKey{rel, sym.Name, sym.StartLine}]
+		return index[keyForSymbol(rel, sym)]
 	}
 
 	var calls []reuseCall
@@ -511,6 +544,12 @@ func reuseReason(e *reuseEntry, relation string, q reuseQuery, fromDirect int) s
 	if len(words) > 0 {
 		reason = fmt.Sprintf("matches %s (%d/%d)", strings.Join(words, ", "), len(words), len(q.terms))
 	}
+	if e.bodyEvidence {
+		reason += ", includes body identifiers"
+	}
+	if e.callLead != "" {
+		reason += ", calls " + e.callLead
+	}
 	if fromDirect > 0 {
 		reason += fmt.Sprintf(", referenced by %d matching implementations", fromDirect)
 	}
@@ -584,9 +623,17 @@ func identifierWords(s string) []string {
 }
 
 func addStems(set map[string]bool, text string) {
+	reuseQuery{}.addTerms(set, text)
+}
+
+func (q reuseQuery) addTerms(set map[string]bool, text string) {
 	for _, word := range identifierWords(text) {
 		for _, part := range lextoken.SplitIdentifier(word) {
-			set[stemWord(part)] = true
+			stem := stemWord(part)
+			set[stem] = true
+			if joined, ok := q.joined[stem]; ok {
+				set[joined[0]], set[joined[1]] = true, true
+			}
 		}
 	}
 }
@@ -619,48 +666,103 @@ func stemWord(w string) string {
 	return w
 }
 
+func (in Input) reuseQuery() reuseQuery {
+	q := parseReuseQuery(in.Query)
+	if in.githubComparison {
+		q.joined = joinedTerms(in.Query)
+	}
+	return q
+}
+
 // runReuseSearch only uses the parsed files and a local call graph. A caller
 // can supply a relative source file to see existing dependency directions.
-func runReuseSearch(ctx context.Context, in Input, deps Deps) (*Result, error) {
+func runReuseSearch(ctx context.Context, in Input, deps Deps) (*Result, *analyze.ResearchData, error) {
 	out := &Result{Mode: "reuse"}
-	q := parseReuseQuery(in.Query)
-	if len(q.terms) == 0 && len(q.identifiers) == 0 && in.FromFile == "" {
-		return out, ctx.Err()
+	q := in.reuseQuery()
+	if len(q.terms) == 0 && len(q.identifiers) == 0 && in.FromFile == "" && !in.localComparison {
+		return out, nil, ctx.Err()
 	}
+	deps.AnalyzeDeps.OneShotResearch = in.StaticCalls
 	data, err := analyze.AnalyzeForReuse(ctx, in.Root, in.Language, in.FileGlob, in.IncludeTests, in.FromFile != "", deps.AnalyzeDeps)
 	if err != nil {
-		return nil, fmt.Errorf("analyze: %w", err)
+		return nil, nil, fmt.Errorf("analyze: %w", err)
 	}
 	if in.FromFile != "" {
 		if _, ok := data.FileSymbols[in.FromFile]; !ok {
-			return nil, errors.New("from_file must identify a parsed file within the search scope")
+			return nil, nil, errors.New("from_file must identify a parsed file within the search scope")
 		}
 	}
-	entries, index := scoreReuseSymbols(q, data)
+	if in.StaticCalls && data.FilesOverCap > 0 {
+		out.Warnings = append(out.Warnings, fmt.Sprintf("reuse: %d files over the file limit were not searched", data.FilesOverCap))
+	}
+	if in.StaticCalls && data.FilesOverSize > 0 {
+		out.Warnings = append(out.Warnings, fmt.Sprintf("reuse: %d files over the per-file byte limit were not searched", data.FilesOverSize))
+	}
+	if in.StaticCalls && data.FilesOverRepoCap > 0 {
+		out.Warnings = append(out.Warnings, fmt.Sprintf("reuse: %d files over the total byte limit were not searched", data.FilesOverRepoCap))
+	}
+	entries, index := scoreReuseSymbols(q, data, in.githubComparison)
 	direct := selectDirect(q, entries)
+	if in.localComparison {
+		direct = preferLiteralTargets(strings.TrimSpace(in.Query), entries, direct)
+	}
 	if len(direct) == 0 {
-		return out, ctx.Err()
+		return out, nil, ctx.Err()
 	}
-	var cg *callgraph.CallGraph
-	if in.IncludeCallGraph && deps.BuildCallGraph != nil {
-		cg, err = deps.BuildCallGraph(ctx, in.Root)
-		if err != nil {
-			cg = nil
-		}
-	}
+	cg, note := reuseGraph(ctx, in, deps, data, direct)
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if cg == nil {
-		out.Warnings = append(out.Warnings, reuseNoGraphWarning)
-	} else if note := callgraph.WarmNote(cg.Warm, cg.WarmCause); note != "" {
+	if note != "" {
 		out.Warnings = append(out.Warnings, note)
 	}
 	out.Reuse = findReuse(q, data, direct, index, cg)
 	for i, c := range out.Reuse {
 		out.Reuse[i].Placement = placement(in.FromFile, c.File, data.FileImports)
 	}
-	return out, nil
+	return out, data, nil
+}
+
+// reuseGraph returns the call graph for the request and a note on its limits.
+func reuseGraph(ctx context.Context, in Input, deps Deps, data *analyze.ResearchData, direct []*reuseEntry) (*callgraph.CallGraph, string) {
+	if in.StaticCalls {
+		return staticReuseGraph(data, direct, in.localComparison), reuseStaticCallsWarning
+	}
+	if in.IncludeCallGraph && deps.BuildCallGraph != nil {
+		if cg, err := deps.BuildCallGraph(ctx, in.Root); err == nil && cg != nil {
+			return cg, callgraph.WarmNote(cg.Warm, cg.WarmCause)
+		}
+	}
+	return nil, reuseNoGraphWarning
+}
+
+// staticReuseGraph resolves only the calls findReuse can read: those naming a
+// direct match, or naming something an anchor calls. A resolved callee always
+// carries the name written at the call site, so no relevant edge is lost.
+func staticReuseGraph(data *analyze.ResearchData, direct []*reuseEntry, excludeArgRefs bool) *callgraph.CallGraph {
+	names := make(map[string]bool)
+	for _, e := range direct {
+		names[e.sym.Name] = true
+	}
+	for _, e := range direct[:min(len(direct), maxReuseAnchors)] {
+		for _, c := range data.FileCalls[filepath.FromSlash(e.rel)] {
+			if c.Line >= e.sym.StartLine && c.Line <= e.sym.EndLine {
+				names[c.Name] = true
+			}
+		}
+	}
+	var symbols []*parser.Symbol
+	var calls []parser.CallSite
+	for _, f := range data.Files {
+		symbols = append(symbols, data.FileSymbols[f.RelPath]...)
+		for _, c := range data.FileCalls[f.RelPath] {
+			// Filter before reuseCallers keeps the first site per caller.
+			if names[c.Name] && (!excludeArgRefs || !c.IsArgRef) {
+				calls = append(calls, c)
+			}
+		}
+	}
+	return callgraph.BuildCallGraphWithOpts(symbols, calls, callgraph.BuildOpts{RequireGoReceiver: true})
 }
 
 // Import links are package-level approximations (suffix matching), never

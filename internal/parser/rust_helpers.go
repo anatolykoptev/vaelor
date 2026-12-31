@@ -30,7 +30,7 @@ func RustSerdeCallbacks(sym *Symbol) []string {
 		return nil
 	}
 	source := []byte(text)
-	root, closeTree, err := parseTree(context.Background(), rustLang.caps.SitterLanguage, source, nil)
+	root, closeTree, err := parseTree(context.Background(), rustLang.Capabilities().SitterLanguage, source, nil)
 	if err != nil {
 		return nil
 	}
@@ -168,6 +168,15 @@ func (s *Symbol) hasRustTestAttribute() bool {
 		}
 	}
 	return false
+}
+
+// RustImplType reduces a parser receiver ("Trait for Type<T>") to "Type".
+func RustImplType(receiver string) string {
+	if _, implType, ok := strings.Cut(receiver, " for "); ok {
+		receiver = implType
+	}
+	name, _, _ := strings.Cut(receiver, "<")
+	return name
 }
 
 // implReceiver extracts the receiver type from a method's parent impl_item.

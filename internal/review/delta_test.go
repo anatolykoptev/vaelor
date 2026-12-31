@@ -194,6 +194,8 @@ func TestComputeUntestedSymbols(t *testing.T) {
 		{Symbol: &parser.Symbol{Name: "TestResolveHandler_200", File: "/repo/http_resolve_test.go", Language: "go"}},
 		{Symbol: &parser.Symbol{Name: "newTestFixture", File: "/repo/helpers_test.go", Language: "go"}},
 		{Symbol: &parser.Symbol{Name: "orphanFunc", File: "/repo/orphan.go", Language: "go"}},
+		{Symbol: &parser.Symbol{Name: "parse_feed", File: "/repo/feed.py", Language: "python"}},
+		{Symbol: &parser.Symbol{Name: "feed_fixture", File: "/repo/test_feed.py", Language: "python"}},
 	}
 	testedSet := buildTestedSet([]*parser.Symbol{
 		{Name: "TestResolveHandler_200", Language: "go", File: "/repo/http_resolve_test.go", Kind: parser.KindFunction},
@@ -217,6 +219,9 @@ func TestComputeUntestedSymbols(t *testing.T) {
 	}
 	if !has("orphanFunc") {
 		t.Errorf("genuinely-untested production symbol 'orphanFunc' must be reported; got %v", got)
+	}
+	if !has("parse_feed") || has("feed_fixture") {
+		t.Errorf("expected Python production code only in the untested set, got %v", got)
 	}
 }
 

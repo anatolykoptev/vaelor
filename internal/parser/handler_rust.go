@@ -25,17 +25,16 @@ type rustHandler struct {
 var rustLang = &rustHandler{}
 
 func init() {
-	lang := rust.GetLanguage()
-	rustLang.parserBase = parserBase{
-		lang: "rust",
-		caps: Capabilities{
+	rustLang.parserBase = newParserBase("rust", func() Capabilities {
+		lang := rust.GetLanguage()
+		return Capabilities{
 			SitterLanguage:     lang,
 			TagsQuery:          mustCompileQuery(rustQueryBytes, lang, "rust.scm"),
 			CallsQuery:         mustCompileQuery(rustCallsQueryBytes, lang, "rust_calls.scm"),
 			RelationshipsQuery: mustCompileQuery(rustRelsQueryBytes, lang, "rust_rels.scm"),
 			MapCapture:         rustLang.MapCapture,
-		},
-	}
+		}
+	})
 	registerHandler(rustLang)
 }
 
