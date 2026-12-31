@@ -45,7 +45,7 @@ func (g *GitHubForge) SearchCode(ctx context.Context, query string, repos []stri
 		return CodeSearchResult{}, err
 	}
 
-	key := cache.Key("github:code:search", q, sort, order, strconv.Itoa(perPage), strconv.Itoa(page), strconv.Itoa(maxResults), strconv.Itoa(opt.MinStars), strconv.Itoa(opt.MaxFragmentChars), strconv.Itoa(opt.MaxTotalChars), strconv.Itoa(opt.ContextLines), strconv.Itoa(opt.ContextResults))
+	key := cache.Key("github:code:search:v2", q, sort, order, strconv.Itoa(perPage), strconv.Itoa(page), strconv.Itoa(maxResults), strconv.Itoa(opt.MinStars), strconv.Itoa(opt.MaxFragmentChars), strconv.Itoa(opt.MaxTotalChars), strconv.Itoa(opt.ContextLines), strconv.Itoa(opt.ContextResults))
 
 	engine := strings.ToLower(strings.TrimSpace(opt.Engine))
 	if engine == "" {
@@ -116,9 +116,16 @@ func mergeCodeSearchExtras(dst CodeSearchResult, extras []CodeResult, want int) 
 		if idx, ok := existing[key]; ok {
 			// Same file hit by both engines — merge engine-only fields into
 			// the earlier result, which carries richer fragment data.
-			dst.Results[idx].Lines = r.Lines
-			dst.Results[idx].Commit = r.Commit
-			dst.Results[idx].Stars = r.Stars
+			existing := &dst.Results[idx]
+			// A shared path is not evidence of a shared revision or hit.
+			// Preserve the primary URL and fragment as a single unit.
+			if len(existing.Lines) == 0 && IsCommitSHA(existing.Commit) &&
+				existing.Commit == r.Commit && existing.Content == r.Content {
+				existing.Lines = r.Lines
+			}
+			if r.Stars > 0 {
+				existing.Stars = r.Stars
+			}
 			continue
 		}
 		if _, dup := seen[contentFingerprint(r.Content)]; dup {
@@ -361,6 +368,7 @@ func convertCodeSearchItems(items []ghCodeSearchItem, terms []string, maxFragmen
 			Content: buildCodeSearchContent(item, terms, maxFragmentChars, maxTotalChars),
 			Matched: collectMatchTexts(item),
 			Engine:  "github",
+			Commit:  searchCommit(item.HTMLURL, item.Repository.FullName, item.Path),
 			rawFrag: rawFragmentProbe(item),
 		})
 	}
@@ -581,7 +589,7 @@ func (g *GitHubForge) SearchIssues(ctx context.Context, query string) (_ []Issue
 
 // SearchRepos implements Forge.
 // sort may be "stars", "forks", "updated", or "" for relevance.
-func (g *GitHubForge) SearchRepos(ctx context.Context, query, sort string) (_ []RepoSearchResult, err error) {
+func (g *GitHubForge) SearchRepos(ctx context.Context, query, sort string) (_ RepoSearchPage, err error) {
 	apiURL := fmt.Sprintf("%s/search/repositories?q=%s&per_page=%d",
 		g.apiBase, urlQueryEscape(query), ghSearchPerPageRepos)
 	if sort != "" {
@@ -590,14 +598,14 @@ func (g *GitHubForge) SearchRepos(ctx context.Context, query, sort string) (_ []
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("build search repos request: %w", err)
+		return RepoSearchPage{}, fmt.Errorf("build search repos request: %w", err)
 	}
 
 	g.setHeaders(req)
 
 	resp, err := g.http.Do(req) //nolint:gosec // URL built from validated inputs
 	if err != nil {
-		return nil, fmt.Errorf("search repos: %w", err)
+		return RepoSearchPage{}, fmt.Errorf("search repos: %w", err)
 	}
 	defer func() {
 		_, _ = io.Copy(io.Discard, resp.Body)
@@ -605,27 +613,29 @@ func (g *GitHubForge) SearchRepos(ctx context.Context, query, sort string) (_ []
 	}()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("github search/repositories returned %d", resp.StatusCode)
+		return RepoSearchPage{}, NewGitHubAPIError(resp.StatusCode, fmt.Sprintf("github search/repositories returned %d", resp.StatusCode))
 	}
 
 	var raw struct {
-		Items []struct {
-			FullName    string   `json:"full_name"`
-			Description string   `json:"description"`
-			Stars       int      `json:"stargazers_count"`
-			Language    string   `json:"language"`
-			Topics      []string `json:"topics"`
-			Archived    bool     `json:"archived"`
-			HTMLURL     string   `json:"html_url"`
+		Incomplete bool `json:"incomplete_results"`
+		Items      []struct {
+			RepoMeta
+			Visibility string `json:"visibility"`
+			HTMLURL    string `json:"html_url"`
 		} `json:"items"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
-		return nil, fmt.Errorf("decode search repos response: %w", err)
+		return RepoSearchPage{}, fmt.Errorf("decode search repos response: %w", err)
 	}
 
 	results := make([]RepoSearchResult, 0, len(raw.Items))
 	for _, item := range raw.Items {
+		var public *RepoMeta
+		if item.Visibility == "public" && !item.Private {
+			public = &item.RepoMeta
+		}
 		results = append(results, RepoSearchResult{
+			PublicMeta:  public,
 			FullName:    item.FullName,
 			Description: item.Description,
 			Stars:       item.Stars,
@@ -635,7 +645,7 @@ func (g *GitHubForge) SearchRepos(ctx context.Context, query, sort string) (_ []
 			HTMLURL:     item.HTMLURL,
 		})
 	}
-	return results, nil
+	return RepoSearchPage{Results: results, Incomplete: raw.Incomplete}, nil
 }
 
 // urlQueryEscape is a small helper that wraps url.QueryEscape without importing

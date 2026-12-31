@@ -26,6 +26,12 @@ type ResearchData struct {
 	// FileSymbols maps relPath → symbols for each file.
 	FileSymbols map[string][]*parser.Symbol
 
+	// FileCalls maps relPath → call sites found by the same parse, unresolved.
+	FileCalls map[string][]parser.CallSite
+
+	// FilesOverCap counts matching files dropped by the ingest file cap.
+	FilesOverCap int
+
 	// FileImports maps relPath → relPaths of local files it imports.
 	// Built from the package-level import graph lifted to file level.
 	FileImports map[string][]string
@@ -103,6 +109,7 @@ func researchSources(ctx context.Context, root, language, fileGlob string, inclu
 		Root:         root,
 		Languages:    langs,
 		MaxFileBytes: deps.maxFileBytes(),
+		NoCache:      deps.OneShotResearch,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("ingest: %w", err)
@@ -147,9 +154,16 @@ func researchSources(ctx context.Context, root, language, fileGlob string, inclu
 	// File → symbols map.
 	t_syms := time.Now()
 	fileSymbols := make(map[string][]*parser.Symbol, len(parseResults))
+	var fileCalls map[string][]parser.CallSite
+	if deps.OneShotResearch {
+		fileCalls = make(map[string][]parser.CallSite, len(parseResults))
+	}
 	for _, pr := range parseResults {
 		if pr.result != nil {
 			fileSymbols[pr.file.RelPath] = pr.result.Symbols
+			if fileCalls != nil {
+				fileCalls[pr.file.RelPath] = pr.calls
+			}
 		}
 	}
 	slog.Info("research.analyze: symbol map done",
@@ -157,7 +171,10 @@ func researchSources(ctx context.Context, root, language, fileGlob string, inclu
 		slog.Int("files_with_symbols", len(fileSymbols)),
 		slog.Duration("elapsed", time.Since(t_syms)))
 
-	return &ResearchData{Root: root, Files: ir.Files, FileSymbols: fileSymbols}, parseResults, nil
+	return &ResearchData{
+		Root: root, Files: ir.Files, FileSymbols: fileSymbols, FileCalls: fileCalls,
+		FilesOverCap: ir.SkippedReasons["max_files"],
+	}, parseResults, nil
 }
 
 func researchImports(root string, parseResults []fileParseResult) (map[string][]string, map[string][]string) {

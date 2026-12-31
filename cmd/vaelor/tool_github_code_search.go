@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
 	"github.com/anatolykoptev/vaelor/internal/forge"
+	"github.com/anatolykoptev/vaelor/internal/mcpmeta"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -54,7 +56,7 @@ type githubCodeSearchResult struct {
 type githubCodeSearchOutput struct {
 	Query             string                   `json:"query"`
 	Count             int                      `json:"count"`
-	Total             int                      `json:"total"`
+	Total             *int                     `json:"total,omitempty"`
 	IncompleteResults bool                     `json:"incomplete_results"`
 	Results           []githubCodeSearchResult `json:"results"`
 }
@@ -129,14 +131,20 @@ func handleGithubCodeSearch(ctx context.Context, input GithubCodeSearchInput, de
 		return errResult(msg), nil
 	}
 
+	return codeSearchJSON(ctx, result), nil
+}
+
+func codeSearchJSON(ctx context.Context, result forge.CodeSearchResult) *mcp.CallToolResult {
 	out := githubCodeSearchOutput{
-		Query:             result.Query,
-		Count:             len(result.Results),
-		Total:             result.Total,
-		IncompleteResults: result.Incomplete,
-		Results:           make([]githubCodeSearchResult, 0, len(result.Results)),
+		Query:   result.Query,
+		Results: make([]githubCodeSearchResult, 0, len(result.Results)),
 	}
 
+	// A partial page may have no total. A fallback engine may also add
+	// hits beyond the count supplied by the primary engine.
+	if !result.TotalUnknown && result.Total >= len(result.Results) {
+		out.Total = &result.Total
+	}
 	for _, r := range result.Results {
 		out.Results = append(out.Results, githubCodeSearchResult{
 			Path:         r.Path,
@@ -153,5 +161,35 @@ func handleGithubCodeSearch(ctx context.Context, input GithubCodeSearchInput, de
 		})
 	}
 
-	return jsonMarshalResult(out), nil
+	rows := out.Results
+	return searchDocument(ctx, len(rows), func(n int) any {
+		out.Results = rows[:n]
+		out.Count = n
+		out.IncompleteResults = result.Incomplete || n < len(rows)
+		return out
+	})
+}
+
+// searchDocument fits a prefix of complete results after JSON escaping.
+// The MCP wrapper can now attach provenance without modifying the document.
+func searchDocument(ctx context.Context, count int, document func(int) any) *mcp.CallToolResult {
+	var best []byte
+	low, high := min(count, 1), count
+	for n := count; low <= high; n = low + (high-low)/2 {
+		data, err := json.Marshal(document(n))
+		if err != nil {
+			return errResult(fmt.Sprintf("marshal: %s", err))
+		}
+		if len(data) > mcpmeta.DefaultBudget {
+			high = n - 1
+			continue
+		}
+		best = data
+		low = n + 1
+	}
+	if best == nil {
+		return errResult("search document exceeds the output budget, narrow the query or request fewer context lines")
+	}
+	declareJSONDocument(ctx)
+	return textResult(string(best))
 }

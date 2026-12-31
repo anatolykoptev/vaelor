@@ -128,7 +128,7 @@ type Symbol struct {
 	// Body is the full source text of the symbol (only populated when requested).
 	Body string
 
-	// DocComment is the documentation comment immediately preceding the symbol.
+	// DocComment holds the declaration comment or Python docstring summary.
 	DocComment string
 
 	// Complexity is the estimated cyclomatic complexity of the function/method body.
@@ -167,10 +167,16 @@ func (s *Symbol) LineCount() int {
 	return int(s.EndLine-s.StartLine) + 1
 }
 
-// HasTestAttribute reports whether an attribute marks a test, including Rust inline tests.
+const testAttributeName = "test"
+
+// HasTestAttribute includes test-only declarations such as Rust cfg(test) helpers.
 func (s *Symbol) HasTestAttribute() bool {
+	if s.Language == rustLang.Language() {
+		testOnly, _ := s.rustTestFlags()
+		return testOnly
+	}
 	for _, attr := range s.Attributes {
-		if strings.Contains(attr, "test") {
+		if strings.Contains(attr, testAttributeName) {
 			return true
 		}
 	}

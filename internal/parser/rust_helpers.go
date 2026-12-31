@@ -30,7 +30,7 @@ func RustSerdeCallbacks(sym *Symbol) []string {
 		return nil
 	}
 	source := []byte(text)
-	root, closeTree, err := parseTree(context.Background(), rustLang.caps.SitterLanguage, source, nil)
+	root, closeTree, err := parseTree(context.Background(), rustLang.Capabilities().SitterLanguage, source, nil)
 	if err != nil {
 		return nil
 	}
@@ -139,6 +139,52 @@ func nodeIndex(node, parent *sitter.Node) int {
 		}
 	}
 	return -1
+}
+
+// IsRustTest requires an explicit test attribute. A cfg(test) helper can
+// live in test-only code without being a runnable test.
+func (s *Symbol) IsRustTest() bool {
+	if s.Language != rustLang.Language() || s.Kind != KindFunction {
+		return false
+	}
+	_, runnable := s.rustTestFlags()
+	return runnable
+}
+
+// Match attribute paths, not arbitrary text in docs or cfg(not(test)).
+// Only recognize a direct test predicate. Nested cfg conditions can also
+// enable the declaration in a production build.
+func (s *Symbol) rustTestFlags() (testOnly, runnable bool) {
+	for _, attr := range s.Attributes {
+		attr = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(attr, "#["), "]"))
+		path, args, _ := strings.Cut(attr, "(")
+		// A name-value attribute such as #[doc = "See foo::test()"]
+		// can contain a path in its value. Test options follow the '('.
+		if strings.Contains(path, "=") {
+			continue
+		}
+		path = strings.TrimSpace(path)
+		if path == "cfg" && strings.TrimSpace(strings.TrimSuffix(args, ")")) == testAttributeName {
+			testOnly = true
+		}
+		if i := strings.LastIndex(path, "::"); i >= 0 {
+			path = strings.TrimSpace(path[i+2:])
+		}
+		switch path {
+		case testAttributeName, "rstest", "test_case", "wasm_bindgen_test":
+			return true, true
+		}
+	}
+	return testOnly, false
+}
+
+// RustImplType reduces a parser receiver ("Trait for Type<T>") to "Type".
+func RustImplType(receiver string) string {
+	if _, implType, ok := strings.Cut(receiver, " for "); ok {
+		receiver = implType
+	}
+	name, _, _ := strings.Cut(receiver, "<")
+	return name
 }
 
 // implReceiver extracts the receiver type from a method's parent impl_item.

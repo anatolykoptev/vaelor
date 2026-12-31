@@ -43,8 +43,8 @@ func (f *fakeGitHubCodeSearchForge) SearchIssues(ctx context.Context, query stri
 	return nil, nil
 }
 
-func (f *fakeGitHubCodeSearchForge) SearchRepos(ctx context.Context, query, sort string) ([]forge.RepoSearchResult, error) {
-	return nil, nil
+func (f *fakeGitHubCodeSearchForge) SearchRepos(ctx context.Context, query, sort string) (forge.RepoSearchPage, error) {
+	return forge.RepoSearchPage{}, nil
 }
 
 func TestHandleGithubCodeSearch(t *testing.T) {

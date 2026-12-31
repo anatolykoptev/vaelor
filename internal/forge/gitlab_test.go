@@ -176,6 +176,13 @@ func TestGitLabSearchCode(t *testing.T) {
 		t.Fatalf("len(result.Results) = %d, want 1", len(result.Results))
 	}
 	r := result.Results[0]
+	if result.Query != "func main" || r.Engine != "gitlab" || result.Total != 1 || result.Incomplete {
+		t.Errorf("missing GitLab metadata: %+v", result)
+	}
+	limited, err := g.SearchCode(t.Context(), "func main", []string{"owner/repo", "other/repo"}, SearchCodeOptions{MaxResults: 1})
+	if err != nil || !limited.Incomplete || len(limited.Results) != 1 {
+		t.Errorf("hidden truncation: %+v %v", limited, err)
+	}
 	if r.Name != "main.go" {
 		t.Errorf("Name = %q, want main.go", r.Name)
 	}
@@ -220,10 +227,11 @@ func TestGitLabSearchRepos(t *testing.T) {
 	})
 
 	g := newTestGitLabForge(t, mux)
-	results, err := g.SearchRepos(context.Background(), "myrepo", "stars")
+	page, err := g.SearchRepos(context.Background(), "myrepo", "stars")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
+	results := page.Results
 	if len(results) != 1 {
 		t.Fatalf("len(results) = %d, want 1", len(results))
 	}
@@ -324,5 +332,23 @@ func TestGitLabAuthHeader(t *testing.T) {
 	}
 	if gotToken != "gl-test-token" {
 		t.Errorf("PRIVATE-TOKEN = %q, want gl-test-token", gotToken)
+	}
+}
+
+func TestGitLabSearchCodePageBounds(t *testing.T) {
+	t.Parallel()
+	for _, total := range []string{"", "3"} {
+		g := NewGitLabForge("", "https://gitlab.test")
+		g.http.Transport = fixtureTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if total != "" {
+				w.Header().Set("X-Total", total)
+			}
+			w.Header().Set("X-Next-Page", "2")
+			_, _ = w.Write([]byte(`[{"filename":"main.go","path":"main.go","data":"a界b","ref":"dev"}]`))
+		})}
+		got, err := g.SearchCode(t.Context(), "term", []string{"owner/repo"}, SearchCodeOptions{PerPage: 1, MaxTotalChars: 3})
+		if err != nil || !got.Incomplete || len(got.Results) != 1 || got.Results[0].Content != "a" || got.TotalUnknown != (total == "") || (total != "" && got.Total != 3) {
+			t.Fatalf("page total %q: %+v, %v", total, got, err)
+		}
 	}
 }
