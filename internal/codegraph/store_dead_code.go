@@ -441,11 +441,18 @@ func (s *Store) upsertDeadCodeScores(ctx context.Context, repoKey string, candid
 	return nil
 }
 
+// deadCodeScoreKey is the identity a score is stored under: the graph of the
+// indexed repository and the file relative to its root.
+func deadCodeScoreKey(root, file string) (repoKey, relFile string) {
+	return GraphNameFor(root), relPath(file, root)
+}
+
 // LoadDeadCodeScore returns the pre-computed CE dead-code probability [0..1].
 // Higher = more likely genuine dead code. Returns (0, false) if not scored.
+// root is the repository path (not a graph name); file may be absolute under
+// root or already relative to it.
 func (s *Store) LoadDeadCodeScore(ctx context.Context, root, name, file string) (float32, bool) {
-	// Normalise: full paths must be converted to graph key (sha-prefix hash).
-	repoKey := GraphNameFor(root)
+	repoKey, file := deadCodeScoreKey(root, file)
 	conn, err := s.acquireAGE(ctx)
 	if err != nil {
 		return 0, false
