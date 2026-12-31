@@ -298,6 +298,7 @@ func TestAnalyze_HiddenCallerRank(t *testing.T) {
 		"lib/render.go": "package lib\n\nfunc render() {}\nvar _ = render\n",
 		"lib/near.go":   "package lib\n\nvar _ = \"render\"\nvar _ = render\n",
 		"app/far.go":    "package app\n\nvar _ = page.render\n",
+		"lib/imp.go":    "package lib\n\nimport \"x/render\"\n",
 	}
 	matches := []oxcodes.SearchMatch{
 		{File: "app/far.go", Line: 3}, {File: "lib/imp.go", Line: 3}, {File: "lib/near.go", Line: 3}, {File: "lib/near.go", Line: 4}, {File: "lib/render.go", Line: 4},
