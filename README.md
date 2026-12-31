@@ -235,6 +235,7 @@ Reaching a remote host uses the system `ssh` binary directly; Vaelor doesn't mai
 | `RESEARCH_LLM_API_KEY` | *(optional)* | Key for that endpoint, not needed for a local server |
 | `RESEARCH_GITHUB_TOKEN` | *(off)* | Token for GitHub research only, see [Research token](#research-token) |
 | `RESEARCH_GITHUB_PRIVATE_OWNERS` | *(off)* | Owners whose private repositories research may read, `owner` or `owner=token` |
+| `RESEARCH_GITHUB_HELPER` | *(off)* | Executable that prints the two settings above for each research request |
 | `GITHUB_TOKEN` | *(optional)* | Higher API rate limits, private repos |
 | `WORKSPACE_DIR` | `/tmp/go-code-workspace` | Temp directory for cloned repos |
 | `MAX_FILE_KB` | `512` | Max file size to parse (KB) |
@@ -296,6 +297,16 @@ export RESEARCH_GITHUB_PRIVATE_OWNERS="my-user,my-org=$MY_ORG_TOKEN"
 - Private results are ranked apart from public ones, appear in `private_examples`, and carry `"private": true`. Do not copy them into public work.
 - Private repositories of any other owner are reported like missing ones, except that an SSO 403 can reveal a repository named explicitly.
 - On a shared MCP server, **every client that can call the tool can read those private repositories.**
+
+A token that expires, such as a GitHub App installation token, goes stale in a running server. Set `RESEARCH_GITHUB_HELPER` to the absolute path of an executable instead. Vaelor runs it at the start of each GitHub research request, never at server start and never for local research. It gets no arguments and an empty stdin, and no shell is involved. It prints at most these two lines, both optional:
+
+```
+RESEARCH_GITHUB_TOKEN=<token or empty>
+RESEARCH_GITHUB_PRIVATE_OWNERS=<same format as the variable>
+```
+
+- If either of the two variables is set in the environment, even to an empty value, the helper is not run.
+- If the helper fails, research runs anonymously and the report carries a warning with a short reason, never the helper's output. It fails if the path is not absolute, it cannot be run, it exits with an error, takes over 10 seconds, leaves its output open, prints over 64 KiB, prints any other line or a malformed owner list.
 
 ## Architecture
 

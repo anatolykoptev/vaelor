@@ -67,7 +67,7 @@ func handleCodeResearch(
 	analyzeDeps analyze.Deps, semDeps *SemanticDeps,
 ) (*mcp.CallToolResult, error) {
 	if input.githubMode() {
-		return githubResearchResult(ctx, input, analyzeDeps, researchGitHub()), nil
+		return githubResearchResult(ctx, input, analyzeDeps, researchGitHub(ctx, input)), nil
 	}
 	if input.Repo == "" {
 		return errResult(shortMissingRepoMsg(ctx, semStore(semDeps), analyzeDeps.LocalRepoDirs)), nil

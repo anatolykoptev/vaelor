@@ -125,14 +125,16 @@ func (d *deltaCommand) pin(ctx context.Context) error {
 	return nil
 }
 
-// Keep draining stdout even after the cap so OxRed can clean up its clone.
-type oxRedOutput struct {
+// cappedOutput holds at most limit bytes of a child's output. It keeps draining
+// after the cap so that OxRed can clean up its clone.
+type cappedOutput struct {
+	limit    int
 	data     bytes.Buffer
 	overflow bool
 }
 
-func (w *oxRedOutput) Write(p []byte) (int, error) {
-	if w.data.Len()+len(p) > maxOxRedReportBytes {
+func (w *cappedOutput) Write(p []byte) (int, error) {
+	if w.data.Len()+len(p) > w.limit {
 		w.overflow = true
 	}
 	if !w.overflow {
@@ -147,7 +149,7 @@ func runLocalOxRed(ctx context.Context, in ReviewDeltaInput) (string, error) {
 	cmd.Env = append(os.Environ(), "OXRED_TEST_COVERAGE=1")
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = oxRedShutdownGrace
-	var stdout oxRedOutput
+	stdout := cappedOutput{limit: maxOxRedReportBytes}
 	cmd.Stdout = &stdout
 	err := cmd.Run()
 	if ctx.Err() != nil {
