@@ -3,7 +3,6 @@ package impact
 import (
 	"cmp"
 	"context"
-	"fmt"
 	"log/slog"
 	"math"
 	"path/filepath"
