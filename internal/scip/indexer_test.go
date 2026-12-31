@@ -72,3 +72,43 @@ func contains(s, substr string) bool {
 
 // TestRunIndexer_ScipGo was removed: scip-go is no longer installed in the
 // Docker image because Go analysis is handled by internal/goanalysis (go/types).
+
+// The stand-in fails the way scip-python 0.6.x does in the image and in the
+// indexing copy: no --environment means a pip lookup, no --project-version
+// means a crash outside a git checkout.
+func TestRunIndexer_PythonNeedsNoPipOrGit(t *testing.T) {
+	bin := t.TempDir()
+	script := `#!/bin/sh
+env_file="" version=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --environment) env_file="$2"; shift ;;
+    --project-version) version="$2"; shift ;;
+  esac
+  shift
+done
+[ -n "$env_file" ] || { echo "Could not find valid pip command"; exit 1; }
+[ "$(/bin/cat "$env_file")" = "[]" ] || { echo "bad environment file"; exit 1; }
+[ -n "$version" ] || { echo "undefined project version"; exit 1; }
+`
+	if err := os.WriteFile(filepath.Join(bin, "scip-python"), []byte(script), 0o700); err != nil { //nolint:gosec // test stand-in must be executable
+		t.Fatalf("write stand-in: %v", err)
+	}
+	t.Setenv("PATH", bin)
+
+	cfg, ok := gocodescip.DetectIndexer("python")
+	if !ok {
+		t.Fatal("no python indexer registered")
+	}
+	repo := t.TempDir()
+	if _, err := gocodescip.RunIndexer(context.Background(), cfg, repo); err != nil {
+		t.Fatalf("RunIndexer: %v", err)
+	}
+	left, err := os.ReadDir(repo)
+	if err != nil {
+		t.Fatalf("read repo: %v", err)
+	}
+	if len(left) != 0 {
+		t.Errorf("files written into the repo: %v", left)
+	}
+}

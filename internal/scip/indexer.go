@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -48,9 +49,19 @@ func runIndexer(ctx context.Context, cfg IndexerConfig, dir, outPath string) (st
 	realHome, _ := os.UserHomeDir()
 
 	args := cfg.Args
+	if cfg.Name == indexerScipPython {
+		// Without --environment scip-python lists installed packages with pip,
+		// which the image does not ship. An empty list needs no pip and installs
+		// nothing from the repo. The file lives in the throwaway HOME.
+		envFile := filepath.Join(home, "python-environment.json")
+		if err := os.WriteFile(envFile, []byte("[]"), 0o600); err != nil {
+			return "", fmt.Errorf("scip: write python environment file: %w", err)
+		}
+		args = append(slices.Clone(args), "--environment", envFile)
+	}
 	indexPath := filepath.Join(dir, "index.scip")
 	if outPath != "" && outputFlagIndexers[cfg.Name] {
-		args = append(append([]string{}, cfg.Args...), "--output", outPath)
+		args = append(slices.Clone(args), "--output", outPath)
 		indexPath = outPath
 	}
 	//nolint:gosec // cfg.Name and cfg.Args are from a controlled registry, not user input.

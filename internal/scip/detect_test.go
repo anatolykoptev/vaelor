@@ -18,7 +18,7 @@ func TestDetectIndexer(t *testing.T) {
 		{"go", false, "", nil},
 		{"typescript", true, "scip-typescript", []string{"index"}},
 		{"javascript", true, "scip-typescript", []string{"index", "--infer-tsconfig"}},
-		{"python", true, "scip-python", []string{"index", "."}},
+		{"python", true, "scip-python", []string{"index", ".", "--project-version", "0"}},
 		{"java", true, "scip-java", []string{"index"}},
 		{"rust", true, "rust-analyzer", []string{"scip", "."}},
 		{"ruby", true, "scip-ruby", nil},     // deferred: no linux/aarch64 prebuilt
