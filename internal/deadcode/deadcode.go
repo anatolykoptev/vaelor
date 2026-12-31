@@ -44,6 +44,19 @@ type Options struct {
 	Ctx context.Context //nolint:containedctx
 }
 
+// RepoOptions is the option set every whole-repository report starts from, so
+// that dead_code and explore count the same symbols.
+func RepoOptions(ctx context.Context, cg *callgraph.CallGraph, root, language string, ox *oxcodes.Client) Options {
+	return Options{
+		HookCallbacks: cg.HookCallbacks,
+		Relationships: cg.TypeRels,
+		OxCodes:       ox,
+		Root:          root,
+		Language:      language,
+		Ctx:           ctx,
+	}
+}
+
 // DeadSymbol is a function/method with zero incoming calls.
 type DeadSymbol struct {
 	Name       string `json:"name"`
@@ -60,6 +73,7 @@ type DeadSymbol struct {
 	StringRefVerified bool `json:"-"`
 
 	language string // declaration language for the string-reference pass; not serialized
+	receiver string // enclosing type, for the dispatch pass; not serialized
 }
 
 // Result is the output of dead code analysis.
@@ -93,6 +107,7 @@ func Analyze(cg *callgraph.CallGraph, opts Options) *Result {
 	ifaceInfo := buildInterfaceInfo(cg.Symbols, opts.Relationships, cg.Edges)
 	candidates := dropSerdeCallbacks(funcSymbols, cg.Symbols)
 	dead := collectDeadSymbols(candidates, called, hookSet, ifaceInfo, opts)
+	dead = applyPyDispatch(cg, dead)
 
 	// Second pass: check if "dead" symbols have string references via ox-codes.
 	// This catches callbacks, reflection, and config-driven dispatch that the
@@ -210,6 +225,7 @@ func collectDeadSymbols(
 			Exported:   exported,
 			Confidence: classifyConfidence(sym, exported),
 			language:   sym.Language,
+			receiver:   sym.Receiver,
 		})
 	}
 	return dead
