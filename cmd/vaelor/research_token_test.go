@@ -42,6 +42,10 @@ type fakeGitHub struct {
 	codeStatus int // any other status than 200 fails code search
 	incomplete bool
 	phrases    string // the model's answer, when RESEARCH_LLM_BASE is set
+	// hold, when set, may block a request before it is answered. What it
+	// returns runs after the answer is made.
+	hold       func(*http.Request) func()
+	repoStatus int // a status other than 200 fails repository search
 }
 
 type fakeCodeHit struct {
@@ -59,6 +63,9 @@ var fakeRepos = map[string]bool{ // name to private
 }
 
 func (f *fakeGitHub) RoundTrip(req *http.Request) (*http.Response, error) {
+	if f.hold != nil {
+		defer f.hold(req)() // runs after the unlock
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.requests = append(f.requests, req.Clone(req.Context()))
@@ -119,6 +126,9 @@ func (f *fakeGitHub) RoundTrip(req *http.Request) (*http.Response, error) {
 		return reply(http.StatusOK, `{"items":[]}`)
 	}
 	if path == "/search/repositories" {
+		if f.repoStatus != 0 {
+			return reply(f.repoStatus, `{"message":"API rate limit exceeded"}`)
+		}
 		if f.stale {
 			return reply(http.StatusOK, `{"items":[{"full_name":"other/secret","private":false,"visibility":"public"}]}`)
 		}
@@ -346,7 +356,7 @@ func TestResearchPrivateOwnersWithoutAToken(t *testing.T) {
 	f := &fakeGitHub{}
 	r, out := f.research(t, map[string]string{"RESEARCH_GITHUB_PRIVATE_OWNERS": "mine,team"})
 	f.authorization(t, func(*http.Request) string { return "" })
-	const warning = "private search is off for owners without a token: set RESEARCH_GITHUB_TOKEN"
+	const warning = "private search is off for owners without a token: use owner=token or a shared research token"
 	if strings.Count(out, warning) != 1 || projectByName(r, "open/lib").Repo == "" || len(r.PrivateExamples) != 0 {
 		t.Fatalf("report: %s", out)
 	}
