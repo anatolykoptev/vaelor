@@ -157,9 +157,9 @@ func TestComputeASTDiff_Flow(t *testing.T) {
 	if diff == nil {
 		t.Fatal("expected a diff")
 	}
-	want := []string{"update type_identifier to Other"}
-	if diff.TotalChanges != 1 || len(diff.Changes) != 1 {
-		t.Fatalf("changes = %d %q, want %q", diff.TotalChanges, diff.Changes, want)
+	want := []string{"update identifier(Value) to Other"}
+	if !slices.Equal(diff.Changes, want) {
+		t.Fatalf("changes = %q, want %q", diff.Changes, want)
 	}
 }
 
@@ -180,7 +180,7 @@ func TestAnnotateASTDiffs_TSX(t *testing.T) {
 	if diff == nil {
 		t.Fatal("expected a diff")
 	}
-	want := []string{"update identifier to two"}
+	want := []string{"update identifier(one) to two"}
 	if !slices.Equal(diff.Changes, want) {
 		t.Fatalf("changes = %q, want %q", diff.Changes, want)
 	}
