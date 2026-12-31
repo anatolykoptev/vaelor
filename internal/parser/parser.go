@@ -275,7 +275,7 @@ func ParseFile(path string, source []byte, opts ParseOpts) (*ParseResult, error)
 		return nil, err
 	}
 	// Override with detected language: one handler may serve multiple languages
-	// (typescriptHandler parses .js as "javascript", not its canonical "typescript").
+	// (tsxHandler parses .js as "javascript", not its canonical "typescript").
 	result.Language = lang
 	return result, nil
 }

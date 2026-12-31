@@ -1,6 +1,7 @@
 package compare
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/smacker/gum"
@@ -125,5 +126,20 @@ func TestSummarizeActions_Empty(t *testing.T) {
 	result = summarizeActions([]*gum.Action{}, "go")
 	if result != nil {
 		t.Errorf("expected nil for zero-length actions, got %v", result)
+	}
+}
+
+// JSX is legal in JavaScript; under the TypeScript grammar the apostrophe opens a
+// string that swallows the call, so the renamed callee is never seen (#1183).
+func TestComputeASTDiff_JavaScriptJSX(t *testing.T) {
+	bodyA := "function A() {\n  return <p>Don't stop {helper()} now</p>;\n}"
+	bodyB := "function A() {\n  return <p>Don't stop {renamed()} now</p>;\n}"
+
+	diff := ComputeASTDiff(bodyA, bodyB, "javascript")
+	if diff == nil {
+		t.Fatal("expected non-nil DiffSummary")
+	}
+	if want := "update identifier(helper) to renamed"; !slices.Contains(diff.Changes, want) {
+		t.Errorf("Changes = %q, want %q", diff.Changes, want)
 	}
 }

@@ -1,6 +1,8 @@
 package parser
 
 import (
+	"regexp"
+
 	sitter "github.com/smacker/go-tree-sitter"
 
 	"github.com/anatolykoptev/vaelor/internal/parser/preproc"
@@ -47,7 +49,8 @@ func init() {
 func (h *vueHandler) Extensions() []string { return []string{".vue"} }
 
 // Capabilities delegates to TypeScript's capabilities — <script> blocks are
-// parsed with the TS grammar and queries. Called lazily, after all inits.
+// parsed with the TS grammar and queries (TSX for JSX blocks, see
+// vueScriptBase). Called lazily, after all inits.
 func (h *vueHandler) Capabilities() Capabilities { return tsLang.Capabilities() }
 
 // MapCapture delegates to the TypeScript capture mapper since <script> blocks are TypeScript.
@@ -55,11 +58,23 @@ func (h *vueHandler) MapCapture(captureName string, node *sitter.Node, source []
 	return tsLang.MapCapture(captureName, node, source)
 }
 
+// vueJSXScript matches a <script> opening tag that declares JSX.
+var vueJSXScript = regexp.MustCompile(`<script\b[^>]*\slang=["'][jt]sx["']`)
+
+// vueScriptBase picks the grammar for an SFC's <script> blocks: TSX when a block
+// declares lang="jsx" or lang="tsx", which the TypeScript grammar cannot parse.
+func vueScriptBase(src []byte) *parserBase {
+	if vueJSXScript.Match(src) {
+		return &tsxLang.parserBase
+	}
+	return &tsLang.parserBase
+}
+
 // Parse extracts <script setup> and <script> blocks, delegates to the TypeScript
 // parser, and remaps symbol line numbers back to the original .vue file coordinates.
 func (h *vueHandler) Parse(path string, src []byte, opts ParseOpts) (*ParseResult, error) {
 	vs := preproc.ExtractVue(src)
-	result, err := parseWithTSAndRemap(path, vs, "vue", opts)
+	result, err := parseVirtualWithRemap(vueScriptBase(src), path, vs, "vue", opts)
 	if err != nil {
 		return nil, err
 	}
