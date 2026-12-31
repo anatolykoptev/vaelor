@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -84,7 +85,7 @@ func TestPrivateTargetsKeepTheMatchedFiles(t *testing.T) {
 
 // hangingSource answers everything but code search, which lasts as long as
 // its context does.
-type hangingSource struct{ searches *int }
+type hangingSource struct{ searches *atomic.Int32 }
 
 func (hangingSource) Authenticated() bool            { return true }
 func (hangingSource) MayReadPrivate(string) bool     { return true }
@@ -92,7 +93,7 @@ func (hangingSource) PrivateOwnerGroups() [][]string { return [][]string{{"mine"
 func (hangingSource) ResearchNotes() []string        { return nil }
 
 func (s hangingSource) SearchPrivateCode(ctx context.Context, _ string, _ int) ([]forge.CodeHit, bool, error) {
-	*s.searches++
+	s.searches.Add(1)
 	<-ctx.Done()
 	return nil, false, ctx.Err()
 }
@@ -124,20 +125,56 @@ func (hangingSource) FileAtCommit(ctx context.Context, repo, _, _ string) (strin
 
 func TestHangingCodeSearchLeavesTimeToRead(t *testing.T) {
 	t.Parallel()
-	searches := 0
+	var searches atomic.Int32
+	model := func(context.Context, string) (string, error) { return `["message bus"]`, nil }
 	out, err := GitHubReuse(t.Context(), Input{},
-		GitHubQuery{Query: "event relay", codeSearchLimit: 50 * time.Millisecond}, hangingSource{&searches})
+		GitHubQuery{Query: "event relay", Phrases: model, codeSearchLimit: 50 * time.Millisecond}, hangingSource{&searches})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(out.Examples) != 1 || len(out.PrivateExamples) != 1 {
 		t.Fatalf("results lost: %+v", out)
 	}
-	// The expired deadline sends nothing more and every owner is named.
+	// Each group sends one search. The expired deadline sends nothing more and
+	// every owner is named.
 	want := []string{"private code search for mine: request timed out or cancelled",
 		"private code search for team: request timed out or cancelled"}
-	if searches != 1 || !slices.Equal(out.Warnings, want) {
-		t.Fatalf("searches %d, warnings %q", searches, out.Warnings)
+	if searches.Load() != 2 || !slices.Equal(out.Warnings, want) {
+		t.Fatalf("searches %d, warnings %q", searches.Load(), out.Warnings)
+	}
+}
+
+// hangingRepoSource leaves the private repository search of the second group
+// unanswered.
+type hangingRepoSource struct{ hangingSource }
+
+func (s hangingRepoSource) SearchPrivateRepos(ctx context.Context, query string, group int) (forge.RepoSearchPage, error) {
+	if group == 1 {
+		<-ctx.Done()
+		return forge.RepoSearchPage{}, ctx.Err()
+	}
+	return s.hangingSource.SearchPrivateRepos(ctx, query, group)
+}
+
+func (hangingRepoSource) SearchPrivateCode(ctx context.Context, _ string, _ int) ([]forge.CodeHit, bool, error) {
+	return nil, false, ctx.Err()
+}
+
+// Without a limit of its own the search would end with the research budget, and
+// no file would be read.
+func TestHangingPrivateRepoSearchLeavesTheResults(t *testing.T) {
+	t.Parallel()
+	out, err := GitHubReuse(t.Context(), Input{},
+		GitHubQuery{Query: "event relay", privateSearchLimit: 50 * time.Millisecond}, hangingRepoSource{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Examples) != 1 || len(out.PrivateExamples) != 1 {
+		t.Fatalf("results lost: %+v", out)
+	}
+	want := []string{"private search for team: request timed out or cancelled"}
+	if !slices.Equal(out.Warnings, want) {
+		t.Fatalf("warnings %q", out.Warnings)
 	}
 }
 

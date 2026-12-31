@@ -605,8 +605,8 @@ func loadConfig() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	if _, err := forge.ParseResearchOwners(env.Str("RESEARCH_GITHUB_PRIVATE_OWNERS", "")); err != nil {
-		return Config{}, fmt.Errorf("RESEARCH_GITHUB_PRIVATE_OWNERS: %w", err)
+	if _, err := forge.ParseResearchOwners(env.Str(researchOwnersEnv, "")); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", researchOwnersEnv, err)
 	}
 	mode, err := parseFusionMode(env.Str("ANALYZE_RANK_FUSION_MODE", string(analyze.FusionModeMinmax)))
 	if err != nil {
@@ -1009,9 +1009,10 @@ func researchGitHub(ctx context.Context, in CodeResearchInput) *forge.GitHubForg
 }
 
 // Name the setting that lifts the anonymous limit to someone who has a token
-// configured for other work.
+// configured for other work. Not to a helper user: setting it would switch the
+// helper off.
 func hintResearchToken(r *research.GitHubReport, client *forge.GitHubForge) {
-	if client.Authenticated() || (env.Str("GITHUB_TOKEN", "") == "" && env.Str("GH_TOKEN", "") == "") {
+	if client.Authenticated() || env.Str(researchHelperEnv, "") != "" || (env.Str("GITHUB_TOKEN", "") == "" && env.Str("GH_TOKEN", "") == "") {
 		return
 	}
 	limited := func(s string) bool { return strings.Contains(s, "GitHub rate or access limit") }

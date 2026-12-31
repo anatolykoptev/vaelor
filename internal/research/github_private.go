@@ -12,6 +12,7 @@ import (
 
 	"github.com/anatolykoptev/go-kit/rerank"
 	"github.com/anatolykoptev/vaelor/internal/forge"
+	"golang.org/x/sync/errgroup"
 )
 
 // researchClient is a source that may carry research credentials.
@@ -48,31 +49,49 @@ func plainText(text string) bool {
 	})
 }
 
+// A group whose repository search and then code search both hang takes 6 s and
+// codeSearchTimeout, under half of githubTimeout. The rest is left for the
+// public searches and for reading files.
+const privateSearchTimeout = githubTimeout / 5
+
 // searchPrivate adds one search for each token, limited to its owners, with
-// the same public phrase. A failing owner does not stop the others. It also
+// the same public phrase. The searches run at the same time and are reported in
+// the order of the groups. A failing owner does not stop the others. It also
 // returns the groups whose token GitHub rejected.
-func (out *GitHubReport) searchPrivate(ctx context.Context, language, phrase string, access researchClient) ([][]forge.RepoSearchResult, map[int]bool) {
+func (out *GitHubReport) searchPrivate(ctx context.Context, q GitHubQuery, phrase string, access researchClient) ([][]forge.RepoSearchResult, map[int]bool) {
 	var pages [][]forge.RepoSearchResult
 	rejected := make(map[int]bool)
-	for i, owners := range access.PrivateOwnerGroups() {
-		if ctx.Err() != nil {
-			break
-		}
+	if ctx.Err() != nil {
+		return pages, rejected
+	}
+	limited, cancel := context.WithTimeout(ctx, cmp.Or(q.privateSearchLimit, privateSearchTimeout))
+	defer cancel()
+	groups := access.PrivateOwnerGroups()
+	found := make([]forge.RepoSearchPage, len(groups))
+	errs := make([]error, len(groups))
+	var running errgroup.Group
+	for i, owners := range groups {
 		query := strings.TrimSuffix(phrase, " in:readme") + " is:private archived:false fork:false"
 		for _, owner := range owners {
 			query += " user:" + owner
 		}
-		if language != "" {
-			query += " language:" + language
+		if q.Language != "" {
+			query += " language:" + q.Language
 		}
 		out.Queries = append(out.Queries, query)
-		page, err := access.SearchPrivateRepos(ctx, query, i)
-		if err != nil {
+		running.Go(func() error {
+			found[i], errs[i] = access.SearchPrivateRepos(limited, query, i)
+			return nil
+		})
+	}
+	_ = running.Wait()
+	for i, owners := range groups {
+		if err := errs[i]; err != nil {
 			out.Warnings = append(out.Warnings, "private search for "+strings.Join(owners, ", ")+": "+sourceIssue(err))
 			rejected[i] = rejectedToken(err)
 			continue
 		}
-		pages = append(pages, slices.DeleteFunc(slices.Clone(page.Results), func(r forge.RepoSearchResult) bool {
+		pages = append(pages, slices.DeleteFunc(slices.Clone(found[i].Results), func(r forge.RepoSearchResult) bool {
 			owner, _, _ := strings.Cut(r.FullName, "/")
 			return !r.Private || !slices.ContainsFunc(owners, func(o string) bool { return strings.EqualFold(o, owner) })
 		}))
@@ -88,45 +107,50 @@ const codeSearchTimeout = 8 * time.Second
 
 // searchPrivateCode searches the code of each owner group for the phrase of the
 // description and for the first model phrase. It returns the matching private
-// repositories with their files, best first. A group stops at its first failure,
-// and a group with a rejected token is not searched. One deadline covers all.
+// repositories with their files, best first. The groups run at the same time
+// and are merged in their order. A group with a rejected token is not searched.
+// One deadline covers all.
 func (out *GitHubReport) searchPrivateCode(ctx context.Context, q GitHubQuery, phrase string, model []string, rejected map[int]bool, access researchClient) []githubTarget {
 	ctx, cancel := context.WithTimeout(ctx, cmp.Or(q.codeSearchLimit, codeSearchTimeout))
 	defer cancel()
 	phrases := []string{strings.ToLower(strings.TrimSuffix(phrase, " in:readme"))}
 	phrases = append(phrases, model[:min(len(model), 1)]...)
-	var lists [][]string
-	found := make(map[string]*githubTarget)
-	incomplete := false
-	for i, owners := range access.PrivateOwnerGroups() {
+	groups := access.PrivateOwnerGroups()
+	searched := make([]groupCodeSearch, len(groups))
+	var running errgroup.Group
+	for i, owners := range groups {
 		if rejected[i] {
 			continue
 		}
-		failed := func(err error) {
-			out.Warnings = append(out.Warnings, "private code search for "+strings.Join(owners, ", ")+": "+sourceIssue(err))
+		var qualifiers string
+		for _, owner := range owners {
+			qualifiers += " user:" + owner
 		}
-		for n, text := range phrases {
-			if err := ctx.Err(); err != nil {
-				failed(err)
-				break
-			}
-			query := text
-			for _, owner := range owners {
-				query += " user:" + owner
-			}
-			if q.Language != "" {
-				query += " language:" + q.Language
-			}
+		if q.Language != "" {
+			qualifiers += " language:" + q.Language
+		}
+		running.Go(func() error {
+			searched[i] = searchGroupCode(ctx, phrases, qualifiers, i, access)
+			return nil
+		})
+	}
+	_ = running.Wait()
+	var lists [][]string
+	found := make(map[string]*githubTarget)
+	incomplete := false
+	for i, owners := range groups {
+		group := searched[i]
+		for n, query := range group.queries {
 			out.Queries = append(out.Queries, query)
 			if n > 0 {
 				out.ModelQueries = append(out.ModelQueries, query)
 			}
-			hits, partial, err := access.SearchPrivateCode(ctx, query, i)
-			if err != nil {
-				failed(err)
-				break
-			}
-			incomplete = incomplete || partial
+		}
+		if group.err != nil {
+			out.Warnings = append(out.Warnings, "private code search for "+strings.Join(owners, ", ")+": "+sourceIssue(group.err))
+		}
+		incomplete = incomplete || group.incomplete
+		for _, hits := range group.hits {
 			var list []string
 			for _, hit := range hits {
 				owner, _, _ := strings.Cut(hit.Repo, "/")
@@ -154,6 +178,34 @@ func (out *GitHubReport) searchPrivateCode(ctx context.Context, q GitHubQuery, p
 		targets = append(targets, *found[hit.ID])
 	}
 	return targets
+}
+
+// groupCodeSearch is what the code searches of one owner group produced.
+type groupCodeSearch struct {
+	queries    []string // as sent
+	hits       [][]forge.CodeHit
+	incomplete bool
+	err        error
+}
+
+// searchGroupCode sends the phrases of one group in order and stops at the
+// first failure.
+func searchGroupCode(ctx context.Context, phrases []string, qualifiers string, group int, access researchClient) (out groupCodeSearch) {
+	for _, phrase := range phrases {
+		if out.err = ctx.Err(); out.err != nil {
+			break
+		}
+		query := phrase + qualifiers
+		out.queries = append(out.queries, query)
+		hits, partial, err := access.SearchPrivateCode(ctx, query, group)
+		if err != nil {
+			out.err = err
+			break
+		}
+		out.incomplete = out.incomplete || partial
+		out.hits = append(out.hits, hits)
+	}
+	return out
 }
 
 // privateTargets fills the private slots by turns from code search and from
