@@ -1,6 +1,9 @@
 package routes
 
-import "regexp"
+import (
+	"bytes"
+	"regexp"
+)
 
 // PythonMatcher extracts HTTP routes from Python source code.
 type PythonMatcher struct{}
@@ -23,6 +26,9 @@ var (
 	pyFastAPIRe = regexp.MustCompile(
 		`@\w+\.(get|post|put|delete|patch)\(\s*["']([^"']+)["']`,
 	)
+
+	// The statement a decorator stack applies to.
+	pyDefRe = regexp.MustCompile(`(?m)^[ \t]*(?:async[ \t]+def|def|class)[ \t]`)
 )
 
 // Client-side patterns.
@@ -34,8 +40,9 @@ var (
 )
 
 // Match scans Python source and returns all detected routes.
-// Each returned Route has its Line field set to the 1-based line number of the
-// match in source — a hard prerequisite for the enclosing-function resolver.
+// Each returned Route has its Line field set to a 1-based line number — a hard
+// prerequisite for the enclosing-function resolver. For a decorator route it is
+// the line of the decorated def (or class); for a client call, of the match.
 func (p *PythonMatcher) Match(source []byte) []Route {
 	var routes []Route
 
@@ -49,7 +56,7 @@ func (p *PythonMatcher) Match(source []byte) []Route {
 			RawPath:   raw,
 			Framework: "python",
 			Side:      "server",
-			Line:      lineAt(source, loc[0]),
+			Line:      decoratedLine(source, loc[0]),
 		})
 	}
 
@@ -64,7 +71,7 @@ func (p *PythonMatcher) Match(source []byte) []Route {
 			RawPath:   raw,
 			Framework: "python",
 			Side:      "server",
-			Line:      lineAt(source, loc[0]),
+			Line:      decoratedLine(source, loc[0]),
 		})
 	}
 
@@ -84,4 +91,17 @@ func (p *PythonMatcher) Match(source []byte) []Route {
 	}
 
 	return routes
+}
+
+// decoratedLine returns the line of the def or class that the decorator at
+// offset applies to: a function symbol starts there, below its decorators. An
+// "@..." that does not open its line (a comment, a string) keeps its own line.
+func decoratedLine(source []byte, offset int) uint32 {
+	lineStart := bytes.LastIndexByte(source[:offset], '\n') + 1
+	if len(bytes.TrimSpace(source[lineStart:offset])) == 0 {
+		if loc := pyDefRe.FindIndex(source[offset:]); loc != nil {
+			return lineAt(source, offset+loc[0])
+		}
+	}
+	return lineAt(source, offset)
 }
