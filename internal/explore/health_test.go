@@ -158,3 +158,62 @@ func TestComputeHealth_EmptyFiles(t *testing.T) {
 		t.Errorf("computeHealth(empty, empty) = %+v, want nil", got)
 	}
 }
+
+// Count real declarations from the parser, not handcrafted attributes. A
+// production-only or documented Rust file must not inflate test coverage,
+// while a cfg(test) helper and explicit tests still count as test files.
+func TestCollectTestFileCount_ParsedRustAttributes(t *testing.T) {
+	cases := []struct {
+		file, source string
+		want         int
+	}{
+		{"production.rs", `#[cfg(not(test))]
+fn prod() {}
+#[cfg(any(test, feature = "worker"))]
+fn shared() {}`, 0},
+		{"docs.rs", `#[doc = "Mentions testing."]
+fn documented() {}
+#[doc = "See foo::test()"]
+fn reference() {}`, 0},
+		{"helpers.rs", `#[cfg(test)]
+fn helper() {}`, 1},
+		{"checks.rs", `#[cfg(not(test))]
+fn prod() {}
+#[test]
+fn check() {}
+#[tokio::test(flavor = "current_thread")]
+async fn async_check() {}`, 1},
+	}
+	var allSymbols []*parser.Symbol
+	var allFiles []*ingest.File
+	for _, tc := range cases {
+		t.Run(tc.file, func(t *testing.T) {
+			file := &ingest.File{Path: "/repo/" + tc.file, RelPath: tc.file}
+			result, err := parser.ParseFile(file.Path, []byte(tc.source), parser.ParseOpts{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// In each fixture, the parser must retain an attribute containing
+			// "test"; otherwise the old substring predicate would not be exercised.
+			hasTestSpelling := false
+			for _, sym := range result.Symbols {
+				for _, attr := range sym.Attributes {
+					hasTestSpelling = hasTestSpelling || strings.Contains(attr, "test")
+				}
+			}
+			if !hasTestSpelling {
+				t.Fatal("expected a parsed attribute containing test")
+			}
+			if got := collectTestFileCount(result.Symbols, []*ingest.File{file}); got != tc.want {
+				t.Errorf("test file count = %d, want %d", got, tc.want)
+			}
+			allSymbols = append(allSymbols, result.Symbols...)
+			allFiles = append(allFiles, file)
+		})
+	}
+	// Filename-based detection remains independent of symbol attributes.
+	allFiles = append(allFiles, &ingest.File{Path: "/repo/main_test.go", RelPath: "main_test.go"})
+	if got := collectTestFileCount(allSymbols, allFiles); got != 3 {
+		t.Errorf("mixed repository test file count = %d, want 3", got)
+	}
+}

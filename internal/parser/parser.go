@@ -167,8 +167,11 @@ func (s *Symbol) LineCount() int {
 	return int(s.EndLine-s.StartLine) + 1
 }
 
-// HasTestAttribute reports whether an attribute marks a test, including Rust inline tests.
+// HasTestAttribute includes test-only declarations such as Rust cfg(test) helpers.
 func (s *Symbol) HasTestAttribute() bool {
+	if s.Language == rustLang.Language() {
+		return s.hasRustTestAttribute()
+	}
 	for _, attr := range s.Attributes {
 		if strings.Contains(attr, "test") {
 			return true

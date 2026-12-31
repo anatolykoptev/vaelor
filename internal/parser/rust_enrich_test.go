@@ -20,6 +20,30 @@ pub fn public_function() {}
 
 fn private_function() {}
 
+#[cfg(not(test))]
+fn in_production() {}
+
+#[cfg(test)]
+fn test_helper() {}
+
+#[doc = "mentions test code"]
+fn document() {}
+
+#[doc = "See foo::test()"]
+fn reference() {}
+
+#[tokio::test(flavor = "current_thread")]
+async fn configured() {}
+
+#[cfg(any(test, feature = "worker"))]
+fn shared() {}
+
+#[rstest::rstest]
+fn matrix() {}
+
+#[test_case(0)]
+fn case(x: usize) {}
+
 #[test]
 fn test_something() {}
 
@@ -49,6 +73,21 @@ impl Handler for Config {
 	byName := make(map[string]*parser.Symbol)
 	for _, sym := range result.Symbols {
 		byName[sym.Name] = sym
+	}
+
+	for _, tc := range []struct {
+		name     string
+		testOnly bool
+	}{
+		{"in_production", false}, {"document", false},
+		{"reference", false}, {"configured", true},
+		{"shared", false}, {"matrix", true}, {"case", true},
+		{"test_helper", true}, {"test_something", true}, {"test_async", true},
+	} {
+		sym := byName[tc.name]
+		if sym == nil || sym.HasTestAttribute() != tc.testOnly {
+			t.Errorf("Rust test classification for %s: %+v", tc.name, sym)
+		}
 	}
 
 	// Visibility checks.
