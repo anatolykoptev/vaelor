@@ -321,6 +321,11 @@ func TestResearchTokenDoesNotTrustSearchVisibility(t *testing.T) {
 	if projectByName(r, "other/secret").Issue != "GitHub source unavailable" || len(r.Examples) != 0 {
 		t.Fatalf("read on stale search data: %s", out)
 	}
+	for _, req := range f.requests {
+		if path := req.URL.Path; strings.Contains(path, "other/secret") && path != "/repos/other/secret" {
+			t.Errorf("read past the lookup: %s", path)
+		}
+	}
 }
 
 func TestResearchPrivateOwnersReachTheMCPTool(t *testing.T) {
