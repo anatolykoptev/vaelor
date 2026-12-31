@@ -141,6 +141,35 @@ func nodeIndex(node, parent *sitter.Node) int {
 	return -1
 }
 
+const rustTestAttributeName = "test"
+
+// Match attribute paths, not arbitrary text in docs or cfg(not(test)).
+// Only recognize a direct test predicate. Nested cfg conditions can also
+// enable the declaration in a production build.
+func (s *Symbol) hasRustTestAttribute() bool {
+	for _, attr := range s.Attributes {
+		attr = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(attr, "#["), "]"))
+		path, args, _ := strings.Cut(attr, "(")
+		// A name-value attribute such as #[doc = "See foo::test()"]
+		// can contain a path in its value. Test options follow the '('.
+		if strings.Contains(path, "=") {
+			continue
+		}
+		path = strings.TrimSpace(path)
+		if path == "cfg" && strings.TrimSpace(strings.TrimSuffix(args, ")")) == rustTestAttributeName {
+			return true
+		}
+		if i := strings.LastIndex(path, "::"); i >= 0 {
+			path = strings.TrimSpace(path[i+2:])
+		}
+		switch path {
+		case rustTestAttributeName, "rstest", "test_case", "wasm_bindgen_test":
+			return true
+		}
+	}
+	return false
+}
+
 // implReceiver extracts the receiver type from a method's parent impl_item.
 // Returns "Type" for plain impl, "Trait for Type" for trait impl.
 func implReceiver(methodNode *sitter.Node, source []byte) string {

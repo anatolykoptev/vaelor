@@ -1,8 +1,6 @@
 package explore
 
 import (
-	"strings"
-
 	"github.com/anatolykoptev/vaelor/internal/compare"
 	"github.com/anatolykoptev/vaelor/internal/goutil"
 	"github.com/anatolykoptev/vaelor/internal/ingest"
@@ -132,14 +130,11 @@ func collectSymbolMetrics(symbols []*parser.Symbol) symbolMetrics {
 // It recognises both Go/Python/Rust test-file naming conventions (via
 // langutil.IsTestFile) and Rust inline test modules (via #[test] attributes).
 func collectTestFileCount(symbols []*parser.Symbol, files []*ingest.File) int {
-	// Collect files that contain Rust test attributes (#[test], #[cfg(test)]).
-	rustTestFiles := make(map[string]struct{})
+	// Use the same declaration predicate as compare's test-file metrics.
+	attributeTestFiles := make(map[string]struct{})
 	for _, sym := range symbols {
-		for _, attr := range sym.Attributes {
-			if strings.Contains(attr, "test") {
-				rustTestFiles[sym.File] = struct{}{}
-				break
-			}
+		if sym.HasTestAttribute() {
+			attributeTestFiles[sym.File] = struct{}{}
 		}
 	}
 
@@ -150,7 +145,7 @@ func collectTestFileCount(symbols []*parser.Symbol, files []*ingest.File) int {
 			continue
 		}
 		// Check if any symbol in this file has a test attribute (Rust).
-		if _, ok := rustTestFiles[f.Path]; ok {
+		if _, ok := attributeTestFiles[f.Path]; ok {
 			testFiles++
 		}
 	}
