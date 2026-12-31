@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -56,6 +57,10 @@ func annotateASTDiffs(ctx context.Context, matches []SymbolMatch) {
 		lang := m.SymbolA.Language
 		if lang == "" {
 			lang = m.SymbolB.Language
+		}
+		// A .tsx symbol is "typescript", but its JSX needs the TSX grammar.
+		if strings.HasSuffix(m.SymbolA.File, ".tsx") || strings.HasSuffix(m.SymbolB.File, ".tsx") {
+			lang = "tsx"
 		}
 		m.Diff = ComputeASTDiff(m.SymbolA.Body, m.SymbolB.Body, lang)
 	}

@@ -1,10 +1,13 @@
 package compare
 
 import (
+	"context"
 	"slices"
 	"testing"
 
 	"github.com/smacker/gum"
+
+	"github.com/anatolykoptev/vaelor/internal/parser"
 )
 
 func TestComputeASTDiff_Modified(t *testing.T) {
@@ -157,5 +160,28 @@ func TestComputeASTDiff_Flow(t *testing.T) {
 	want := []string{"update type_identifier to Other"}
 	if diff.TotalChanges != 1 || len(diff.Changes) != 1 {
 		t.Fatalf("changes = %d %q, want %q", diff.TotalChanges, diff.Changes, want)
+	}
+}
+
+// A .tsx symbol's language is "typescript", whose grammar cannot read JSX.
+func TestAnnotateASTDiffs_TSX(t *testing.T) {
+	symbol := func(text string) *parser.Symbol {
+		return &parser.Symbol{
+			Language: "typescript",
+			File:     "a.tsx",
+			Body:     "function A() {\n  return <p>Don't stop {" + text + "} now</p>;\n}",
+		}
+	}
+	matches := []SymbolMatch{{MatchType: MatchModified, SymbolA: symbol("one"), SymbolB: symbol("two")}}
+
+	annotateASTDiffs(context.Background(), matches)
+
+	diff := matches[0].Diff
+	if diff == nil {
+		t.Fatal("expected a diff")
+	}
+	want := []string{"update identifier to two"}
+	if !slices.Equal(diff.Changes, want) {
+		t.Fatalf("changes = %q, want %q", diff.Changes, want)
 	}
 }

@@ -131,6 +131,8 @@ func lookupLanguage(language string) *sitter.Language {
 		return tsx.GetLanguage()
 	case "typescript":
 		return typescript.GetLanguage()
+	case "tsx":
+		return tsx.GetLanguage()
 	case "rust":
 		return rust.GetLanguage()
 	case "java":
