@@ -242,6 +242,18 @@ var x int
 }
 `,
 		}},
+		{"calls inside a csharp using block", "Helper", 1, "F.cs", map[string]string{
+			"F.cs": `using Ns.Helper; // keep:import
+class G {
+  void Run() {
+    using (var x = Open()) {
+      Helper(); // keep:code
+      var y = Helper(); // keep:code
+    }
+  }
+}
+`,
+		}},
 		{"recursion in rust", "helper", 3, "a.rs", map[string]string{
 			"a.rs": `struct Foo;
 impl Foo {
@@ -303,6 +315,8 @@ func TestAnalyze_HiddenCallerRank(t *testing.T) {
 	matches := []oxcodes.SearchMatch{
 		{File: "app/far.go", Line: 3}, {File: "lib/imp.go", Line: 3}, {File: "lib/near.go", Line: 3}, {File: "lib/near.go", Line: 4}, {File: "lib/render.go", Line: 4},
 	}
+	// Close to the target but most likely a comment, so it is cut first.
+	matches = append(matches, oxcodes.SearchMatch{File: "lib/old.go", Line: 1, Text: "  # render() was here"})
 	for i := range maxHiddenCallers {
 		matches = append(matches, oxcodes.SearchMatch{File: "gone/z.go", Line: i + 1, Text: "render()"})
 	}
@@ -317,7 +331,7 @@ func TestAnalyze_HiddenCallerRank(t *testing.T) {
 	if !slices.Equal(head, want) {
 		t.Errorf("head = %q, want %q", head, want)
 	}
-	totals := map[string]int{"import": 1, "code": 3, "string": 1, "unparsed": maxHiddenCallers}
+	totals := map[string]int{"import": 1, "code": 3, "string": 1, "unparsed": maxHiddenCallers + 1}
 	if len(got.HiddenCallers) != maxHiddenCallers || !maps.Equal(got.HiddenTotals, totals) {
 		t.Errorf("listed = %d totals = %v, want %d %v", len(got.HiddenCallers), got.HiddenTotals, maxHiddenCallers, totals)
 	}

@@ -140,11 +140,23 @@ func wordPattern(name string) string {
 	return p
 }
 
+// An unparsed line that starts like a comment probably is one, so it goes last.
+// "#" and "*" can also open real code, so such a line is never dropped.
+func likelyComment(h HiddenCaller) int {
+	text := strings.TrimSpace(h.Text)
+	if h.Kind == kindUnparsed && slices.ContainsFunc([]string{"//", "/*", "*", "#", "<!--"},
+		func(marker string) bool { return strings.HasPrefix(text, marker) }) {
+		return 1
+	}
+	return 0
+}
+
 // rankHidden orders candidates by kind, then by closeness to the target, and
 // keeps the first maxHiddenCallers. totals counts all of them by kind.
 func rankHidden(hidden []HiddenCaller) (listed []HiddenCaller, totals map[string]int) {
 	slices.SortFunc(hidden, func(a, b HiddenCaller) int {
-		return cmp.Or(cmp.Compare(kindConfidence[b.Kind], kindConfidence[a.Kind]), cmp.Compare(b.near, a.near),
+		return cmp.Or(cmp.Compare(kindConfidence[b.Kind], kindConfidence[a.Kind]),
+			cmp.Compare(likelyComment(a), likelyComment(b)), cmp.Compare(b.near, a.near),
 			cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line))
 	})
 	totals = make(map[string]int)

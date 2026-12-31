@@ -137,7 +137,7 @@ func (c *classifier) grade(f *sourceFile, path string, node *sitter.Node) (kind,
 			}
 			return "", "comment"
 		case strings.Contains(t, "import") && t != "import", strings.Contains(t, "use_declaration"),
-			strings.HasPrefix(t, "using_"), t == "export_specifier":
+			t == "using_directive", t == "using_declaration", t == "export_specifier":
 			imported = true
 		case strings.Contains(t, "interpolat"), strings.Contains(t, "substitution"):
 			code = code || str == nil

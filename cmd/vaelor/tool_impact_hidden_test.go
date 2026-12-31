@@ -67,3 +67,13 @@ func TestImpact_HiddenCountsSurviveClipping(t *testing.T) {
 		}
 	}
 }
+
+// Past the list limit the note gives the total even when nothing was dropped.
+func TestImpact_HiddenNoteOverLimit(t *testing.T) {
+	notes := hiddenNotes(&impact.Result{HiddenFound: 45, HiddenCallers: make([]impact.HiddenCaller, 30),
+		HiddenTotals: map[string]int{"code": 45}})
+	const want = "hidden_callers: 30 of 45 listed; left out: none"
+	if len(notes) != 2 || notes[0] != want {
+		t.Errorf("notes = %q, want the first to be %q", notes, want)
+	}
+}

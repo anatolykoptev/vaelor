@@ -822,7 +822,7 @@ func hiddenNotes(r *impact.Result) (notes []string) {
 		return strings.Join(parts, ", ")
 	}
 	cut := map[bool]string{true: "; search cut short"}[r.HiddenTruncated]
-	if dropped := counts(r.HiddenDropped); dropped+cut != "" {
+	if dropped := counts(r.HiddenDropped); dropped+cut != "" || r.HiddenFound > len(r.HiddenCallers) {
 		notes = append(notes, fmt.Sprintf("hidden_callers: %d of %d listed; left out: %s%s", len(r.HiddenCallers), r.HiddenFound, cmp.Or(dropped, "none"), cut))
 	}
 	if kinds := counts(r.HiddenTotals); kinds != "" {
