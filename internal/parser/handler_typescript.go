@@ -26,17 +26,16 @@ type typescriptHandler struct {
 var tsLang = &typescriptHandler{}
 
 func init() {
-	lang := typescript.GetLanguage()
-	tsLang.parserBase = parserBase{
-		lang: "typescript",
-		caps: Capabilities{
+	tsLang.parserBase = newParserBase("typescript", func() Capabilities {
+		lang := typescript.GetLanguage()
+		return Capabilities{
 			SitterLanguage:     lang,
 			TagsQuery:          mustCompileQuery(typescriptQueryBytes, lang, "typescript.scm"),
 			CallsQuery:         mustCompileQuery(tsCallsQueryBytes, lang, "typescript_calls.scm"),
 			RelationshipsQuery: mustCompileQuery(tsRelsQueryBytes, lang, "typescript_rels.scm"),
 			MapCapture:         tsLang.MapCapture,
-		},
-	}
+		}
+	})
 	registerHandler(tsLang)
 }
 

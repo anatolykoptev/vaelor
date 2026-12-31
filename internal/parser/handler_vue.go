@@ -39,7 +39,7 @@ var vueLang = &vueHandler{}
 func init() {
 	// Set only the language name. Capabilities are borrowed lazily from tsLang
 	// to avoid Go init-order issues (handler_vue.go < handler_typescript.go
-	// alphabetically, so tsLang.caps is empty when this init runs).
+	// alphabetically, so tsLang can still be uninitialized here).
 	vueLang.parserBase = parserBase{lang: "vue"}
 	registerHandler(vueLang)
 }

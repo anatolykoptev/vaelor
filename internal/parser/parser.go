@@ -128,7 +128,7 @@ type Symbol struct {
 	// Body is the full source text of the symbol (only populated when requested).
 	Body string
 
-	// DocComment is the documentation comment immediately preceding the symbol.
+	// DocComment holds the declaration comment or Python docstring summary.
 	DocComment string
 
 	// Complexity is the estimated cyclomatic complexity of the function/method body.

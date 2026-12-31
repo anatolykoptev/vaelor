@@ -73,6 +73,11 @@ type RepoMeta struct {
 	// Topics are the repository topics/tags.
 	Topics []string `json:"topics"`
 
+	// License is the repository-level label GitHub currently reports, not a file-level grant.
+	License struct {
+		SPDXID string `json:"spdx_id"`
+	} `json:"license"`
+
 	// Archived indicates whether the repository is archived (read-only).
 	Archived bool `json:"archived"`
 }
@@ -106,10 +111,22 @@ type CodeResult struct {
 
 // CodeSearchResult is the full result of a code search.
 type CodeSearchResult struct {
-	Results    []CodeResult
-	Total      int
+	Results []CodeResult
+	Total   int
+	// TotalKnown requires positive producer evidence for a total in this
+	// result's scope. Old cache records default to false.
+	TotalKnown bool
 	Query      string
 	Incomplete bool
+}
+
+// normalizeTotal preserves a numeric observed lower bound for records without
+// positive count provenance, including JSON cached before TotalKnown existed.
+func (r *CodeSearchResult) normalizeTotal() {
+	if !r.TotalKnown || r.Total < len(r.Results) {
+		r.TotalKnown = false
+		r.Total = len(r.Results)
+	}
 }
 
 // SearchCodeOptions holds optional server-side filters for code search.
@@ -154,8 +171,17 @@ type IssueItem struct {
 	Repo      string
 }
 
+// RepoSearchPage carries provider status even for an empty page.
+type RepoSearchPage struct {
+	Results    []RepoSearchResult
+	Incomplete bool
+}
+
 // RepoSearchResult represents a repository returned by a forge search.
 type RepoSearchResult struct {
+	// PublicMeta is set only for repositories explicitly reported as
+	// public by GitHub. Do not expose a second metadata record to clients.
+	PublicMeta  *RepoMeta `json:"-"`
 	FullName    string
 	Description string
 	Stars       int
@@ -189,5 +215,5 @@ type Forge interface {
 	// SearchRepos searches for repositories matching query.
 	// sort may be forge-specific (e.g. "stars", "forks", "updated") or empty
 	// for relevance ordering.
-	SearchRepos(ctx context.Context, query, sort string) ([]RepoSearchResult, error)
+	SearchRepos(ctx context.Context, query, sort string) (RepoSearchPage, error)
 }

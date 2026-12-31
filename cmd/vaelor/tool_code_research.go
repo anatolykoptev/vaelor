@@ -10,6 +10,7 @@ import (
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
 	"github.com/anatolykoptev/vaelor/internal/codegraph"
 	"github.com/anatolykoptev/vaelor/internal/embeddings"
+	"github.com/anatolykoptev/vaelor/internal/forge"
 	"github.com/anatolykoptev/vaelor/internal/research"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -22,18 +23,24 @@ const codeResearchTool = "code_research"
 
 // CodeResearchInput is the input schema for the code_research tool.
 type CodeResearchInput struct {
-	FindReuse        bool   `json:"find_reuse,omitempty" jsonschema:"Before writing new code, return a ranked implementation shortlist with caller paths and candidate overlaps instead of the general code map. Local static evidence only. Includes call graph lookup."`
-	FromFile         string `json:"from_file,omitempty" jsonschema:"With find_reuse, existing repo-relative source path of the planned change. Shows directory and import relationships to each candidate."`
-	Repo             string `json:"repo,omitempty" jsonschema:"GitHub repo (owner/repo) or local path. Required in practice — omitting it returns a short error naming recently-indexed repos."`
-	Query            string `json:"query" jsonschema:"Natural language query describing what you're looking for (e.g. 'DAG parallel executor implementation', 'how retry logic works')"`
-	Language         string `json:"language,omitempty" jsonschema:"Filter by language (e.g. go, python, typescript). Optional."`
-	MaxTokens        int    `json:"max_tokens,omitempty" jsonschema:"Token budget for the output map (default 8000). Higher = more context, more tokens."`
-	ExpandHops       int    `json:"expand_hops,omitempty" jsonschema:"Import-graph expansion hops from seed files (default 2). Higher = wider context."`
-	IncludeBody      bool   `json:"include_body,omitempty" jsonschema:"Include full function bodies in the output (default false). Significantly increases token usage."`
-	FileGlob         string `json:"file_glob,omitempty" jsonschema:"Restrict analysis to files matching this glob (e.g. 'internal/**', 'pkg/foo/*.go'). Optional."`
-	IncludeTests     bool   `json:"include_tests,omitempty" jsonschema:"Include *_test.go / test files in retrieval (default false). Useful for 'how is X tested' queries."`
-	IncludeCallGraph bool   `json:"include_call_graph,omitempty" jsonschema:"Expand retrieval via call-graph edges (callers + callees) in addition to imports. Slower but higher precision for 'what calls X' queries."`
-	Compact          bool   `json:"compact,omitempty" jsonschema:"If true, return only the stats header and rendered map (skip <seeds>/<graph>). ~20% token savings."`
+	GitHubQuery      string   `json:"github_query,omitempty" jsonschema:"Explicit public GitHub research opt-in. A public task description is sufficient. Optionally supply an absolute local repo for comparison. No local terms are sent."`
+	GitHubRepos      []string `json:"github_repos,omitempty" jsonschema:"With github_query, restrict to up to three public owner/repo or owner/repo@commit entries instead of searching."`
+	GitHubLanguage   string   `json:"github_language,omitempty" jsonschema:"Filter external implementations only, e.g. go or java."`
+	GitHubPath       string   `json:"github_path,omitempty" jsonschema:"Exact path to an eligible source file in one named GitHub repository. No fallback to another file."`
+	GitHubSymbol     string   `json:"github_symbol,omitempty" jsonschema:"Require this exact external symbol in the sampled files."`
+	GitHubLimit      int      `json:"github_limit,omitempty" jsonschema:"Maximum public example count (1 to 3, default 3)."`
+	FindReuse        bool     `json:"find_reuse,omitempty" jsonschema:"Before writing new code, return a ranked implementation shortlist with caller paths and candidate overlaps instead of the general code map. Local static evidence only. Includes call graph lookup."`
+	FromFile         string   `json:"from_file,omitempty" jsonschema:"With find_reuse, existing repo-relative source path of the planned change. Shows directory and import relationships to each candidate."`
+	Repo             string   `json:"repo,omitempty" jsonschema:"GitHub repo (owner/repo) or local path. Required except for standalone github_query. A public comparison accepts only an absolute local path."`
+	Query            string   `json:"query,omitempty" jsonschema:"Local search phrase. Required except with github_query, which doubles as the local phrase if a repo is supplied."`
+	Language         string   `json:"language,omitempty" jsonschema:"Filter by language (e.g. go, python, typescript). Optional."`
+	MaxTokens        int      `json:"max_tokens,omitempty" jsonschema:"Token budget for the output map (default 8000). Higher = more context, more tokens."`
+	ExpandHops       int      `json:"expand_hops,omitempty" jsonschema:"Import-graph expansion hops from seed files (default 2). Higher = wider context."`
+	IncludeBody      bool     `json:"include_body,omitempty" jsonschema:"Include full function bodies in the output (default false). Significantly increases token usage."`
+	FileGlob         string   `json:"file_glob,omitempty" jsonschema:"Restrict analysis to files matching this glob (e.g. 'internal/**', 'pkg/foo/*.go'). Optional."`
+	IncludeTests     bool     `json:"include_tests,omitempty" jsonschema:"Include *_test.go / test files in retrieval (default false). Useful for 'how is X tested' queries."`
+	IncludeCallGraph bool     `json:"include_call_graph,omitempty" jsonschema:"Expand retrieval via call-graph edges (callers + callees) in addition to imports. Slower but higher precision for 'what calls X' queries."`
+	Compact          bool     `json:"compact,omitempty" jsonschema:"If true, return only the stats header and rendered map (skip <seeds>/<graph>). ~20% token savings."`
 }
 
 // registerCodeResearch registers the code_research MCP tool.
@@ -41,6 +48,7 @@ func registerCodeResearch(server *mcp.Server, _ Config, deps analyze.Deps, semDe
 	addTool(server, &mcp.Tool{
 		Name: codeResearchTool,
 		Description: "Deep code research for large repositories. Use find_reuse=true before adding code to see existing implementations, how they are called and where duplication is likely. " +
+			"Use github_query alone for requested public research or add a local repo for comparison. Returns JSON with local reuse candidates, pinned external examples, possible callers and tests. No LLM or clone. " +
 			"Combines keyword (BM25F with doc-comment indexing), semantic (embeddings), " +
 			"import-graph DAG expansion, and optional call-graph BFS (callers+callees) " +
 			"to find relevant code and produce a compact, LLM-ready map. " +
@@ -59,6 +67,9 @@ func handleCodeResearch(
 	ctx context.Context, input CodeResearchInput,
 	analyzeDeps analyze.Deps, semDeps *SemanticDeps,
 ) (*mcp.CallToolResult, error) {
+	if input.githubMode() {
+		return githubResearchResult(ctx, input, analyzeDeps, forge.NewPublicGitHub()), nil
+	}
 	if input.Repo == "" {
 		return errResult(shortMissingRepoMsg(ctx, semStore(semDeps), analyzeDeps.LocalRepoDirs)), nil
 	}

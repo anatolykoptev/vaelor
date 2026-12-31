@@ -57,7 +57,8 @@ func parseSvelteWithRunes(path string, vs *preproc.VirtualSource, lang string, o
 	if vs == nil || len(vs.Code) == 0 {
 		return &ParseResult{File: path, Language: lang, Symbols: []*Symbol{}, Imports: []string{}}, nil
 	}
-	if base.caps.SitterLanguage == nil {
+	grammar := base.Capabilities().SitterLanguage
+	if grammar == nil {
 		// TypeScript grammar unwired (not expected in practice): fall back exactly
 		// as base.Parse would and remap. Runes need the AST, so none are emitted —
 		// this matches the former path, whose fallbackParse produced no rune nodes.
@@ -66,7 +67,7 @@ func parseSvelteWithRunes(path string, vs *preproc.VirtualSource, lang string, o
 		return result, nil
 	}
 
-	root, closeTree, err := parseTree(opts.Ctx, base.caps.SitterLanguage, vs.Code, opts.Parser)
+	root, closeTree, err := parseTree(opts.Ctx, grammar, vs.Code, opts.Parser)
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}

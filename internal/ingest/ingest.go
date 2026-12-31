@@ -68,6 +68,10 @@ type IngestOpts struct {
 
 	// ExcludeTests skips test files (*_test.go) when true.
 	ExcludeTests bool
+
+	// NoCache walks the tree without reading or filling the process cache. A
+	// one-shot process never reuses an entry, and storing one hashes every file.
+	NoCache bool
 }
 
 // IngestResult contains all files found after filtering.
@@ -145,7 +149,7 @@ func LiveWorktree() bool { return fsutil.LiveWorktree() }
 func IngestRepo(ctx context.Context, opts IngestOpts) (*IngestResult, error) {
 	root := filepath.Clean(opts.Root)
 
-	if LiveWorktree() {
+	if opts.NoCache || LiveWorktree() {
 		return walkRepo(ctx, root, opts)
 	}
 	key := cacheKey(root, opts)
@@ -182,7 +186,7 @@ func walkRepo(ctx context.Context, root string, opts IngestOpts) (*IngestResult,
 		relPath, _ := filepath.Rel(root, path)
 
 		if d.IsDir() {
-			return handleDir(relPath, d.Name(), gitignorePatterns)
+			return handleDir(relPath, gitignorePatterns)
 		}
 
 		// Skip symlinks unless explicitly requested.
@@ -227,11 +231,11 @@ func (result *IngestResult) addFile(file *File, maxFiles int, maxBytes int64) {
 }
 
 // handleDir decides whether a directory should be skipped entirely.
-func handleDir(relPath, name string, patterns []string) error {
+func handleDir(relPath string, patterns []string) error {
 	if relPath == "." {
 		return nil
 	}
-	if shouldIgnoreDir(name) || matchGitignore(relPath, true, patterns) {
+	if shouldIgnoreDir(relPath) || matchGitignore(relPath, true, patterns) {
 		return filepath.SkipDir
 	}
 	depth := strings.Count(relPath, string(filepath.Separator))

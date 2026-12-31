@@ -69,6 +69,16 @@ Walks `Router.ServeHTTP` through the routing path with cycle detection — no Do
 
 No `LLM_API_KEY` yet? Most tools still run: they skip only the narrative and ranking layer. See [LLM dependency](#llm-dependency) for exactly what degrades and what doesn't.
 
+### Research public code before writing your own
+
+`vaelor research` and the `code_research` MCP tool find public GitHub implementations for a task description, pin them to a commit and, on request, compare them with your checkout. Only the explicit `--github-*` options leave your machine.
+
+```sh
+vaelor research --github-query 'How do I retry failed requests with exponential backoff?'
+```
+
+See [Research public implementations](docs/research.md) for repository filters, local comparison and how to read the evidence.
+
 ## What it does
 
 ### Understand a codebase

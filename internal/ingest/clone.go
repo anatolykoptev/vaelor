@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/anatolykoptev/vaelor/internal/credscrub"
 	"github.com/anatolykoptev/vaelor/internal/slugparse"
+	"github.com/anatolykoptev/vaelor/internal/strutil"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -29,7 +31,8 @@ type CloneOpts struct {
 	Ref string
 
 	// DestDir is the parent directory where the clone will be placed.
-	// A subdirectory named after the repo slug will be created inside.
+	// A subdirectory named after the repo slug will be created inside; a
+	// non-default Ref gets its own (see strutil.CloneRefDir).
 	DestDir string
 
 	// GithubToken authenticates clones and refreshes (private repos, higher
@@ -57,6 +60,9 @@ type CloneOpts struct {
 	// When nil, refreshClone falls back to GithubToken (if any).
 	TokenFunc func(ctx context.Context) (string, error)
 }
+
+// ErrInvalidRef is returned for a ref that git would read as an option.
+var ErrInvalidRef = errors.New("invalid ref: must not start with \"-\"")
 
 // CloneResult contains the result of a successful clone.
 type CloneResult struct {
@@ -96,7 +102,9 @@ func NormalizeSlug(input string) (string, error) {
 }
 
 // CloneRepo performs a shallow git clone of the given repository into DestDir.
-// If Ref is specified, it checks out that ref after cloning.
+// If Ref is specified, it checks out that ref after cloning. Each ref has its
+// own directory, so a caller asking for one ref never reads, or resets, the
+// tree of another.
 //
 // When a cached clone already exists, it is refreshed in-place via
 // git fetch + reset. If the in-place refresh fails (corrupt repo, network blip,
@@ -135,13 +143,21 @@ func CloneRepo(ctx context.Context, opts CloneOpts) (*CloneResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// Every git call below takes the ref from here, so this is the one check.
+	if strings.HasPrefix(opts.Ref, "-") {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidRef, opts.Ref)
+	}
+	// "HEAD" names the default branch: share its directory.
+	if opts.Ref == "HEAD" {
+		opts.Ref = ""
+	}
 	slug, err := NormalizeSlug(opts.Slug)
 	if err != nil {
 		return nil, err
 	}
 
 	repoName := filepath.Base(slug)
-	localPath := filepath.Join(opts.DestDir, strings.ReplaceAll(slug, "/", "_"))
+	localPath := strutil.CloneRefDir(filepath.Join(opts.DestDir, strings.ReplaceAll(slug, "/", "_")), opts.Ref)
 
 	// Cache hit — refresh to remote HEAD instead of trusting on-disk state.
 	if _, statErr := os.Stat(localPath); statErr == nil {
@@ -159,7 +175,7 @@ func CloneRepo(ctx context.Context, opts CloneOpts) (*CloneResult, error) {
 	cloneURL := buildCloneURL(opts, slug)
 	auth := gitAuthEnv(cloneURL, opts.AuthUser, opts.GithubToken, opts.authHost())
 	// Single-flight per localPath on the cold-clone path: the first caller
-	// clones; concurrent callers for the SAME slug-deterministic localPath
+	// clones; concurrent callers for the SAME (slug, ref) localPath
 	// await its result instead of each launching their own git clone into the
 	// same directory. Pre-fix, two code_search calls on a never-cloned
 	// owner/repo both entered runClone and raced into the same localPath

@@ -4,9 +4,6 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"go/ast"
-	goparser "go/parser"
-	"go/token"
 	"io/fs"
 	"math"
 	"os"
@@ -15,8 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
 	"github.com/anatolykoptev/vaelor/internal/impact"
@@ -223,15 +218,7 @@ func selectedTestID(root, language string, sym *parser.Symbol) (testID, bool) {
 // top-level test: a plain TestXxx(*testing.T) function in a _test.go file
 // outside the directories the go command ignores.
 func goTestID(root string, sym *parser.Symbol) (testID, bool) {
-	if sym.Language != "go" || sym.Kind != parser.KindFunction || sym.Receiver != "" ||
-		!strings.HasSuffix(sym.File, "_test.go") {
-		return testID{}, false
-	}
-	suffix, ok := strings.CutPrefix(sym.Name, "Test")
-	if first, _ := utf8.DecodeRuneInString(suffix); !ok || (suffix != "" && unicode.IsLower(first)) {
-		return testID{}, false
-	}
-	if !hasTestSignature(sym.Signature) {
+	if !sym.IsGoTest() {
 		return testID{}, false
 	}
 	file, ok := repoRelative(root, sym.File)
@@ -249,30 +236,6 @@ func ignoredGoTestPath(file string) bool {
 		if part == "testdata" || part == "vendor" || strings.HasPrefix(part, "_") || strings.HasPrefix(part, ".") {
 			return true
 		}
-	}
-	return false
-}
-
-// hasTestSignature reports whether signature is a function taking one *T or
-// *pkg.T and returning nothing, the rule the go command applies to tests.
-func hasTestSignature(signature string) bool {
-	file, err := goparser.ParseFile(token.NewFileSet(), "", "package p\n"+signature+" {}", goparser.SkipObjectResolution)
-	if err != nil || len(file.Decls) != 1 {
-		return false
-	}
-	fn, ok := file.Decls[0].(*ast.FuncDecl)
-	if !ok || fn.Recv != nil || fn.Type.TypeParams != nil || fn.Type.Results.NumFields() != 0 || fn.Type.Params.NumFields() != 1 {
-		return false
-	}
-	pointer, ok := fn.Type.Params.List[0].Type.(*ast.StarExpr)
-	if !ok {
-		return false
-	}
-	switch param := pointer.X.(type) {
-	case *ast.Ident:
-		return param.Name == "T"
-	case *ast.SelectorExpr:
-		return param.Sel.Name == "T"
 	}
 	return false
 }

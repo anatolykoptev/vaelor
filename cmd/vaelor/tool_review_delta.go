@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -449,13 +450,8 @@ func tryHeadWorktree(ctx context.Context, root, headRef string) (wt *review.PRWo
 		return nil, false, "note: could not resolve checkout HEAD (" + err.Error() +
 			"); impact, static test links, policy and quality reflect the current working tree — use review_pr for a full no-checkout branch review"
 	}
-	if strings.TrimSpace(headSHA) == strings.TrimSpace(curSHA) {
-		// A matching SHA says nothing about files on disk. Include ignored
-		// files too: a generated test can be visible to the graph walker.
-		status, statusErr := review.GitExec(ctx, root, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=normal", "--ignored=matching")
-		if statusErr == nil && status == "" {
-			return nil, false, ""
-		}
+	if strings.TrimSpace(headSHA) == strings.TrimSpace(curSHA) && reviewCheckoutClean(ctx, root) {
+		return nil, false, ""
 	}
 	wt, err = review.CreatePRWorktree(ctx, root, strings.TrimSpace(headSHA))
 	if err != nil {
@@ -463,6 +459,31 @@ func tryHeadWorktree(ctx context.Context, root, headRef string) (wt *review.PRWo
 			"); impact, static test links, policy and quality reflect the current working tree — use review_pr for a full no-checkout branch review"
 	}
 	return wt, true, ""
+}
+
+// A matching SHA alone cannot exclude generated tests or local policy.
+// Ask Git to collapse ignored directories. Never walk them to prove safety.
+func reviewCheckoutClean(ctx context.Context, root string) bool {
+	status, err := review.GitExec(ctx, root, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignored=matching")
+	if err != nil {
+		return false
+	}
+	for status != "" {
+		entry, rest, ok := strings.Cut(status, "\x00")
+		if !ok || (!strings.HasPrefix(entry, "!! ") && !strings.HasPrefix(entry, "?? ")) {
+			return false
+		}
+		file := entry[3:]
+		if !filepath.IsLocal(file) || strings.HasSuffix(file, "/") || !ingest.IsInertArtifact(filepath.Base(file)) {
+			return false
+		}
+		info, err := os.Lstat(filepath.Join(root, file))
+		if err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+		status = rest
+	}
+	return true
 }
 
 // resolveRef resolves a git ref to a SHA, fetching it from origin first if it

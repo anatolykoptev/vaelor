@@ -28,17 +28,16 @@ type pythonHandler struct {
 var pyLang = &pythonHandler{}
 
 func init() {
-	lang := python.GetLanguage()
-	pyLang.parserBase = parserBase{
-		lang: "python",
-		caps: Capabilities{
+	pyLang.parserBase = newParserBase("python", func() Capabilities {
+		lang := python.GetLanguage()
+		return Capabilities{
 			SitterLanguage:     lang,
 			TagsQuery:          mustCompileQuery(pythonQueryBytes, lang, "python.scm"),
 			CallsQuery:         mustCompileQuery(pythonCallsQueryBytes, lang, "python_calls.scm"),
 			RelationshipsQuery: mustCompileQuery(pythonRelsQueryBytes, lang, "python_rels.scm"),
 			MapCapture:         pyLang.MapCapture,
-		},
-	}
+		}
+	})
 	registerHandler(pyLang)
 }
 
@@ -46,17 +45,51 @@ func (h *pythonHandler) Extensions() []string { return []string{".py"} }
 
 // MapCapture converts a tree-sitter capture to a Symbol for Python.
 func (h *pythonHandler) MapCapture(captureName string, node *sitter.Node, source []byte) *Symbol {
+	var sym *Symbol
 	switch captureName {
 	case captureFunction:
-		return h.mapFunction(node, source)
+		sym = h.mapFunction(node, source)
 	case captureClass:
-		return h.mapClass(node, source)
+		sym = h.mapClass(node, source)
 	case captureMethod:
-		return h.mapMethod(node, source)
+		sym = h.mapMethod(node, source)
 	case captureVar:
 		return h.mapVariable(node, source)
 	}
-	return nil
+	if sym != nil {
+		sym.DocComment = pythonDocSummary(node, source)
+	}
+	return sym
+}
+
+const pythonExpression = "expression_statement"
+
+// Only a string literal as the first statement can document a definition.
+// Keep the summary line. Examples and doctests often contain unrelated code.
+func pythonDocSummary(node *sitter.Node, source []byte) string {
+	body := node.ChildByFieldName("body")
+	if body == nil {
+		return ""
+	}
+	stmt := body.NamedChild(0)
+	for stmt != nil && isCommentNode(stmt) {
+		stmt = stmt.NextNamedSibling()
+	}
+	if stmt == nil || stmt.Type() != pythonExpression || stmt.NamedChildCount() != 1 {
+		return ""
+	}
+	literal := stmt.NamedChild(0)
+	if literal.Type() != "string" || literal.HasError() || literal.NamedChildCount() < 2 {
+		return ""
+	}
+	open := literal.NamedChild(0)
+	closeQuote := literal.NamedChild(int(literal.NamedChildCount()) - 1)
+	if open.Type() != "string_start" || closeQuote.Type() != "string_end" || strings.ContainsAny(open.Content(source), "bBfFtT") {
+		return ""
+	}
+	text := strings.TrimSpace(string(source[open.EndByte():closeQuote.StartByte()]))
+	summary, _, _ := strings.Cut(text, "\n")
+	return strings.TrimSpace(summary)
 }
 
 func (h *pythonHandler) mapFunction(node *sitter.Node, source []byte) *Symbol {
@@ -263,16 +296,15 @@ func pythonLiteralModule(value *sitter.Node) string {
 }
 
 func previousPythonValue(call *sitter.Node, name string, src []byte) *sitter.Node {
-	const expression = "expression_statement"
 	if call == nil || call.Type() != "call" {
 		return nil
 	}
 	stmt := call.Parent()
-	if stmt == nil || stmt.Type() != expression {
+	if stmt == nil || stmt.Type() != pythonExpression {
 		return nil
 	}
 	prev := stmt.PrevNamedSibling()
-	if prev == nil || prev.Type() != expression {
+	if prev == nil || prev.Type() != pythonExpression {
 		return nil
 	}
 	assign := prev.NamedChild(0)

@@ -26,17 +26,16 @@ type swiftHandler struct {
 var swiftLang = &swiftHandler{}
 
 func init() {
-	lang := swift.GetLanguage()
-	swiftLang.parserBase = parserBase{
-		lang: "swift",
-		caps: Capabilities{
+	swiftLang.parserBase = newParserBase("swift", func() Capabilities {
+		lang := swift.GetLanguage()
+		return Capabilities{
 			SitterLanguage:     lang,
 			TagsQuery:          mustCompileQuery(swiftQueryBytes, lang, "swift.scm"),
 			CallsQuery:         mustCompileQuery(swiftCallsQueryBytes, lang, "swift_calls.scm"),
 			RelationshipsQuery: mustCompileQuery(swiftRelsQueryBytes, lang, "swift_rels.scm"),
 			MapCapture:         swiftLang.MapCapture,
-		},
-	}
+		}
+	})
 	registerHandler(swiftLang)
 }
 

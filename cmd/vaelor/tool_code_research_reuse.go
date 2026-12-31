@@ -88,10 +88,7 @@ func formatReuse(ctx context.Context, input CodeResearchInput, r *research.Resul
 // Preserve whole declarations and valid XML, even when paths need escaping.
 // Drop extra caller samples on the last row before removing that row.
 func fitReuse(report reuseReport, maxTokens, limit int) string {
-	const bytesPerToken = 4
-	if maxTokens > 0 && maxTokens < limit/bytesPerToken {
-		limit = maxTokens * bytesPerToken
-	}
+	limit = researchBudget(maxTokens, limit)
 	for {
 		out := xmlMarshalFragment(report)
 		n := len(report.Items)

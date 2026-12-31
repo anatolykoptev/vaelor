@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/anatolykoptev/vaelor/internal/strutil"
 )
 
 // IsStdlibImport reports whether an import path looks like a Go stdlib package.
@@ -29,7 +31,7 @@ func PackageDir(root, filePath string) string {
 	}
 	dir := filepath.Dir(rel)
 	if dir == "." {
-		dir = filepath.Base(root)
+		dir = strutil.RepoName(root)
 	}
 	return dir
 }

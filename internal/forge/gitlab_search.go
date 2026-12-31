@@ -8,7 +8,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // SearchCode implements Forge.
@@ -19,49 +21,74 @@ func (g *GitLabForge) SearchCode(ctx context.Context, query string, repos []stri
 	if len(opts) > 0 {
 		opt = opts[0]
 	}
-	if len(repos) == 0 {
-		return CodeSearchResult{}, nil
-	}
-
+	out := CodeSearchResult{Query: query, TotalKnown: true}
+	seenRepos := make(map[string]bool)
 	perPage := opt.PerPage
 	if perPage <= 0 {
 		perPage = glSearchPerPage
 	}
-	page := opt.Page
-	if page <= 0 {
-		page = 1
-	}
-
-	var results []CodeResult
-	for _, repo := range repos {
+	page := max(1, opt.Page)
+	for idx, repo := range repos {
+		if seenRepos[repo] {
+			out.TotalKnown = false
+		}
+		seenRepos[repo] = true
 		hits, err := g.searchCodeInRepo(ctx, repo, query, perPage, page)
 		if err != nil {
 			return CodeSearchResult{}, err
 		}
-		results = append(results, hits...)
-		if opt.MaxResults > 0 && len(results) >= opt.MaxResults {
-			results = results[:opt.MaxResults]
+		out.Results = append(out.Results, hits.Results...)
+		out.Incomplete = out.Incomplete || hits.Incomplete
+		out.TotalKnown = out.TotalKnown && hits.TotalKnown
+		out.Total += hits.Total
+		if opt.MaxResults > 0 && len(out.Results) >= opt.MaxResults {
+			if idx+1 < len(repos) {
+				out.TotalKnown = false
+			}
+			out.Incomplete = out.Incomplete || !out.TotalKnown || len(out.Results) > opt.MaxResults
+			out.Results = out.Results[:opt.MaxResults]
 			break
 		}
 	}
-	return CodeSearchResult{Results: results}, nil
+	out.normalizeTotal()
+	limitGitLabContent(&out, opt.MaxTotalChars)
+	return out, nil
+}
+
+// GitLab returns whole search fragments. Respect the same per-result byte
+// limit as the GitHub reader without splitting a multi-byte character.
+func limitGitLabContent(out *CodeSearchResult, limit int) {
+	if limit <= 0 {
+		return
+	}
+	for i, hit := range out.Results {
+		if len(hit.Content) <= limit {
+			continue
+		}
+		n := limit
+		for n > 0 && !utf8.RuneStart(hit.Content[n]) {
+			n--
+		}
+		out.Results[i].Content = hit.Content[:n]
+		out.Incomplete = true
+	}
 }
 
 // searchCodeInRepo searches blobs in a single GitLab project.
-func (g *GitLabForge) searchCodeInRepo(ctx context.Context, repo, query string, perPage, page int) (_ []CodeResult, err error) {
+func (g *GitLabForge) searchCodeInRepo(ctx context.Context, repo, query string, perPage, page int) (_ CodeSearchResult, err error) {
 	apiURL := fmt.Sprintf("%s/api/v4/projects/%s/search?scope=blobs&search=%s&per_page=%d&page=%d",
 		g.apiBase, encodeSlug(repo), url.QueryEscape(query), perPage, page)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("build search code request: %w", err)
+		return CodeSearchResult{}, fmt.Errorf("build search code request: %w", err)
 	}
 
 	g.setHeaders(req)
 
 	resp, err := g.http.Do(req) //nolint:gosec // URL built from validated inputs
 	if err != nil {
-		return nil, fmt.Errorf("search code in %s: %w", repo, err)
+		return CodeSearchResult{}, fmt.Errorf("search code in %s: %w", repo, err)
 	}
 	defer func() {
 		_, _ = io.Copy(io.Discard, resp.Body)
@@ -69,7 +96,7 @@ func (g *GitLabForge) searchCodeInRepo(ctx context.Context, repo, query string, 
 	}()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("gitlab search/blobs returned %d for %s", resp.StatusCode, repo)
+		return CodeSearchResult{}, fmt.Errorf("gitlab search/blobs returned %d for %s", resp.StatusCode, repo)
 	}
 
 	var raw []struct {
@@ -79,19 +106,33 @@ func (g *GitLabForge) searchCodeInRepo(ctx context.Context, repo, query string, 
 		Ref      string `json:"ref"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
-		return nil, fmt.Errorf("decode search code response: %w", err)
+		return CodeSearchResult{}, fmt.Errorf("decode search code response: %w", err)
 	}
 
 	results := make([]CodeResult, 0, len(raw))
 	for _, item := range raw {
 		results = append(results, CodeResult{
+			Engine:  GitLab.String(),
 			Name:    item.Filename,
 			Path:    item.Path,
 			Repo:    repo,
 			Content: item.Data,
 		})
 	}
-	return results, nil
+	return gitLabCodePage(results, resp.Header, perPage, page), nil
+}
+
+// A full page alone cannot establish the total for a project.
+func gitLabCodePage(results []CodeResult, header http.Header, perPage, page int) CodeSearchResult {
+	more := header.Get("X-Next-Page") != ""
+	total, err := strconv.Atoi(header.Get("X-Total"))
+	if err == nil && total >= len(results) {
+		return CodeSearchResult{Results: results, Total: total, TotalKnown: true, Incomplete: more || page > 1 || total > len(results)}
+	}
+	if more || page > 1 || len(results) >= perPage {
+		return CodeSearchResult{Results: results, Total: len(results), Incomplete: true}
+	}
+	return CodeSearchResult{Results: results, Total: len(results), TotalKnown: true}
 }
 
 // SearchIssues implements Forge.
@@ -169,20 +210,20 @@ func (g *GitLabForge) SearchIssues(ctx context.Context, query string) (_ []Issue
 
 // SearchRepos implements Forge.
 // Uses the GitLab projects listing API, sorted by star_count descending.
-func (g *GitLabForge) SearchRepos(ctx context.Context, query, _ string) (_ []RepoSearchResult, err error) {
+func (g *GitLabForge) SearchRepos(ctx context.Context, query, _ string) (_ RepoSearchPage, err error) {
 	apiURL := fmt.Sprintf("%s/api/v4/projects?search=%s&order_by=star_count&sort=desc&per_page=%d",
 		g.apiBase, url.QueryEscape(query), glSearchPerPage)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("build search repos request: %w", err)
+		return RepoSearchPage{}, fmt.Errorf("build search repos request: %w", err)
 	}
 
 	g.setHeaders(req)
 
 	resp, err := g.http.Do(req) //nolint:gosec // URL built from validated inputs
 	if err != nil {
-		return nil, fmt.Errorf("search repos: %w", err)
+		return RepoSearchPage{}, fmt.Errorf("search repos: %w", err)
 	}
 	defer func() {
 		_, _ = io.Copy(io.Discard, resp.Body)
@@ -190,7 +231,7 @@ func (g *GitLabForge) SearchRepos(ctx context.Context, query, _ string) (_ []Rep
 	}()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("gitlab projects search returned %d", resp.StatusCode)
+		return RepoSearchPage{}, fmt.Errorf("gitlab projects search returned %d", resp.StatusCode)
 	}
 
 	var raw []struct {
@@ -201,7 +242,7 @@ func (g *GitLabForge) SearchRepos(ctx context.Context, query, _ string) (_ []Rep
 		WebURL            string `json:"web_url"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
-		return nil, fmt.Errorf("decode search repos response: %w", err)
+		return RepoSearchPage{}, fmt.Errorf("decode search repos response: %w", err)
 	}
 
 	results := make([]RepoSearchResult, 0, len(raw))
@@ -214,7 +255,7 @@ func (g *GitLabForge) SearchRepos(ctx context.Context, query, _ string) (_ []Rep
 			HTMLURL:     item.WebURL,
 		})
 	}
-	return results, nil
+	return RepoSearchPage{Results: results, Incomplete: resp.Header.Get("X-Next-Page") != ""}, nil
 }
 
 // extractRepoFromQuery parses a "repo:owner/name" token from query.

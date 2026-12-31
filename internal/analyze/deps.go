@@ -76,6 +76,10 @@ type Deps struct {
 	// repos without a GitHub App, auth-failing) clone.
 	LocalRepoDirs []string
 
+	// OneShotResearch skips the ingest cache and retains call sites from the
+	// single parse for static resolution. Server searches do neither.
+	OneShotResearch bool
+
 	// ParseCache caches parsed AST results per file. Optional.
 	ParseCache *cache.ParseCache
 
