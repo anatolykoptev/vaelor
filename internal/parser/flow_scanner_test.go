@@ -9,12 +9,15 @@ import (
 
 // The Flow grammar's lookahead follows template substitutions recursively, and
 // file content chooses how deep they go. Without a bound this input overflows
-// the C stack, which kills the process.
+// the C stack, which kills the process. The grammar is called directly: queries
+// over the resulting ERROR tree take minutes at this size.
 func TestFlowScanner_DeeplyNestedTemplates(t *testing.T) {
-	src := []byte("f<" + strings.Repeat("`${", 40_000))
-	if _, err := ParseFile("a.js", src, ParseOpts{}); err != nil {
-		t.Fatalf("ParseFile: %v", err)
+	src := []byte("f<" + strings.Repeat("`${", 400_000))
+	_, closeTree, err := parseTree(context.Background(), flowCapabilities().SitterLanguage, src, nil)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
 	}
+	closeTree()
 }
 
 // The lookahead after `<` must not scan to the end of the file from every `<`.
