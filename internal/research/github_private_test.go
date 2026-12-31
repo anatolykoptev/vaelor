@@ -41,3 +41,30 @@ func TestLocalRowLimitKeepsThePrivateTarget(t *testing.T) {
 		t.Fatalf("local rows = %v", kept)
 	}
 }
+
+func TestPrivateTargetsAlternate(t *testing.T) {
+	t.Parallel()
+	target := func(repo string) githubTarget { return githubTarget{repo: repo} }
+	got := privateTargets([]githubTarget{target("a/c1"), target("a/c2"), target("a/c3")},
+		[]githubTarget{target("A/C1"), target("a/named"), target("a/more")})
+	var repos []string
+	for _, g := range got {
+		repos = append(repos, g.repo)
+	}
+	// A named match keeps a place when code search fills all three.
+	if !slices.Equal(repos, []string{"a/c1", "a/c2", "a/named"}) {
+		t.Fatalf("targets = %v", repos)
+	}
+}
+
+func TestMatchedFileKeepsTheLastSlot(t *testing.T) {
+	t.Parallel()
+	var paths []sourcePath
+	for _, name := range []string{"a/x.go", "b/x.go", "c/x.go", "d/x.go", "e/x.go", "f/x.go", "g/y.go"} {
+		paths = append(paths, sourcePath{name: name, score: 1})
+	}
+	promoteMatched(paths, []string{"a/x.go", "b/x.go", "c/x.go", "d/x.go", "e/x.go", "f/x.go"})
+	if got := sourceSelection(paths, GitHubQuery{}); got[sourceSample-1].name != "f/x.go" {
+		t.Fatalf("selection = %v", got)
+	}
+}

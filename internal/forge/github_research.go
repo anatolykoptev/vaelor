@@ -2,6 +2,7 @@ package forge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -159,6 +160,59 @@ func (g *GitHubForge) ResearchNotes() []string {
 		return nil
 	}
 	return g.research.notes
+}
+
+// CodeHit is one file that GitHub code search matched.
+type CodeHit struct {
+	Repo, Path string
+	Private    bool
+}
+
+const maxCodeSearchBytes = 4 << 20
+
+// SearchPrivateCode runs one code search with the token of an owner group.
+// It sends one request and never waits for a rate limit, as GitHub allows ten
+// code searches a minute. Unlike SearchCode it has no fallback engine, so the
+// phrase reaches GitHub only.
+func (g *GitHubForge) SearchPrivateCode(ctx context.Context, query string, group int) (hits []CodeHit, incomplete bool, err error) {
+	if group < 0 || group >= len(g.PrivateOwnerGroups()) {
+		return nil, false, errors.New("unknown private owner group")
+	}
+	address := fmt.Sprintf("%s/search/code?q=%s&per_page=%d", g.apiBase, url.QueryEscape(query), ghSearchPerPageCode)
+	req, err := http.NewRequestWithContext(context.WithValue(ctx, researchTokenKey{}, g.research.tokens[group]), http.MethodGet, address, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	g.setHeaders(req)
+	resp, err := g.http.Do(req) //nolint:gosec // URL built from the API base and an escaped query
+	if err != nil {
+		return nil, false, fmt.Errorf("search code: %w", err)
+	}
+	defer func() { err = errors.Join(err, resp.Body.Close()) }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, false, NewGitHubAPIError(resp.StatusCode, fmt.Sprintf("github search/code returned %d", resp.StatusCode))
+	}
+	body, err := readGitHubBody(resp.Body, maxCodeSearchBytes)
+	if err != nil {
+		return nil, false, err
+	}
+	var raw struct {
+		Incomplete bool `json:"incomplete_results"`
+		Items      []struct {
+			Path       string `json:"path"`
+			Repository struct {
+				FullName string `json:"full_name"`
+				Private  bool   `json:"private"`
+			} `json:"repository"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, false, fmt.Errorf("decode search code response: %w", err)
+	}
+	for _, item := range raw.Items {
+		hits = append(hits, CodeHit{Repo: item.Repository.FullName, Path: item.Path, Private: item.Repository.Private})
+	}
+	return hits, raw.Incomplete, nil
 }
 
 // SearchPrivateRepos runs one search with the token of an owner group.

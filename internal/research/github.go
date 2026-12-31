@@ -127,6 +127,7 @@ type Citation struct {
 type githubTarget struct {
 	repo, pin string
 	public    *forge.RepoMeta
+	matched   []string // files that code search matched
 }
 
 func (q *GitHubQuery) validate() ([]githubTarget, error) {
@@ -370,6 +371,10 @@ func (out *GitHubReport) discover(ctx context.Context, q GitHubQuery, client git
 		ranked = append(ranked, slices.DeleteFunc(slices.Clone(page.Results), func(r forge.RepoSearchResult) bool { return r.Private }))
 		return query
 	}
+	access, _ := client.(researchClient)
+	if access != nil && !plain && len(access.PrivateOwnerGroups()) > 0 {
+		out.Warnings = append(out.Warnings, notPlainWarning)
+	}
 	queries := discoveryPhrases(q.Query)
 	for i, phrase := range queries {
 		if ctx.Err() != nil || limited {
@@ -408,9 +413,10 @@ func (out *GitHubReport) discover(ctx context.Context, q GitHubQuery, client git
 		suggestedQueries[i].joined = joinedTerms(phrase)
 	}
 	targets := mergeTargets(ranked, query, suggestedQueries...)
-	if access, ok := client.(researchClient); ok && len(queries) > 0 && plain {
+	if access != nil && len(queries) > 0 && plain {
 		pages := out.searchPrivate(ctx, q.Language, queries[0], access)
-		targets = append(targets, mergeTargets(pages, query, suggestedQueries...)...)
+		code := out.searchPrivateCode(ctx, q.Language, queries[0], added, access)
+		targets = append(targets, privateTargets(code, mergeTargets(pages, query, suggestedQueries...))...)
 	}
 	return targets, added, warning
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/anatolykoptev/go-kit/rerank"
 	"github.com/anatolykoptev/vaelor/internal/forge"
 )
 
@@ -17,6 +18,7 @@ type researchClient interface {
 	MayReadPrivate(owner string) bool
 	PrivateOwnerGroups() [][]string
 	SearchPrivateRepos(ctx context.Context, query string, group int) (forge.RepoSearchPage, error)
+	SearchPrivateCode(ctx context.Context, query string, group int) ([]forge.CodeHit, bool, error)
 	ResearchNotes() []string
 }
 
@@ -71,6 +73,85 @@ func (out *GitHubReport) searchPrivate(ctx context.Context, language, phrase str
 		}))
 	}
 	return pages
+}
+
+const notPlainWarning = "private repositories were not searched: the query has characters " +
+	"other than letters, digits, spaces and - _ . , + # / ' ?"
+
+// searchPrivateCode searches the code of each owner group for the phrase of the
+// description and for the first model phrase. It returns the matching private
+// repositories with their files, best first. A group stops at its first failure.
+func (out *GitHubReport) searchPrivateCode(ctx context.Context, language, phrase string, model []string, access researchClient) []githubTarget {
+	phrases := []string{strings.ToLower(strings.TrimSuffix(phrase, " in:readme"))}
+	phrases = append(phrases, model[:min(len(model), 1)]...)
+	var lists [][]string
+	found := make(map[string]*githubTarget)
+	incomplete := false
+	for i, owners := range access.PrivateOwnerGroups() {
+		for n, text := range phrases {
+			if ctx.Err() != nil {
+				break
+			}
+			query := text
+			for _, owner := range owners {
+				query += " user:" + owner
+			}
+			if language != "" {
+				query += " language:" + language
+			}
+			out.Queries = append(out.Queries, query)
+			if n > 0 {
+				out.ModelQueries = append(out.ModelQueries, query)
+			}
+			hits, partial, err := access.SearchPrivateCode(ctx, query, i)
+			if err != nil {
+				out.Warnings = append(out.Warnings, "private code search for "+strings.Join(owners, ", ")+": "+sourceIssue(err))
+				break
+			}
+			incomplete = incomplete || partial
+			var list []string
+			for _, hit := range hits {
+				owner, _, _ := strings.Cut(hit.Repo, "/")
+				if !hit.Private || !validCandidate(hit.Repo) ||
+					!slices.ContainsFunc(owners, func(o string) bool { return strings.EqualFold(o, owner) }) {
+					continue
+				}
+				key := strings.ToLower(hit.Repo)
+				if found[key] == nil {
+					found[key] = &githubTarget{repo: hit.Repo}
+				}
+				if !slices.Contains(found[key].matched, hit.Path) {
+					found[key].matched = append(found[key].matched, hit.Path)
+				}
+				list = append(list, key)
+			}
+			lists = append(lists, list)
+		}
+	}
+	if incomplete {
+		out.Warnings = append(out.Warnings, "GitHub reported incomplete code search results")
+	}
+	var targets []githubTarget
+	for _, hit := range rerank.RRF(0, lists...) {
+		targets = append(targets, *found[hit.ID])
+	}
+	return targets
+}
+
+// privateTargets fills the private slots by turns from code search and from
+// repository search, so that neither can push out the other.
+func privateTargets(code, named []githubTarget) []githubTarget {
+	var out []githubTarget
+	for i := 0; i < max(len(code), len(named)); i++ {
+		for _, list := range [][]githubTarget{code, named} {
+			if i >= len(list) || len(out) == githubMaxRepos ||
+				slices.ContainsFunc(out, func(t githubTarget) bool { return strings.EqualFold(t.repo, list[i].repo) }) {
+				continue
+			}
+			out = append(out, list[i])
+		}
+	}
+	return out
 }
 
 // selectApart picks public and private examples separately, so that neither

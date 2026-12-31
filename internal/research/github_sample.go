@@ -32,6 +32,23 @@ type sourcePath struct {
 	score int
 }
 
+// Scores of files that code search matched, above any path score.
+const (
+	matchedScore    = 2000
+	minMatchedScore = matchedScore / 2
+)
+
+// promoteMatched moves files that code search matched to the front, in its
+// order. A search result only reorders paths that passed the tree checks.
+func promoteMatched(sources []sourcePath, matched []string) {
+	for i := range sources {
+		if rank := slices.Index(matched, sources[i].name); rank >= 0 {
+			sources[i].score = matchedScore - min(rank, minMatchedScore)
+		}
+	}
+	sortPaths(sources)
+}
+
 func inspectProject(ctx context.Context, client githubSource, t githubTarget, q GitHubQuery) (ProjectScan, []Example) {
 	p := ProjectScan{Repo: t.repo}
 	// Explicitly named repositories and incomplete search records need
@@ -74,15 +91,16 @@ func inspectProject(ctx context.Context, client githubSource, t githubTarget, q 
 		return p, nil
 	}
 	p.Commit = tree.Commit
-	examples := p.scanTree(ctx, client, tree, q)
+	examples := p.scanTree(ctx, client, tree, q, t.matched)
 	for i := range examples {
 		examples[i].Private = p.Private
 	}
 	return p, examples
 }
 
-func (p *ProjectScan) scanTree(ctx context.Context, client githubSource, tree forge.SourceTree, q GitHubQuery) []Example {
+func (p *ProjectScan) scanTree(ctx context.Context, client githubSource, tree forge.SourceTree, q GitHubQuery, matched []string) []Example {
 	sources, tests := sourcePaths(q, tree.Files)
+	promoteMatched(sources, matched)
 	p.Eligible = len(sources) + len(tests)
 	if q.Path != "" {
 		sources = slices.DeleteFunc(sources, func(f sourcePath) bool { return f.name != q.Path })
@@ -128,7 +146,7 @@ func sourceSelection(paths []sourcePath, q GitHubQuery) []sourcePath {
 	for _, f := range first {
 		seen[path.Base(f.name)] = true
 	}
-	if !seen[path.Base(top[len(top)-1].name)] {
+	if last := top[len(top)-1]; last.score >= minMatchedScore || !seen[path.Base(last.name)] {
 		return top
 	}
 	for _, f := range paths[len(top):] {

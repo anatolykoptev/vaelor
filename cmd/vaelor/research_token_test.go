@@ -3,13 +3,16 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
 	"github.com/anatolykoptev/vaelor/internal/research"
@@ -32,10 +35,25 @@ type fakeGitHub struct {
 	stale    bool   // the public search still calls a private repository public
 	mcp      bool   // research through the MCP tool, not the CLI command
 	language string // github_language of an MCP call
+	// A code search answers with the hits whose phrase its query contains.
+	code       []fakeCodeHit
+	codeStatus int // any other status than 200 fails code search
+	incomplete bool
+	phrases    string // the model's answer, when RESEARCH_LLM_BASE is set
 }
+
+type fakeCodeHit struct {
+	phrase, repo, path string
+	public             bool // the search says the repository is public
+}
+
+// deepRepos have many files with telling names and one, zz.go, that only code
+// search points at. Their names say nothing about the question.
+var deepRepos = map[string]bool{"mine/deep": true, "mine/model": true}
 
 var fakeRepos = map[string]bool{ // name to private
 	"open/lib": false, "mine/secret": true, "team/secret": true, "other/secret": true,
+	"mine/deep": true, "mine/model": true, "mine/opened": false,
 }
 
 func (f *fakeGitHub) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -66,6 +84,27 @@ func (f *fakeGitHub) RoundTrip(req *http.Request) (*http.Response, error) {
 		return "package lib\nfunc EventRelay() { _ = \"" + name + "\" }\n"
 	}
 	path := req.URL.Path
+	if req.URL.Host == "model.invalid" {
+		b, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": f.phrases}, "finish_reason": "stop"}}})
+		res, err := reply(http.StatusOK, string(b))
+		res.Header.Set("Content-Type", "application/json")
+		return res, err
+	}
+	if path == "/search/code" {
+		if f.codeStatus != 0 {
+			res, err := reply(f.codeStatus, `{"message":"API rate limit exceeded"}`)
+			res.Header.Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(2*time.Second).Unix(), 10))
+			return res, err
+		}
+		var items []any
+		for _, h := range f.code {
+			if strings.Contains(req.URL.Query().Get("q"), h.phrase) {
+				items = append(items, map[string]any{"path": h.path, "repository": map[string]any{"full_name": h.repo, "private": !h.public}})
+			}
+		}
+		b, _ := json.Marshal(map[string]any{"incomplete_results": f.incomplete, "items": items})
+		return reply(http.StatusOK, string(b))
+	}
 	// As GitHub does, "@owner/repo" reads as "repo:owner/repo".
 	q := strings.ReplaceAll(req.URL.Query().Get("q"), "@", "repo:")
 	if _, qualified, ok := strings.Cut(q, "repo:"); ok {
@@ -106,6 +145,21 @@ func (f *fakeGitHub) RoundTrip(req *http.Request) (*http.Response, error) {
 		return reply(http.StatusOK, meta(name))
 	case rest == "commits":
 		return reply(http.StatusOK, `[{"sha":"`+sampleSHA+`","commit":{"tree":{"sha":"`+sampleTree+`"}}}]`)
+	case strings.HasPrefix(rest, "git/trees/") && deepRepos[name]:
+		var tree []string
+		for i := range 7 {
+			tree = append(tree, fmt.Sprintf(`{"path":"event/relay%d.go","type":"blob","mode":"100644","size":80}`, i))
+		}
+		tree = append(tree, `{"path":"zz.go","type":"blob","mode":"100644","size":80}`,
+			`{"path":"big.go","type":"blob","mode":"100644","size":300000}`,
+			`{"path":"vendor/v.go","type":"blob","mode":"100644","size":80}`,
+			`{"path":"link.go","type":"blob","mode":"120000","size":80}`)
+		return reply(http.StatusOK, `{"sha":"`+sampleTree+`","tree":[`+strings.Join(tree, ",")+`]}`)
+	case strings.HasPrefix(rest, "contents/") && deepRepos[name]:
+		if rest != "contents/zz.go" {
+			return reply(http.StatusOK, "package lib\nfunc Unrelated() {}\n")
+		}
+		return reply(http.StatusOK, source(name))
 	case strings.HasPrefix(rest, "git/trees/"):
 		return reply(http.StatusOK, `{"sha":"`+sampleTree+`","tree":[{"path":"relay.go","type":"blob","mode":"100644","size":80}]}`)
 	default:
@@ -116,7 +170,7 @@ func (f *fakeGitHub) RoundTrip(req *http.Request) (*http.Response, error) {
 // research runs the CLI command with the given settings against the fake.
 func (f *fakeGitHub) research(t *testing.T, env map[string]string, args ...string) (research.GitHubReport, string) {
 	t.Helper()
-	for _, key := range []string{"GITHUB_TOKEN", "GH_TOKEN", "RESEARCH_GITHUB_TOKEN", "RESEARCH_GITHUB_PRIVATE_OWNERS", "RESEARCH_LLM_BASE"} {
+	for _, key := range []string{"GITHUB_TOKEN", "GH_TOKEN", "RESEARCH_GITHUB_TOKEN", "RESEARCH_GITHUB_PRIVATE_OWNERS", "RESEARCH_LLM_BASE", "RESEARCH_LLM_MODEL", "RESEARCH_LLM_API_KEY"} {
 		t.Setenv(key, env[key])
 	}
 	savedTransport, savedLog := http.DefaultTransport, slog.Default()
