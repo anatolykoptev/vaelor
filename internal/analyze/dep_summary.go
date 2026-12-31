@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/anatolykoptev/vaelor/internal/goutil"
 )
 
 // renderSummary produces a compact text overview of the dependency graph:
@@ -119,7 +121,7 @@ func detectCycles(graph importGraph) [][]string {
 		inStack[node] = true
 		path = append(path, node)
 
-		for dep := range graph[node] {
+		for _, dep := range goutil.SortedSetKeys(graph[node]) {
 			if !visited[dep] {
 				dfs(dep)
 			} else if inStack[dep] {
@@ -144,7 +146,7 @@ func detectCycles(graph importGraph) [][]string {
 		inStack[node] = false
 	}
 
-	for node := range graph {
+	for _, node := range sortedKeys(graph) {
 		if !visited[node] {
 			dfs(node)
 		}

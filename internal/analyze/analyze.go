@@ -211,6 +211,7 @@ func BuildDepGraph(ctx context.Context, input DepGraphInput) (string, error) {
 	parseResults := parseFilesParallel(ctx, ingestResult.Files, false, nil)
 
 	graph := buildImportGraph(ingestResult.Root, parseResults, input.IncludeStdlib)
+	graph = resolveLocalImports(graph, ingestResult.Root, parseResults)
 
 	if input.Focus != "" {
 		graph = filterGraph(graph, input.Focus, input.MaxDepth)
