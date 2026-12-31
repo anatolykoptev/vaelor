@@ -58,6 +58,9 @@ type RepoMeta struct {
 	// Private indicates whether the repository is private.
 	Private bool `json:"private"`
 
+	// Visibility is "public", "private" or "internal" when GitHub reports it.
+	Visibility string `json:"visibility,omitempty"`
+
 	// Size is the approximate disk size in kilobytes.
 	Size int `json:"size"`
 
@@ -182,6 +185,7 @@ type RepoSearchResult struct {
 	// PublicMeta is set only for repositories explicitly reported as
 	// public by GitHub. Do not expose a second metadata record to clients.
 	PublicMeta  *RepoMeta `json:"-"`
+	Private     bool
 	FullName    string
 	Description string
 	Stars       int

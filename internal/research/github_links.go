@@ -283,8 +283,11 @@ func (out *GitHubReport) limitLocalMatches() {
 		return
 	}
 	keep := make(map[string]bool)
+	if len(out.PrivateExamples) > 0 && out.PrivateExamples[0].CompareWith != "" {
+		keep[out.PrivateExamples[0].CompareWith] = true
+	}
 	for _, e := range out.Examples {
-		if e.CompareWith != "" {
+		if e.CompareWith != "" && len(keep) < githubMaxRepos {
 			keep[e.CompareWith] = true
 		}
 	}

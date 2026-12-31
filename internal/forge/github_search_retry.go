@@ -250,6 +250,15 @@ func isGitHubLimitStatus(status int) bool {
 	return status == http.StatusForbidden || status == http.StatusTooManyRequests
 }
 
+// GitHubStatus returns the HTTP status of a GitHub API error.
+func GitHubStatus(err error) (int, bool) {
+	var apiErr *githubAPIError
+	if !errors.As(err, &apiErr) {
+		return 0, false
+	}
+	return apiErr.statusCode, true
+}
+
 // IsTransientAPIError reports whether err is a GitHub API error whose status
 // is transient and worth surfacing with a retry/simplify hint to the caller
 // (408 Request Timeout or 5xx). Exported so tool handlers (github_code_search)

@@ -640,8 +640,7 @@ func (g *GitHubForge) SearchRepos(ctx context.Context, query, sort string) (_ Re
 		Incomplete bool `json:"incomplete_results"`
 		Items      []struct {
 			RepoMeta
-			Visibility string `json:"visibility"`
-			HTMLURL    string `json:"html_url"`
+			HTMLURL string `json:"html_url"`
 		} `json:"items"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
@@ -656,6 +655,7 @@ func (g *GitHubForge) SearchRepos(ctx context.Context, query, sort string) (_ Re
 		}
 		results = append(results, RepoSearchResult{
 			PublicMeta:  public,
+			Private:     item.Private,
 			FullName:    item.FullName,
 			Description: item.Description,
 			Stars:       item.Stars,

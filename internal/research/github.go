@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -54,8 +55,10 @@ type GitHubReport struct {
 	ModelQueries []string      `json:"model_queries,omitempty"`
 	Projects     []ProjectScan `json:"projects"`
 	Examples     []Example     `json:"examples"`
-	Warnings     []string      `json:"warnings,omitempty"`
-	Truncated    bool          `json:"truncated,omitempty"`
+	// PrivateExamples come from private repositories and are ranked apart.
+	PrivateExamples []Example `json:"private_examples,omitempty"`
+	Warnings        []string  `json:"warnings,omitempty"`
+	Truncated       bool      `json:"truncated,omitempty"`
 }
 
 type LocalMatch struct {
@@ -83,12 +86,15 @@ type ProjectScan struct {
 	Failed    int    `json:"failed,omitempty"`
 	Truncated bool   `json:"truncated,omitempty"`
 	Issue     string `json:"issue,omitempty"`
+	// Private marks a repository that must not be copied into public work.
+	Private bool `json:"private,omitempty"`
 }
 
 // Example describes one implementation. References are syntax evidence,
 // never a claim that a test passed or exercised that code at runtime.
 type Example struct {
 	Repo           string   `json:"repo"`
+	Private        bool     `json:"private,omitempty"`
 	Implementation Citation `json:"implementation"`
 	Signature      string   `json:"signature,omitempty"`
 	Why            string   `json:"why"`
@@ -219,17 +225,20 @@ func GitHubReuse(ctx context.Context, local Input, public GitHubQuery, client gi
 	out.linkQuery = parseReuseQuery(public.Query + " " + local.Query)
 	out.linkQuery.joined = joinedTerms(public.Query, local.Query)
 	out.preferLocalScope(local.Query)
-	out.selectExamples(public, local == (Input{}))
+	out.selectApart(public, local == (Input{}))
 	switch {
 	case len(out.Projects) == 0:
 		if len(out.Warnings) == localWarnings {
 			out.Warnings = append(out.Warnings, "no public repositories matched the search")
 		}
-	case len(out.Examples) == 0:
+	case len(out.Examples)+len(out.PrivateExamples) == 0:
 		out.Warnings = append(out.Warnings, "no implementation verified in sampled files")
 	}
 	if modelWarning != "" {
 		out.Warnings = append(out.Warnings, modelWarning)
+	}
+	if access, ok := client.(researchClient); ok {
+		out.Warnings = append(out.Warnings, access.ResearchNotes()...)
 	}
 	return out, nil
 }
@@ -333,6 +342,14 @@ func (out *GitHubReport) discover(ctx context.Context, q GitHubQuery, client git
 	var ranked [][]forge.RepoSearchResult
 	var searched []string
 	limited := false
+	// GitHub reads some punctuation as search syntax ("repo:o/n", "@o/n") and
+	// answers differently when the token can see the repository. Only plain
+	// text is searched with a token or in private.
+	plain := plainText(q.Query)
+	searchCtx := ctx
+	if !plain {
+		searchCtx = forge.WithoutResearchToken(ctx)
+	}
 	search := func(phrase string) string {
 		searched = append(searched, strings.TrimSuffix(phrase, " in:readme"))
 		query := phrase + " is:public archived:false fork:false"
@@ -340,16 +357,17 @@ func (out *GitHubReport) discover(ctx context.Context, q GitHubQuery, client git
 			query += " language:" + q.Language
 		}
 		out.Queries = append(out.Queries, query)
-		page, err := client.SearchRepos(ctx, query, "")
+		page, err := client.SearchRepos(searchCtx, query, "")
 		if err != nil {
 			out.Warnings = append(out.Warnings, "repository search: "+sourceIssue(err))
-			limited = forge.IsGitHubAccessLimited(err)
+			limited = forge.IsGitHubAccessLimited(err) || rejectedToken(err)
 			return query
 		}
 		if page.Incomplete {
 			out.Warnings = append(out.Warnings, "GitHub reported incomplete repository search results")
 		}
-		ranked = append(ranked, page.Results)
+		// A token can see private repositories. None of them may enter here.
+		ranked = append(ranked, slices.DeleteFunc(slices.Clone(page.Results), func(r forge.RepoSearchResult) bool { return r.Private }))
 		return query
 	}
 	queries := discoveryPhrases(q.Query)
@@ -389,10 +407,22 @@ func (out *GitHubReport) discover(ctx context.Context, q GitHubQuery, client git
 		suggestedQueries[i] = parseReuseQuery(phrase)
 		suggestedQueries[i].joined = joinedTerms(phrase)
 	}
-	return mergeTargets(ranked, query, suggestedQueries...), added, warning
+	targets := mergeTargets(ranked, query, suggestedQueries...)
+	if access, ok := client.(researchClient); ok && len(queries) > 0 && plain {
+		pages := out.searchPrivate(ctx, q.Language, queries[0], access)
+		targets = append(targets, mergeTargets(pages, query, suggestedQueries...)...)
+	}
+	return targets, added, warning
 }
 
 func sourceIssue(err error) string {
+	if rejectedToken(err) {
+		return "GitHub rejected the research token"
+	}
+	// A known status decides alone: a repository name can contain "403".
+	if status, ok := forge.GitHubStatus(err); ok && status != http.StatusForbidden && status != http.StatusTooManyRequests {
+		return "GitHub source unavailable"
+	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return "request timed out or cancelled"
 	}

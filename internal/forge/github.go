@@ -59,6 +59,8 @@ type GitHubForge struct {
 	sg *SourcegraphClient
 	// bb is the optional Blackbird (github.com web search) last-resort engine.
 	bb *BlackbirdClient
+	// research holds the optional research credentials.
+	research *researchAccess
 }
 
 // GitHubForgeOption configures a GitHubForge.
@@ -180,7 +182,7 @@ func (g *GitHubForge) FetchRepoMeta(ctx context.Context, slug string) (_ *RepoMe
 	}()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("github api returned %d for %s", resp.StatusCode, slug)
+		return nil, NewGitHubAPIError(resp.StatusCode, fmt.Sprintf("github api returned %d for %s", resp.StatusCode, slug))
 	}
 
 	var meta RepoMeta
