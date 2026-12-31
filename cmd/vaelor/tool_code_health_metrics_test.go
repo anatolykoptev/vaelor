@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
+	"github.com/anatolykoptev/vaelor/internal/codegraph"
 	"github.com/anatolykoptev/vaelor/internal/mcpmeta"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -27,12 +28,18 @@ func callCodeHealth(t *testing.T, args map[string]any) *mcp.CallToolResult {
 // callCodeHealthWith is callCodeHealth with the given dependencies.
 func callCodeHealthWith(t *testing.T, deps analyze.Deps, args map[string]any) *mcp.CallToolResult {
 	t.Helper()
+	return callCodeHealthWithGraphStore(t, deps, nil, args)
+}
+
+// callCodeHealthWithGraphStore is callCodeHealthWith with the given graph store.
+func callCodeHealthWithGraphStore(t *testing.T, deps analyze.Deps, graphStore *codegraph.Store, args map[string]any) *mcp.CallToolResult {
+	t.Helper()
 	saved := registeredToolInputs
 	defer func() { registeredToolInputs = saved }()
 
 	outputDir := t.TempDir()
 	server := newTestServer(t)
-	registerCodeHealth(server, Config{OutputDir: outputDir}, deps, nil, nil)
+	registerCodeHealth(server, Config{OutputDir: outputDir}, deps, nil, graphStore)
 
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	ss, err := server.Connect(t.Context(), serverTransport, nil)

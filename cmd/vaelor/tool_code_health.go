@@ -121,8 +121,9 @@ func registerCodeHealth(server *mcp.Server, cfg Config, deps analyze.Deps, semDe
 		}
 
 		// Cache-first: large repos take 30-90s and exceed the 60s MCP timeout.
-		// Skip cache for sarif format (different output structure) and special focus modes.
-		if graphStore != nil && input.Format != healthFormatSARIF && input.Focus == "" {
+		// Skip cache for sarif format (different output structure), special focus modes,
+		// and language-filtered reports (the cache key has no language dimension).
+		if graphStore != nil && useHealthCache(input) {
 			repoKey := codegraph.GraphNameFor(root)
 			_ = graphStore.EnsureHealthCacheTable(ctx)
 			if cached := graphStore.LoadHealthCache(ctx, repoKey); cached != nil {
@@ -154,8 +155,15 @@ func registerCodeHealth(server *mcp.Server, cfg Config, deps analyze.Deps, semDe
 	})
 }
 
+// useHealthCache reports whether the repository-wide XML cache applies to this
+// call. The cache key has no language dimension, so language-filtered reports
+// must neither read nor write it.
+func useHealthCache(input CodeHealthInput) bool {
+	return input.Format != healthFormatSARIF && input.Focus == "" && input.Language == ""
+}
+
 // computeCodeHealth runs the full code health analysis and returns the result.
-// When graphStore is non-nil and format is xml with no focus, the result is
+// When graphStore is non-nil and the call is cache-eligible, the result is
 // persisted to code_health_cache for fast subsequent lookups.
 func computeCodeHealth(
 	ctx context.Context,
@@ -281,8 +289,9 @@ func computeCodeHealth(
 	}
 	rawXML := xml.Header + string(data)
 
-	// Persist to cache for fast subsequent lookups (1h TTL).
-	if graphStore != nil && input.Focus == "" {
+	// Persist to cache for fast subsequent lookups (1h TTL). Language-filtered
+	// reports bypass the repository-only cache key, just as on reads.
+	if graphStore != nil && useHealthCache(input) {
 		repoKey := codegraph.GraphNameFor(root)
 		score, grade := extractScoreGrade(rawXML)
 		if cacheErr := graphStore.UpsertHealthCache(ctx, repoKey, root, grade, rawXML, score, 3600); cacheErr != nil {
