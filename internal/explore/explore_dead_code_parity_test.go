@@ -10,7 +10,7 @@ import (
 )
 
 // explore must count what dead_code counts: a registered hook callback is live
-// in both.
+// in both. Underscore names are private, so both functions are candidates.
 func TestDeadCodeSummaryUsesDeadCodeOptions(t *testing.T) {
 	fn := func(name string, line uint32) *parser.Symbol {
 		return &parser.Symbol{
@@ -18,11 +18,12 @@ func TestDeadCodeSummaryUsesDeadCodeOptions(t *testing.T) {
 			File: "/r/plugin.php", StartLine: line, EndLine: line,
 		}
 	}
-	cg := &callgraph.CallGraph{
-		Symbols:       []*parser.Symbol{fn("on_init", 1), fn("orphan", 3)},
-		HookCallbacks: []string{"on_init"},
+	cg := &callgraph.CallGraph{Symbols: []*parser.Symbol{fn("_on_init", 1), fn("_orphan", 3)}}
+	if got := buildDeadCodeSummary(context.Background(), cg, Input{Root: "/r"}); got == nil || got.Count != 2 {
+		t.Fatalf("control without hook callbacks: %+v, want 2", got)
 	}
 
+	cg.HookCallbacks = []string{"_on_init"}
 	got := buildDeadCodeSummary(context.Background(), cg, Input{Root: "/r"})
 	want := deadcode.Analyze(cg, deadcode.RepoOptions(context.Background(), cg, "/r", "", nil))
 
