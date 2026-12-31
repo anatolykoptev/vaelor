@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.87.5](https://github.com/anatolykoptev/vaelor/compare/v1.87.4...v1.87.5) (2026-12-31)
+
+
+### Fixed
+
+* **dep_graph:** make depth count imports from the focus ([#1184](https://github.com/anatolykoptev/vaelor/issues/1184)) ([3d48e8e](https://github.com/anatolykoptev/vaelor/commit/3d48e8eafb6f277b6489cf03f91853cc543a1d6b)), closes [#1179](https://github.com/anatolykoptev/vaelor/issues/1179)
+
 ## [1.87.4](https://github.com/anatolykoptev/vaelor/compare/v1.87.3...v1.87.4) (2026-12-31)
 
 
