@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/anatolykoptev/vaelor/internal/forge"
 )
@@ -169,7 +170,7 @@ func TestModelPhraseRanksProjectsAndExamples(t *testing.T) {
 	noise := []forge.RepoSearchResult{{FullName: "demo/one"}, {FullName: "demo/two"}, {FullName: "demo/three"}}
 	s := &phraseGitHub{hits: map[string][]forge.RepoSearchResult{
 		"сжимать картинки":  noise,
-		"image compression": {{FullName: "demo/noise"}, {FullName: "demo/squeeze", Description: "Image compression"}},
+		"image compression": {{FullName: "demo/noise"}, {FullName: "demo/squeeze", Description: "Compression for any image"}},
 	}}
 	r, err := GitHubReuse(t.Context(), Input{}, GitHubQuery{Query: "сжимать картинки", Phrases: answer(`["image compression"]`)}, s)
 	if err != nil {
@@ -230,5 +231,22 @@ func TestSearchLimitKeepsEarlierResultsAndStops(t *testing.T) {
 			!slices.Contains(r.Warnings, "repository search: GitHub rate or access limit") {
 			t.Fatalf("allowed %d: queries = %v, projects = %v, warnings = %v", allowed, s.queries, projectNames(r), r.Warnings)
 		}
+	}
+}
+
+// A source that ignores its context must not hold discovery or read as an
+// unusable answer.
+func TestStuckModelIsReportedAsATimeout(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	defer close(release)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+	defer cancel()
+	phrases, warning := askPhrases(ctx, func(context.Context, string) (string, error) {
+		<-release
+		return "", nil
+	}, "public")()
+	if phrases != nil || warning != "model search phrases skipped: the model timed out" {
+		t.Fatalf("phrases = %v, warning = %q", phrases, warning)
 	}
 }
