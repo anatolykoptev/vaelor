@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -33,6 +34,23 @@ type osvVuln struct {
 	Summary          string         `json:"summary"`
 	Severity         []osvSeverity  `json:"severity"`
 	DatabaseSpecific *osvDBSpecific `json:"database_specific"`
+	Affected         []osvAffected  `json:"affected"`
+}
+
+// osvAffected is one affected-package entry of an OSV vulnerability.
+type osvAffected struct {
+	Package  osvPackage `json:"package"`
+	Versions []string   `json:"versions"`
+	Ranges   []struct {
+		Events []struct {
+			Fixed        string `json:"fixed"`
+			LastAffected string `json:"last_affected"`
+		} `json:"events"`
+	} `json:"ranges"`
+	DatabaseSpecific struct {
+		// any: a non-string value must not fail the whole response.
+		LastKnownRange any `json:"last_known_affected_version_range"`
+	} `json:"database_specific"`
 }
 
 // osvSeverity holds a severity score from OSV.
@@ -52,8 +70,9 @@ func queryOSV(
 	client *http.Client,
 	url, name, version, ecosystem string,
 ) ([]VulnDep, error) {
+	pkg := osvPackage{Name: name, Ecosystem: ecosystem}
 	body, err := json.Marshal(osvRequest{
-		Package: osvPackage{Name: name, Ecosystem: ecosystem},
+		Package: pkg,
 		Version: version,
 	})
 	if err != nil {
@@ -86,6 +105,9 @@ func queryOSV(
 
 	vulns := make([]VulnDep, 0, len(osvResp.Vulns))
 	for _, v := range osvResp.Vulns {
+		if aboveLastKnownAffected(v.Affected, pkg, version) {
+			continue
+		}
 		vulns = append(vulns, VulnDep{
 			Name:     name,
 			Version:  version,
@@ -95,6 +117,55 @@ func queryOSV(
 		})
 	}
 	return vulns, nil
+}
+
+// aboveLastKnownAffected reports whether version is provably outside every
+// affected entry for pkg. An advisory with no patched version is exported with
+// an open-ended range (so OSV matches all later versions) and keeps the real
+// upper bound in database_specific.last_known_affected_version_range.
+// Anything unknown or unparsable counts as affected.
+func aboveLastKnownAffected(affected []osvAffected, pkg osvPackage, version string) bool {
+	matched := false
+	for _, a := range affected {
+		if a.Package != pkg {
+			continue
+		}
+		matched = true
+		if slices.Contains(a.Versions, version) {
+			return false
+		}
+		for _, r := range a.Ranges {
+			for _, e := range r.Events {
+				if e.Fixed != "" || e.LastAffected != "" {
+					return false
+				}
+			}
+		}
+		bound, _ := a.DatabaseSpecific.LastKnownRange.(string)
+		if !aboveBound(version, bound) {
+			return false
+		}
+	}
+	return matched
+}
+
+// aboveBound reports whether version is above a "< X" or "<= X" bound.
+// Pre-releases, build suffixes and more than three segments are not compared.
+func aboveBound(version, bound string) bool {
+	limit, inclusive := strings.CutPrefix(strings.TrimSpace(bound), "<=")
+	if !inclusive {
+		var ok bool
+		if limit, ok = strings.CutPrefix(limit, "<"); !ok {
+			return false
+		}
+	}
+	v, l := parseSemver(version), parseSemver(limit)
+	// parseSemver drops segments past the third, which could hide an affected version.
+	if v == nil || l == nil || strings.Count(version, ".") >= semverParts || strings.Count(limit, ".") >= semverParts {
+		return false
+	}
+	c := slices.Compare(v, l)
+	return c > 0 || (c == 0 && !inclusive)
 }
 
 // extractSeverity determines severity from an OSV vuln entry.
