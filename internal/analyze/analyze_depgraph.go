@@ -3,6 +3,10 @@ package analyze
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -52,24 +56,45 @@ func addImports(graph importGraph, pkg string, imports []string, includeStdlib b
 }
 
 // resolveLocalImports renames each import of a package in this repository to the
-// directory that keys the package in the graph. Traversal, cycle detection and
-// the root list all need both ends of an edge to use the same name. An import
-// from another module keeps its path.
+// directory that keys the package in the graph. Cycle detection and the root
+// list need both ends of an edge to use the same name. A Go import is local when
+// a go.mod in the repository declares its module, a relative import when its
+// target exists. Any other import keeps its path: matching by suffix would turn
+// github.com/pkg/errors into a local pkg/errors.
 func resolveLocalImports(graph importGraph, root string, results []fileParseResult) importGraph {
 	pkgDirs := make(map[string]struct{})
 	fileSet := make(map[string]struct{}, len(results))
 	for _, pr := range results {
-		pkgDirs[goutil.PackageDir(root, pr.file.Path)] = struct{}{}
+		pkgDirs[filepath.Dir(pr.file.RelPath)] = struct{}{}
 		fileSet[pr.file.RelPath] = struct{}{}
 	}
+	modules := goModuleDirs(root, pkgDirs)
 	r := importresolve.New(pkgDirs, fileSet, importresolve.Config{})
+	rootPkg := goutil.PackageDir(root, filepath.Join(root, "file"))
+
+	localDir := func(dep, pkg string) (string, bool) {
+		if strings.HasPrefix(dep, "./") || strings.HasPrefix(dep, "../") {
+			if pkg == rootPkg {
+				pkg = "."
+			}
+			return r.Resolve(dep, pkg)
+		}
+		for mod := dep; mod != "." && mod != "/"; mod = path.Dir(mod) {
+			if dir, ok := modules[mod]; ok {
+				return filepath.Join(dir, strings.TrimPrefix(dep, mod)), true
+			}
+		}
+		return "", false
+	}
 
 	out := make(importGraph, len(graph))
 	for pkg, deps := range graph {
 		out[pkg] = make(map[string]struct{}, len(deps))
 		for dep := range deps {
-			if local, ok := r.Resolve(dep, pkg); ok {
-				dep = local
+			if dir, ok := localDir(dep, pkg); ok {
+				if dep = dir; dep == "." {
+					dep = rootPkg
+				}
 			}
 			if dep != pkg {
 				out[pkg][dep] = struct{}{}
@@ -78,6 +103,32 @@ func resolveLocalImports(graph importGraph, root string, results []fileParseResu
 	}
 	return out
 }
+
+// goModuleDirs maps each module path declared by a go.mod in dirs or their
+// parents to its directory relative to root.
+func goModuleDirs(root string, dirs map[string]struct{}) map[string]string {
+	modules := make(map[string]string)
+	seen := make(map[string]struct{})
+	for dir := range dirs {
+		for ; ; dir = filepath.Dir(dir) {
+			if _, ok := seen[dir]; ok {
+				break
+			}
+			seen[dir] = struct{}{}
+			if data, err := os.ReadFile(filepath.Join(root, dir, "go.mod")); err == nil {
+				if m := goModuleLine.FindSubmatch(data); m != nil {
+					modules[string(m[1])] = dir
+				}
+			}
+			if dir == "." {
+				break
+			}
+		}
+	}
+	return modules
+}
+
+var goModuleLine = regexp.MustCompile(`(?m)^module[ \t]+"?([^\s"]+)`)
 
 // filterGraph returns a subgraph reachable from focus within maxDepth hops.
 // maxDepth <= 0 means no limit.
