@@ -44,11 +44,12 @@ type callParser interface {
 // embedded caps) needs no override: it auto-falls-back via shared=false, so
 // forgetting an override yields a slower-but-correct parse, never a wrong one.
 func (p *parserBase) ParseWithCalls(path string, src []byte, opts ParseOpts) (*ParseResult, []CallSite, bool, error) {
-	if p.caps.SitterLanguage == nil {
+	caps := p.Capabilities()
+	if caps.SitterLanguage == nil {
 		return nil, nil, false, nil
 	}
 
-	root, closeTree, err := parseTree(opts.Ctx, p.caps.SitterLanguage, src, opts.Parser)
+	root, closeTree, err := parseTree(opts.Ctx, caps.SitterLanguage, src, opts.Parser)
 	if err != nil {
 		return nil, nil, true, fmt.Errorf("parse %s: %w", path, err)
 	}
@@ -57,8 +58,8 @@ func (p *parserBase) ParseWithCalls(path string, src []byte, opts ParseOpts) (*P
 	result := p.buildResult(root, src, path, opts)
 
 	var calls []CallSite
-	if p.caps.CallsQuery != nil {
-		calls = runCallQuery(p.caps.CallsQuery, root, src, path)
+	if caps.CallsQuery != nil {
+		calls = runCallQuery(caps.CallsQuery, root, src, path)
 	}
 	return result, calls, true, nil
 }

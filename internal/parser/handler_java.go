@@ -26,17 +26,16 @@ type javaHandler struct {
 var javaLang = &javaHandler{}
 
 func init() {
-	lang := java.GetLanguage()
-	javaLang.parserBase = parserBase{
-		lang: "java",
-		caps: Capabilities{
+	javaLang.parserBase = newParserBase("java", func() Capabilities {
+		lang := java.GetLanguage()
+		return Capabilities{
 			SitterLanguage:     lang,
 			TagsQuery:          mustCompileQuery(javaQueryBytes, lang, "java.scm"),
 			CallsQuery:         mustCompileQuery(javaCallsQueryBytes, lang, "java_calls.scm"),
 			RelationshipsQuery: mustCompileQuery(javaRelsQueryBytes, lang, "java_rels.scm"),
 			MapCapture:         javaLang.MapCapture,
-		},
-	}
+		}
+	})
 	registerHandler(javaLang)
 }
 

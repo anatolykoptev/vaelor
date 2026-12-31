@@ -19,18 +19,28 @@ func newTestSourcegraph(srv *httptest.Server) *SourcegraphClient {
 	}
 }
 
-func sgStreamServer(t *testing.T, body string) *httptest.Server {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func sgStreamHandler(body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.URL.Path, "/.api/search/stream") {
 			http.Error(w, "bad path "+r.URL.Path, http.StatusNotFound)
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = w.Write([]byte(body))
-	}))
+	}
+}
+
+func sgStreamServer(t *testing.T, body string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(sgStreamHandler(body))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+func autoSourcegraphFixture(handler http.Handler, stream string) *GitHubForge {
+	sg := NewSourcegraphClient("https://sourcegraph.test", "")
+	sg.http.Transport = fixtureTransport{sgStreamHandler(stream)}
+	return fixtureForge(handler, WithSourcegraph(sg))
 }
 
 func TestTranslateCodeQueryToSG(t *testing.T) {
@@ -218,8 +228,8 @@ data: {}
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(res.Results) != 1 {
-		t.Fatalf("len(results) = %d", len(res.Results))
+	if len(res.Results) != 1 || res.TotalKnown || res.Total != 1 {
+		t.Fatalf("bounded stream must not assert an exact total: %+v", res)
 	}
 	r := res.Results[0]
 	if r.Engine != "sourcegraph" || r.Repo != "gorilla/mux" {
@@ -240,14 +250,12 @@ data: [{"type":"content","path":"zoekt.go","repository":"github.com/sourcegraph/
 event: done
 data: {}
 `
-	sgSrv := sgStreamServer(t, sse)
 
 	ghMux := http.NewServeMux()
 	ghMux.HandleFunc("GET /search/code", func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte(`{"total_count":0,"incomplete_results":true,"items":[]}`))
 	})
-	gh := newTestGitHubForge(t, ghMux)
-	gh.sg = newTestSourcegraph(sgSrv)
+	gh := autoSourcegraphFixture(ghMux, sse)
 
 	res, err := gh.SearchCode(context.Background(), "searcher", nil,
 		SearchCodeOptions{Engine: "auto", MaxResults: 10})
@@ -302,30 +310,28 @@ data: [{"type":"content","path":"a.go","repository":"github.com/o/r","repoStars"
 event: done
 data: {}
 `
-	sgSrv := sgStreamServer(t, sse)
 
 	ghMux := http.NewServeMux()
 	ghMux.HandleFunc("GET /search/code", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `{"total_count":2,"incomplete_results":true,"items":[{"name":"a.go","path":"a.go","html_url":"https://github.com/o/r/blob/m/a.go","repository":{"full_name":"o/r"},"text_matches":[{"fragment":"needle x","matches":[{"text":"needle","indices":[0,6]}]}]}]}`)
+		fmt.Fprint(w, `{"total_count":2,"incomplete_results":false,"items":[{"name":"a.go","path":"a.go","html_url":"https://github.com/o/r/blob/m/a.go","repository":{"full_name":"o/r"},"text_matches":[{"fragment":"needle x","matches":[{"text":"needle","indices":[0,6]}]}]}]}`)
 	})
-	gh := newTestGitHubForge(t, ghMux)
-	gh.sg = newTestSourcegraph(sgSrv)
+	gh := autoSourcegraphFixture(ghMux, sse)
 
 	res, err := gh.SearchCode(context.Background(), "needle", nil,
 		SearchCodeOptions{Engine: "auto", MaxResults: 10})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(res.Results) != 2 {
-		t.Fatalf("len(results) = %d, want 2 (merged, not duplicated)", len(res.Results))
+	if len(res.Results) != 2 || res.TotalKnown || res.Total != 2 {
+		t.Fatalf("overlapping providers cannot establish their union total: %+v", res)
 	}
 	first := res.Results[0]
 	if first.Engine != "github" {
 		t.Errorf("first engine = %q, want github (github result wins for shared path)", first.Engine)
 	}
-	// SG-only fields merged into the github result for the shared path.
-	if len(first.Lines) != 1 || first.Lines[0] != 8 || first.Commit != "sha1" || first.Stars != 5 {
-		t.Errorf("merged fields missing: Lines=%v Commit=%q Stars=%d", first.Lines, first.Commit, first.Stars)
+	// Only repo metadata can be shared with an unpinned primary match.
+	if len(first.Lines) != 0 || first.Commit != "" || first.Stars != 5 {
+		t.Errorf("mixed search results: Lines=%v Commit=%q Stars=%d", first.Lines, first.Commit, first.Stars)
 	}
 	if res.Results[1].Engine != "sourcegraph" || res.Results[1].Repo != "p/q" {
 		t.Errorf("second = %+v", res.Results[1])
@@ -363,5 +369,17 @@ func TestSearchCode_SourcegraphEngineNotConfigured(t *testing.T) {
 	_, err := gh.SearchCode(context.Background(), "x", nil, SearchCodeOptions{Engine: "sourcegraph"})
 	if err == nil {
 		t.Error("expected error when sourcegraph not configured")
+	}
+}
+
+func TestSourcegraphBoundedSampleTotalIsUnknown(t *testing.T) {
+	t.Parallel()
+	sse := "event: matches\ndata: " + `[{"type":"content","path":"first.go","repository":"github.com/o/r","lineMatches":[{"line":"needle one","lineNumber":1,"offsetAndLengths":[[0,6]]}]},{"type":"content","path":"second.go","repository":"github.com/o/r","lineMatches":[{"line":"needle two","lineNumber":2,"offsetAndLengths":[[0,6]]}]}]` + "\n\nevent: done\ndata: {}\n"
+	sg := sgStreamServer(t, sse)
+	gh := newTestGitHubForge(t, http.NewServeMux())
+	gh.sg = newTestSourcegraph(sg)
+	result, err := gh.SearchCode(t.Context(), "needle", nil, SearchCodeOptions{Engine: "sourcegraph", MaxResults: 1})
+	if err != nil || len(result.Results) != 1 || result.TotalKnown || result.Total != 1 {
+		t.Fatalf("bounded Sourcegraph sample claimed a complete total: %+v (%v)", result, err)
 	}
 }

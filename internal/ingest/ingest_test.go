@@ -720,3 +720,48 @@ func TestIngestRepoSkippedReasons(t *testing.T) {
 		}
 	})
 }
+
+// TestSourcePackageDirectories catches basename-only skips during ingestion
+// and cache invalidation. A JVM package may legitimately be called build.
+func TestSourcePackageDirectories(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	source := "module/sub/src/main/java/org/example/platform/engine/project/build/Sample.java"
+	test := "module/src/test/java/example/build/SampleTest.java"
+	kotlin := "src/main/kotlin/app/target/Parser.kt"
+	skip := []string{"module/build/generated/No.java", "src/build/output/No.java",
+		"module/src/main/java/example/build/ignored/No.java", "module/src/main/java/example/vendor/No.java",
+		"module/build/src/main/java/example/build/No.java"}
+	writeFile(t, filepath.Join(root, ".gitignore"), "ignored/\n")
+	for _, p := range append([]string{source, test, kotlin}, skip...) {
+		writeFile(t, filepath.Join(root, p), "class Sample {}")
+	}
+	got, err := IngestRepo(t.Context(), IngestOpts{Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := make(map[string]bool)
+	for _, f := range got.Files {
+		seen[filepath.ToSlash(f.RelPath)] = true
+	}
+	for _, p := range []string{source, test, kotlin} {
+		if !seen[p] {
+			t.Errorf("package source missing: %s", p)
+		}
+	}
+	for _, p := range skip {
+		if seen[p] {
+			t.Errorf("ignored output included: %s", p)
+		}
+	}
+	before := RepoContentHash(root)
+	writeFile(t, filepath.Join(root, source), "class Sample { void apply() {} }")
+	after := RepoContentHash(root)
+	if before == after {
+		t.Fatal("package change did not invalidate cache")
+	}
+	writeFile(t, filepath.Join(root, skip[0]), "generated output")
+	if after != RepoContentHash(root) {
+		t.Fatal("build output invalidated cache")
+	}
+}

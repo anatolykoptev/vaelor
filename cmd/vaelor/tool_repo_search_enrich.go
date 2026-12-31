@@ -28,7 +28,7 @@ func forgeAPIRepoHits(ctx context.Context, query, sort string, reg *forge.Regist
 			slog.Warn("repo_search: forge API search failed", "forge", kind, "query", query, "err", err)
 			continue
 		}
-		for _, r := range results {
+		for _, r := range results.Results {
 			owner, repo, ok := forge.ExtractOwnerRepo(r.HTMLURL)
 			if !ok {
 				parts := strings.SplitN(r.FullName, "/", 2)

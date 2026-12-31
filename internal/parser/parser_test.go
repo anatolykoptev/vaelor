@@ -102,11 +102,23 @@ func TestDocCommentExtraction(t *testing.T) {
 // Exported is a documented function.
 func Exported() {}
 
+// This paragraph documents neither declaration.
+
 func NoDoc() {}
 
+// This separate paragraph is not documentation.
+
+// Adjacent is documented.
+func Adjacent() {}
+
 // MultiLine is documented
+// with a useful middle section
 // with multiple lines.
 func MultiLine() {}
+
+var previous = 0 // trailing note
+// Next owns this line.
+func Next() {}
 
 // DocType is a documented type.
 type DocType struct{}
@@ -138,13 +150,65 @@ type DocType struct{}
 
 	if sym, ok := byName["MultiLine"]; !ok {
 		t.Error("MultiLine symbol not found")
-	} else if !strings.Contains(sym.DocComment, "multiple lines") {
-		t.Errorf("MultiLine doc = %q, want to contain 'multiple lines'", sym.DocComment)
+	} else if sym.DocComment != "MultiLine is documented\nwith a useful middle section\nwith multiple lines." {
+		t.Errorf("incomplete or reordered comment: %q", sym.DocComment)
+	}
+	for name, want := range map[string]string{
+		"Adjacent": "Adjacent is documented.",
+		"Next":     "Next owns this line.",
+	} {
+		if sym := byName[name]; sym == nil || sym.DocComment != want {
+			t.Errorf("%s should only include %q, got %+v", name, want, sym)
+		}
 	}
 
 	if sym, ok := byName["DocType"]; !ok {
 		t.Error("DocType symbol not found")
 	} else if sym.DocComment == "" {
 		t.Error("DocType should have a doc comment")
+	}
+}
+
+func TestPythonDocumentationSummary(t *testing.T) {
+	t.Parallel()
+	src := []byte(`class Queue:
+    """Priority queue."""
+    def reserve(self):
+        # Implementation note
+        r"""
+        Reserve a ticket for one tenant.
+
+        >>> queue.reserve()
+        """
+        return None
+
+def debit():
+    'Charge a credit.'
+
+def late():
+    run()
+    "this is a value"
+
+def formatted():
+    f"computed {value}"
+
+def binary():
+    b"payload"
+`)
+	result, err := parser.ParseFile("queue.py", src, parser.ParseOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs := make(map[string]string)
+	for _, s := range result.Symbols {
+		docs[s.Name] = s.DocComment
+	}
+	for name, want := range map[string]string{
+		"Queue": "Priority queue.", "reserve": "Reserve a ticket for one tenant.", "debit": "Charge a credit.",
+		"late": "", "formatted": "", "binary": "",
+	} {
+		if got, found := docs[name]; !found || got != want {
+			t.Errorf("doc for %s = %q (found %v), want %q", name, got, found, want)
+		}
 	}
 }

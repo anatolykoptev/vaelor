@@ -27,7 +27,7 @@ var ingestSkippedDirsTotal = promauto.NewCounterVec(
 	[]string{"dir"},
 )
 
-// defaultIgnoreDirs lists directories that should never be descended into.
+// defaultIgnoreDirs lists the directory exclusions before source-root exceptions.
 // Populated at package init; may be extended via INDEX_SKIP_DIRS env.
 var defaultIgnoreDirs = map[string]bool{
 	".git":          true,
@@ -62,16 +62,11 @@ var defaultIgnoreDirs = map[string]bool{
 	"testdata":      true,
 }
 
-// init merges INDEX_SKIP_DIRS (comma-separated) into defaultIgnoreDirs.
-// INDEX_SKIP_DIRS="" is a no-op; set it to "vendor,node_modules" to limit the
-// skip set, or append extra dirs to the default list.
-//
-//	INDEX_SKIP_DIRS=mygenerated         # append one extra dir
-//	INDEX_SKIP_DIRS=.git,vendor         # override: only these two (rarely needed)
-//
-// Note: INDEX_SKIP_DIRS ADDS to the default set; to remove an entry from the
-// default list, pass INDEX_SKIP_DIRS_REPLACE=true (not implemented — operator
-// use case is add-only; removal would need a full replacement flag).
+// An explicit exclusion always takes precedence over a package name.
+var explicitIgnoreDirs = make(map[string]bool)
+
+// INDEX_SKIP_DIRS is additive. Naming an output directory explicitly also
+// excludes same-named packages under JVM source sets.
 func init() {
 	val := strings.TrimSpace(os.Getenv("INDEX_SKIP_DIRS"))
 	if val == "" {
@@ -81,6 +76,7 @@ func init() {
 		name := strings.TrimSpace(entry)
 		if name != "" {
 			defaultIgnoreDirs[name] = true
+			explicitIgnoreDirs[name] = true
 		}
 	}
 }
@@ -199,8 +195,49 @@ func IgnoredDirNames() []string {
 	return names
 }
 
-func shouldIgnoreDir(name string) bool {
-	if defaultIgnoreDirs[name] || generatedDirs[name] {
+// JVM source sets allow package names such as org.example.build. Only
+// disambiguate output names below a source root, never a build tree that
+// happens to contain a generated src/main/java directory.
+func ignoredDirectory(rel string) bool {
+	name := filepath.Base(rel)
+	if !defaultIgnoreDirs[name] && !generatedDirs[name] {
+		return false
+	}
+	if explicitIgnoreDirs[name] || (name != "build" && name != "target" && name != "dist") {
+		return true
+	}
+	return !inJVMSourceSet(rel)
+}
+
+func inJVMSourceSet(rel string) bool {
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	for i := 0; i+2 < len(parts); i++ {
+		if parts[i] != "src" || parts[i+1] == "" {
+			continue
+		}
+		switch parts[i+2] {
+		case "java", "kotlin", "scala", "groovy":
+			return true
+		}
+	}
+	return false
+}
+
+// IgnoredSourcePath applies the walker's directory policy to a repo-relative
+// file path from a Git tree without incrementing live walk metrics.
+func IgnoredSourcePath(file string) bool {
+	file = filepath.ToSlash(file)
+	for i, ch := range file {
+		if ch == '/' && ignoredDirectory(file[:i]) {
+			return true
+		}
+	}
+	return ShouldIgnoreFile(filepath.Base(file))
+}
+
+func shouldIgnoreDir(rel string) bool {
+	if ignoredDirectory(rel) {
+		name := filepath.Base(rel)
 		ingestSkippedDirsTotal.WithLabelValues(name).Inc()
 		return true
 	}

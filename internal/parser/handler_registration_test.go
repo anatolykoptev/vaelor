@@ -3,6 +3,8 @@ package parser
 import (
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	sitter "github.com/smacker/go-tree-sitter"
@@ -58,6 +60,29 @@ func TestRegisterHandlerCollisionPanics(t *testing.T) {
 	}()
 	registerHandler(&fakeHandler{lang: "synthetic-b", exts: []string{testExt}})
 	t.Fatal("registerHandler: unreachable — should have panicked before returning")
+}
+
+func TestHandlerCapabilitiesOnDemand(t *testing.T) {
+	var loads atomic.Int32
+	base := newParserBase("test", func() Capabilities {
+		loads.Add(1)
+		return goLang.Capabilities()
+	})
+	if base.Language() != "test" || loads.Load() != 0 {
+		t.Fatal("reading a language name compiled its queries")
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if base.Capabilities().TagsQuery == nil {
+				t.Error("incomplete query set")
+			}
+		})
+	}
+	wg.Wait()
+	if n := loads.Load(); n != 1 {
+		t.Fatalf("compiled %d times, want one", n)
+	}
 }
 
 // ── registration health: Capabilities + minimal parse per extension ────
@@ -182,6 +207,9 @@ func isGrammarBacked(ext string) bool {
 func TestHandlerRegistrationHealth(t *testing.T) {
 	t.Parallel()
 	fixtures := registrationFixtures(t)
+	if markupRefsQuery() == nil {
+		t.Fatal("missing TSX markup reference query")
+	}
 
 	for ext := range registrySnapshot() {
 		t.Run(ext, func(t *testing.T) {
@@ -192,6 +220,10 @@ func TestHandlerRegistrationHealth(t *testing.T) {
 
 			if isGrammarBacked(ext) {
 				caps := h.Capabilities()
+				if again := h.Capabilities(); again.TagsQuery != caps.TagsQuery || again.CallsQuery != caps.CallsQuery ||
+					again.RelationshipsQuery != caps.RelationshipsQuery {
+					t.Errorf("%s: compiled queries were not reused", ext)
+				}
 				if caps.SitterLanguage == nil {
 					t.Errorf("%s: Capabilities().SitterLanguage is nil (init-order landmine?)", ext)
 				}

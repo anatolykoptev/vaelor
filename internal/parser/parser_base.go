@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	sitter "github.com/smacker/go-tree-sitter"
 )
@@ -41,24 +42,37 @@ type Capabilities struct {
 // (e.g. preprocessor languages) override Parse.
 type parserBase struct {
 	lang string
-	caps Capabilities
+	load func() Capabilities
+}
+
+// Register extensions eagerly, but compile a grammar's queries only on
+// first use. Reading retained evidence needs no parser. OnceValue shares
+// the same immutable queries across workers and propagates compile errors.
+func newParserBase(lang string, load func() Capabilities) parserBase {
+	return parserBase{lang: lang, load: sync.OnceValue(load)}
 }
 
 // Language returns the canonical language name (e.g. "go", "python").
 func (p *parserBase) Language() string { return p.lang }
 
 // Capabilities returns the handler's tree-sitter capabilities.
-func (p *parserBase) Capabilities() Capabilities { return p.caps }
+func (p *parserBase) Capabilities() Capabilities {
+	if p.load == nil {
+		return Capabilities{}
+	}
+	return p.load()
+}
 
 // Parse is the default tree-sitter–based parse implementation.
 // If SitterLanguage is nil, it falls back to regex-based tokenization.
 // Handlers that need custom preprocessing should embed parserBase and override Parse.
 func (p *parserBase) Parse(path string, src []byte, opts ParseOpts) (*ParseResult, error) {
-	if p.caps.SitterLanguage == nil {
+	lang := p.Capabilities().SitterLanguage
+	if lang == nil {
 		return fallbackParse(path, src, p.lang), nil
 	}
 
-	root, closeTree, err := parseTree(opts.Ctx, p.caps.SitterLanguage, src, opts.Parser)
+	root, closeTree, err := parseTree(opts.Ctx, lang, src, opts.Parser)
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
@@ -81,15 +95,16 @@ func (p *parserBase) buildResult(root *sitter.Node, src []byte, path string, opt
 		Symbols:  make([]*Symbol, 0),
 		Imports:  make([]string, 0),
 	}
-	runQueryWithCaps(result, p.caps, root, src, path, opts)
-	if opts.IncludeTypeRels && p.caps.RelationshipsQuery != nil {
-		result.TypeRels = runRelQuery(p.caps.RelationshipsQuery, root, src, path, p.lang)
+	caps := p.Capabilities()
+	runQueryWithCaps(result, caps, root, src, path, opts)
+	if opts.IncludeTypeRels && caps.RelationshipsQuery != nil {
+		result.TypeRels = runRelQuery(caps.RelationshipsQuery, root, src, path, p.lang)
 	}
 	return result
 }
 
 // mustCompileQuery compiles a tree-sitter query or panics with a descriptive message.
-// Used in handler init() functions where a query compile failure is a programming error.
+// TestHandlerRegistrationHealth exercises every registered grammar.
 func mustCompileQuery(src []byte, lang *sitter.Language, name string) *sitter.Query {
 	q, err := sitter.NewQuery(src, lang)
 	if err != nil {
@@ -116,7 +131,7 @@ func mustCompileQuery(src []byte, lang *sitter.Language, name string) *sitter.Qu
 // caps.SitterLanguage != nil before calling parseTree. The other two
 // (ExtractCalls, ExtractRelationships) guard transitively via
 // caps.CallsQuery/caps.RelationshipsQuery != nil — those query fields are
-// compiled from the same *sitter.Language at handler init() (mustCompileQuery),
+// compiled from the same *sitter.Language on first use (mustCompileQuery),
 // so a non-nil query implies a non-nil SitterLanguage for every registered
 // handler today. This helper does not re-check lang itself.
 func parseTree(ctx context.Context, lang *sitter.Language, code []byte, ps *sitter.Parser) (root *sitter.Node, closeFn func(), err error) {
@@ -149,6 +164,14 @@ func parseTree(ctx context.Context, lang *sitter.Language, code []byte, ps *sitt
 	}, nil
 }
 
+// A single source line can declare methods of the same name on different
+// receivers. Only repeated captures of the same declaration should collapse.
+type captureKey struct {
+	kind           NodeKind
+	name, receiver string
+	line           uint32
+}
+
 // runQueryWithCaps executes the TagsQuery from caps against the tree root
 // and populates result with symbols and imports.
 func runQueryWithCaps(result *ParseResult, caps Capabilities, root *sitter.Node, source []byte, path string, opts ParseOpts) {
@@ -156,7 +179,7 @@ func runQueryWithCaps(result *ParseResult, caps Capabilities, root *sitter.Node,
 	defer qc.Close()
 	qc.Exec(caps.TagsQuery, root)
 
-	seen := make(map[string]struct{})
+	seen := make(map[captureKey]struct{})
 	q := caps.TagsQuery
 
 	for {
@@ -180,7 +203,7 @@ func processCaptureWithCaps(
 	source []byte,
 	path string,
 	opts ParseOpts,
-	seen map[string]struct{},
+	seen map[captureKey]struct{},
 ) {
 	if captureName == captureImport {
 		if opts.IncludeImports {
@@ -216,14 +239,16 @@ func processCaptureWithCaps(
 		}
 	}
 
-	key := fmt.Sprintf("%s:%s:%d", sym.Kind, sym.Name, sym.StartLine)
+	key := captureKey{sym.Kind, sym.Name, sym.Receiver, sym.StartLine}
 	if _, exists := seen[key]; exists {
 		return
 	}
 	seen[key] = struct{}{}
 
 	sym.File = path
-	sym.DocComment = extractDocComment(node, source)
+	if sym.DocComment == "" {
+		sym.DocComment = extractDocComment(node, source)
+	}
 	if sym.Kind == KindFunction || sym.Kind == KindMethod {
 		sym.Complexity = Complexity(node.Content(source), sym.Language)
 		sym.CognitiveComplexity = CognitiveComplexity(node.Content(source), sym.Language)

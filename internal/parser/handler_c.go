@@ -32,16 +32,15 @@ type cHandler struct {
 var cLang = &cHandler{}
 
 func init() {
-	lang := c.GetLanguage()
-	cLang.parserBase = parserBase{
-		lang: "c",
-		caps: Capabilities{
+	cLang.parserBase = newParserBase("c", func() Capabilities {
+		lang := c.GetLanguage()
+		return Capabilities{
 			SitterLanguage: lang,
 			TagsQuery:      mustCompileQuery(cQueryBytes, lang, "c.scm"),
 			CallsQuery:     mustCompileQuery(cCallsQueryBytes, lang, "c_calls.scm"),
 			MapCapture:     cLang.MapCapture,
-		},
-	}
+		}
+	})
 	registerHandler(cLang)
 }
 

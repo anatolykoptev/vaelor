@@ -188,6 +188,7 @@ func (g *GitHubForge) searchCodeBlackbird(ctx context.Context, query string, rep
 		return CodeSearchResult{}, err
 	}
 	result.Query = q
+	result.normalizeTotal()
 	return result, nil
 }
 
@@ -236,9 +237,8 @@ func (b *BlackbirdClient) collectBlackbirdResults(ctx context.Context, q string,
 		if err != nil {
 			return CodeSearchResult{}, err
 		}
-		if out.Total == 0 {
-			out.Total = route.ResultCount
-		}
+		// The web route count need not describe this deduplicated,
+		// bounded (and possibly subsequently filtered) result.
 		if len(route.Results) == 0 {
 			break
 		}
@@ -254,6 +254,7 @@ func (b *BlackbirdClient) collectBlackbirdResults(ctx context.Context, q string,
 			seen[k] = struct{}{}
 			out.Results = append(out.Results, r)
 			if want > 0 && len(out.Results) >= want {
+				out.Total = len(out.Results)
 				return out, nil
 			}
 		}
@@ -261,6 +262,7 @@ func (b *BlackbirdClient) collectBlackbirdResults(ctx context.Context, q string,
 			break
 		}
 	}
+	out.Total = len(out.Results)
 	return out, nil
 }
 

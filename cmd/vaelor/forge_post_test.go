@@ -47,8 +47,8 @@ func (f *fakeForge) SearchIssues(context.Context, string) ([]forge.IssueItem, er
 	return nil, nil
 }
 
-func (f *fakeForge) SearchRepos(context.Context, string, string) ([]forge.RepoSearchResult, error) {
-	return nil, nil
+func (f *fakeForge) SearchRepos(context.Context, string, string) (forge.RepoSearchPage, error) {
+	return forge.RepoSearchPage{}, nil
 }
 
 func (f *fakeForge) PostReview(_ context.Context, slug string, pr int, p forge.ReviewPayload) (string, error) {

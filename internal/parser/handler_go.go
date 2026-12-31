@@ -2,7 +2,12 @@ package parser
 
 import (
 	_ "embed"
+	"go/ast"
+	goparser "go/parser"
+	"go/token"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	sitter "github.com/smacker/go-tree-sitter"
 	"github.com/smacker/go-tree-sitter/golang"
@@ -28,17 +33,16 @@ type goHandler struct {
 var goLang = &goHandler{}
 
 func init() {
-	lang := golang.GetLanguage()
-	goLang.parserBase = parserBase{
-		lang: "go",
-		caps: Capabilities{
+	goLang.parserBase = newParserBase("go", func() Capabilities {
+		lang := golang.GetLanguage()
+		return Capabilities{
 			SitterLanguage:     lang,
 			TagsQuery:          mustCompileQuery(goQueryBytes, lang, "go.scm"),
 			CallsQuery:         mustCompileQuery(goCallsQueryBytes, lang, "go_calls.scm"),
 			RelationshipsQuery: mustCompileQuery(goRelsQueryBytes, lang, "go_rels.scm"),
 			MapCapture:         goLang.MapCapture,
-		},
-	}
+		}
+	})
 	registerHandler(goLang)
 }
 
@@ -73,7 +77,7 @@ func (h *goHandler) mapFunction(node *sitter.Node, source []byte) *Symbol {
 		Language:  "go",
 		StartLine: node.StartPoint().Row + 1,
 		EndLine:   node.EndPoint().Row + 1,
-		Signature: extractSignature(node, source),
+		Signature: goCallableSignature(node, source),
 	}
 }
 
@@ -89,8 +93,19 @@ func (h *goHandler) mapMethod(node *sitter.Node, source []byte) *Symbol {
 		Receiver:  goReceiverType(node, source),
 		StartLine: node.StartPoint().Row + 1,
 		EndLine:   node.EndPoint().Row + 1,
-		Signature: extractSignature(node, source),
+		Signature: goCallableSignature(node, source),
 	}
+}
+
+// Preserve the compact first-line header. Anonymous structs and interfaces
+// can have braces before the actual body of a Go function or method.
+func goCallableSignature(node *sitter.Node, source []byte) string {
+	end := node.EndByte()
+	if body := node.ChildByFieldName("body"); body != nil {
+		end = body.StartByte()
+	}
+	line, _, _ := strings.Cut(string(source[node.StartByte():end]), "\n")
+	return strings.TrimSpace(line)
 }
 
 // goReceiverType extracts the receiver type name from a method_declaration
@@ -172,6 +187,43 @@ func mapGoValue(node *sitter.Node, source []byte, specType string, kind NodeKind
 		EndLine:   node.EndPoint().Row + 1,
 		Signature: extractSignature(spec, source), // spec, not node — avoids "const (" for blocks
 	}
+}
+
+// IsGoTest checks the file, name and signature of a Go test declaration.
+// Directory exclusions and build constraints depend on the checkout.
+func (s *Symbol) IsGoTest() bool {
+	if s.Language != "go" || s.Kind != KindFunction || s.Receiver != "" || !strings.HasSuffix(s.File, "_test.go") {
+		return false
+	}
+	suffix, ok := strings.CutPrefix(s.Name, "Test")
+	if first, _ := utf8.DecodeRuneInString(suffix); !ok || (suffix != "" && unicode.IsLower(first)) {
+		return false
+	}
+	return hasTestSignature(s.Signature)
+}
+
+// hasTestSignature reports whether signature is a function taking one *T or
+// *pkg.T and returning nothing, the rule the go command applies to tests.
+func hasTestSignature(signature string) bool {
+	file, err := goparser.ParseFile(token.NewFileSet(), "", "package p\n"+signature+" {}", goparser.SkipObjectResolution)
+	if err != nil || len(file.Decls) != 1 {
+		return false
+	}
+	fn, ok := file.Decls[0].(*ast.FuncDecl)
+	if !ok || fn.Recv != nil || fn.Type.TypeParams != nil || fn.Type.Results.NumFields() != 0 || fn.Type.Params.NumFields() != 1 {
+		return false
+	}
+	pointer, ok := fn.Type.Params.List[0].Type.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	switch param := pointer.X.(type) {
+	case *ast.Ident:
+		return param.Name == "T"
+	case *ast.SelectorExpr:
+		return param.Sel.Name == "T"
+	}
+	return false
 }
 
 // extractSignature returns the first line of the declaration, up to (not including) the opening brace.
