@@ -82,17 +82,10 @@ func compareRevisions(ctx context.Context, input DeltaInput, analysisRoot string
 // comparableFiles keeps changed files the indexer would parse: a known
 // language, matching the optional filter, outside the ignored directories.
 func comparableFiles(diffs []FileDiff, language string) []FileDiff {
-	ignored := ingest.IgnoredDirNames()
 	var out []FileDiff
 	for _, d := range diffs {
 		lang := parser.DetectLanguageFromPath(d.Path)
-		if lang == "" || (language != "" && lang != language) || ingest.ShouldIgnoreFile(filepath.Base(d.Path)) {
-			continue
-		}
-		segments := strings.Split(d.Path, "/")
-		if slices.ContainsFunc(segments[:len(segments)-1], func(dir string) bool {
-			return slices.Contains(ignored, dir)
-		}) {
+		if lang == "" || (language != "" && lang != language) || ingest.IgnoredSourcePath(d.Path) {
 			continue
 		}
 		out = append(out, d)

@@ -135,6 +135,50 @@ class Child(Base):
 	wantDead(t, got, "Base._unused")
 }
 
+// Only self and cls dispatch on the instance: a call on another object does not
+// make the subclass override reachable.
+func TestPythonCallOnAnotherObjectDoesNotDispatch(t *testing.T) {
+	got := deadMethods(t, map[string]string{
+		"base.py": `
+class Base:
+    def run(self, other):
+        other._hook()
+
+    def _hook(self):
+        pass
+`,
+		"child.py": `
+from base import Base
+
+class Child(Base):
+    def _hook(self):
+        pass
+`,
+	})
+	wantDead(t, got, "Child._hook")
+}
+
+// A base defined in the subclass's own file is the one it extends, whatever
+// other files call theirs.
+func TestPythonSameFileBaseIsNotAmbiguous(t *testing.T) {
+	got := deadMethods(t, map[string]string{
+		"one.py": `
+class Base:
+    def _helper(self):
+        pass
+
+class Child(Base):
+    def run(self):
+        self._helper()
+`,
+		"two.py": "class Base:\n    def _helper(self):\n        pass\n",
+	})
+	wantDead(t, got, "Base._helper")
+	if got["Base._helper"] != ConfidenceMedium {
+		t.Errorf("unrelated namesake: %v, want Base._helper at %q", got, ConfidenceMedium)
+	}
+}
+
 // Two classes named Base: which one Child extends cannot be told from the name,
 // so neither candidate is reported with certainty and neither is hidden.
 func TestPythonAmbiguousBaseLowersConfidence(t *testing.T) {

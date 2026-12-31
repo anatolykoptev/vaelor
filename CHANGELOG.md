@@ -2,6 +2,23 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.87.4](https://github.com/anatolykoptev/vaelor/compare/v1.87.3...v1.87.4) (2026-12-31)
+
+
+### Fixed
+
+* **dep_graph:** connect local packages so roots and cycles are correct ([#1176](https://github.com/anatolykoptev/vaelor/issues/1176)) ([d90ddd9](https://github.com/anatolykoptev/vaelor/commit/d90ddd98f70bb1439670376584111087b3f42749))
+* **review:** use the indexer's path rule and guard anonymous research requests ([#1169](https://github.com/anatolykoptev/vaelor/issues/1169)) ([be695d1](https://github.com/anatolykoptev/vaelor/commit/be695d134306cdf7c91a5c4474be8bff42f25025))
+* **routes:** link decorated Python routes to their handler ([#1166](https://github.com/anatolykoptev/vaelor/issues/1166)) ([1cb77e6](https://github.com/anatolykoptev/vaelor/commit/1cb77e67e0b87d3965c63f7932968aee70315e28)), closes [#352](https://github.com/anatolykoptev/vaelor/issues/352)
+* **scip:** run scip-python without pip or git ([#1165](https://github.com/anatolykoptev/vaelor/issues/1165)) ([88399ff](https://github.com/anatolykoptev/vaelor/commit/88399ffd956e7f7e00cc3d0ef6bed42e53a75f70)), closes [#966](https://github.com/anatolykoptev/vaelor/issues/966)
+
+## [1.87.3](https://github.com/anatolykoptev/vaelor/compare/v1.87.2...v1.87.3) (2026-12-31)
+
+
+### Fixed
+
+* **code_health:** honour OSV last_known_affected_version_range ([#1177](https://github.com/anatolykoptev/vaelor/issues/1177)) ([2efacb9](https://github.com/anatolykoptev/vaelor/commit/2efacb903affebec6ff31a4c8909c8a1ead2b73f)), closes [#1175](https://github.com/anatolykoptev/vaelor/issues/1175)
+
 ## [1.87.2](https://github.com/anatolykoptev/vaelor/compare/v1.87.1...v1.87.2) (2026-12-31)
 
 
