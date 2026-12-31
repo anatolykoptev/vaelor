@@ -113,7 +113,7 @@ func computeImportedByCounts(root string, results []fileParseResult) map[string]
 	pkgImportedBy := make(map[string]int)
 	for importingPkg, deps := range pkgGraph {
 		for dep := range deps {
-			if resolved, ok := r.Resolve(dep, importingPkg); ok {
+			if resolved, ok := r.Resolve(dep, importingPkg); ok && resolved != importingPkg {
 				pkgImportedBy[resolved]++
 			}
 		}

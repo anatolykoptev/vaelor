@@ -225,7 +225,7 @@ func buildPageRankGraph(root string, results []fileParseResult) map[string][]str
 		var targets []string
 		for dep := range deps {
 			// importingDir for package-level callers is the package directory itself.
-			if resolved, ok := r.Resolve(dep, pkg); ok {
+			if resolved, ok := r.Resolve(dep, pkg); ok && resolved != pkg {
 				targets = append(targets, pkgFiles[resolved]...)
 			}
 		}

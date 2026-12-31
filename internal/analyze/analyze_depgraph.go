@@ -50,7 +50,7 @@ func addImports(graph importGraph, pkg string, imports []string, includeStdlib b
 		if !includeStdlib && goutil.IsStdlibImport(imp) {
 			continue
 		}
-		if strings.HasSuffix(imp, "/"+pkg) {
+		if imp == pkg {
 			continue
 		}
 		graph[pkg][imp] = struct{}{}
