@@ -1,0 +1,42 @@
+name: oxred
+
+# Runs OxRed (https://github.com/anatolykoptev/oxred) on each pull request. It
+# reverts the production change and checks that the new or changed tests fail.
+# Informational: a verdict never fails this job, a broken run does. The report
+# is in the job summary and in the `oxred-<pr>` artifact. Tests that need
+# PostgreSQL are skipped here and run in preflight.yml.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  # A rerun keeps its original commit. It must never cancel a newer push.
+  group: oxred-${{ github.event.pull_request.number }}-${{ github.run_attempt > 1 && github.run_id || 'head' }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  oxred:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      GOWORK: 'off'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # OxRed needs the base and head commits
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - uses: anatolykoptev/oxred@1691a91f36ee3398153c6224a81fd3374bcfa993 # v0.2.16
+        with:
+          fail-on: none
+          artifact-name: oxred-${{ github.event.pull_request.number }}
+          json-path: ${{ runner.temp }}/vaelor-${{ github.event.pull_request.number }}.json
