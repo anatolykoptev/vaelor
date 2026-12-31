@@ -49,13 +49,13 @@ func (p *parserBase) ParseWithCalls(path string, src []byte, opts ParseOpts) (*P
 		return nil, nil, false, nil
 	}
 
-	root, closeTree, err := parseTree(opts.Ctx, caps.SitterLanguage, src, opts.Parser)
+	caps, root, closeTree, err := parseSource(opts.Ctx, caps, path, src, opts.Parser)
 	if err != nil {
 		return nil, nil, true, fmt.Errorf("parse %s: %w", path, err)
 	}
 	defer closeTree()
 
-	result := p.buildResult(root, src, path, opts)
+	result := p.buildResult(caps, root, src, path, opts)
 
 	var calls []CallSite
 	if caps.CallsQuery != nil {

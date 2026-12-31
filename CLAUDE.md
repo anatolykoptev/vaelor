@@ -1,7 +1,7 @@
 # go-code — Code Intelligence MCP Server
 
 **Module**: `github.com/anatolykoptev/go-code` | **Port**: 8897 | **MCP**: `http://127.0.0.1:8897/mcp`
-**Languages**: Go, Python, TypeScript/JavaScript, Rust, Java, C, C++, Ruby, C#, PHP, Svelte, Astro, Vue, Kotlin, Swift, HTML (16 total)
+**Languages**: Go, Python, TypeScript/JavaScript (with Flow), Rust, Java, C, C++, Ruby, C#, PHP, Svelte, Astro, Vue, Kotlin, Swift, HTML (16 total)
 
 ## Package Overview
 

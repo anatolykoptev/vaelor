@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.89.0](https://github.com/anatolykoptev/vaelor/compare/v1.88.0...v1.89.0) (2026-12-31)
+
+
+### Added
+
+* **parser:** read Flow files with a Flow grammar ([#1197](https://github.com/anatolykoptev/vaelor/issues/1197)) ([22d1623](https://github.com/anatolykoptev/vaelor/commit/22d1623cab402ad1e1cdeae9220f59911396c754)), closes [#1185](https://github.com/anatolykoptev/vaelor/issues/1185)
+
 ## [1.88.0](https://github.com/anatolykoptev/vaelor/compare/v1.87.7...v1.88.0) (2026-12-31)
 
 

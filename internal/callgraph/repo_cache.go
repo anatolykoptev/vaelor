@@ -42,7 +42,8 @@ const cgL2KeyVersion = "v2"
 //	4: Go methods promoted from an embedded interface field dispatch to its implementers (goanalysis/resolver_dispatch.go)
 //	5: Merged graphs preserve distinct same-file method declarations.
 //	6: Python qualified calls account for module and class receivers.
-const ResolverVersion = 6
+//	7: Flow JavaScript files are read with the Flow grammar.
+const ResolverVersion = 7
 
 // cgL2Prefix carries the resolver version so entries cached by an older resolver
 // are never read back.

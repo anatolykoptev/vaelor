@@ -23,11 +23,21 @@ var typeAliasNodeTypes = map[string]bool{
 	"type_definition":        true, // C / C++
 }
 
+// flowAliasNodeTypes are Flow's alias nodes. They are matched for JS/TS symbols
+// only, because Kotlin also has a node named type_alias.
+var flowAliasNodeTypes = map[string]bool{
+	"type_alias":          true,
+	"declare_type_alias":  true,
+	"opaque_type":         true,
+	"declare_opaque_type": true,
+}
+
 // refineTypeAliasKind checks whether a KindType symbol's capture node is a
 // type-alias AST node and returns KindTypeAlias if so. Returns the original
 // kind otherwise. Called only when ParseOpts.ExpandSymbolKinds is true.
 func refineTypeAliasKind(sym *Symbol, node *sitter.Node) NodeKind {
-	if typeAliasNodeTypes[node.Type()] {
+	// The JS/TS mapper labels symbols "typescript" until the handler relabels them.
+	if typeAliasNodeTypes[node.Type()] || sym.Language == "typescript" && flowAliasNodeTypes[node.Type()] {
 		return KindTypeAlias
 	}
 	return sym.Kind
