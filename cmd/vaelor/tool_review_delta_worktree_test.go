@@ -223,6 +223,81 @@ func TestTryHeadWorktree_HeadEqualsCheckout_NoWorktree(t *testing.T) {
 	}
 }
 
+func TestTryHeadWorktree_ReviewInputs(t *testing.T) {
+	t.Parallel()
+	dir := deltaTestGitRepo(t)
+	tracked := filepath.Join(dir, "tracked.class")
+	writeFile(t, tracked, "original")
+	deltaGit(t, dir, "add", "-f", "tracked.class")
+	deltaGit(t, dir, "commit", "-m", "track an artifact")
+	commitDeltaFile(t, dir, ".gitignore", ".DS_Store\n*.o\n*.pyc\n*.pb.go\n.go-code.yaml\ngo.sum\noutput/\n")
+	check := func(isolate bool) {
+		t.Helper()
+		wt, ok, note := tryHeadWorktree(t.Context(), dir, "HEAD")
+		if wt != nil {
+			defer wt.Cleanup()
+		}
+		if note != "" || ok != isolate || (wt != nil) != isolate {
+			t.Fatalf("want isolation=%v, got created=%v, note=%q", isolate, ok, note)
+		}
+	}
+	for _, file := range []string{".DS_Store", "build output.o", "odd\nname.pyc"} {
+		writeFile(t, filepath.Join(dir, file), "artifact")
+	}
+	check(false)
+	writeFile(t, tracked, "changed")
+	check(true)
+	writeFile(t, tracked, "original")
+	check(false)
+	alias := filepath.Join(dir, "alias.o")
+	if err := os.Symlink("tracked.class", alias); err == nil {
+		check(true)
+		if err := os.Remove(alias); err != nil {
+			t.Fatal(err)
+		}
+		check(false)
+	}
+	for _, file := range []string{"generated.pb.go", ".go-code.yaml", "go.sum", "helper.py"} {
+		p := filepath.Join(dir, file)
+		writeFile(t, p, "input")
+		check(true)
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(dir, "output"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "output", "hidden_test.go"), "package output")
+	check(true)
+}
+
+func TestReviewDelta_IgnoredTestCannotHideUntestedSymbol(t *testing.T) {
+	dir := deltaTestGitRepo(t)
+	deltaGit(t, dir, "checkout", "feature")
+	commitDeltaFile(t, dir, ".gitignore", ".DS_Store\ngenerated_test.go\n")
+	writeFile(t, filepath.Join(dir, ".DS_Store"), "metadata")
+	writeFile(t, filepath.Join(dir, "generated_test.go"), "package main\nfunc TestFeatureOnly() {}\n")
+	saved := reviewDeltaBuildFromRepo
+	t.Cleanup(func() { reviewDeltaBuildFromRepo = saved })
+	var inspected string
+	reviewDeltaBuildFromRepo = func(ctx context.Context, input callgraph.TraceRepoInput) (*callgraph.CallGraph, error) {
+		inspected = input.Root
+		return saved(ctx, input)
+	}
+	res, err := runReviewDelta(t.Context(), ReviewDeltaInput{Repo: dir, Base: "main", Head: "HEAD", Language: "go"}, analyze.Deps{}, nil, "", deltaCLI)
+	if err != nil || res.IsError {
+		t.Fatalf("review: %v %v", res, err)
+	}
+	var got xmlDeltaResponse
+	if err := xml.Unmarshal([]byte(textContentOf(t, res)), &got); err != nil {
+		t.Fatal(err)
+	}
+	if inspected == "" || inspected == dir || len(got.Untested) != 1 || got.Untested[0] != "FeatureOnly" {
+		t.Fatalf("an ignored test affected the review: root=%q untested=%v", inspected, got.Untested)
+	}
+}
+
 // TestTryHeadWorktree_UnknownRef_FallbackWithNote verifies graceful
 // degradation: an unresolvable head ref produces no worktree and an honest
 // fallback note, not a panic or hard failure.
