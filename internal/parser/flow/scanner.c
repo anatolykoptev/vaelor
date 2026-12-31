@@ -36,6 +36,13 @@
 #include <string.h>
 #include <wctype.h>
 
+// vaelor: local limits, not in the upstream scanner. File content chose how deep
+// the lookahead recursed and how far it ran, which a hostile file could use to
+// overflow the C stack or to stall the parse.
+#define VAELOR_MAX_TEMPLATE_NESTING 64
+#define VAELOR_MAX_ANGLE_NESTING 64
+#define VAELOR_MAX_BRACKET_NESTING 64
+
 enum TokenType {
     AUTOMATIC_SEMICOLON,
     TEMPLATE_CHARS,
@@ -118,7 +125,7 @@ static bool classify_angle_impl(TSLexer *lexer, bool after_new, bool arrow_conte
 static bool classify_angle(TSLexer *lexer, bool after_new, bool arrow_context, AngleKind *kind);
 static bool closing_tag_follows(TSLexer *lexer, const char *name);
 static bool is_word_char(int32_t c);
-static bool skip_balanced(TSLexer *lexer, int32_t close);
+static bool skip_balanced(TSLexer *lexer, int32_t close, unsigned nesting);
 static bool skip_unicode_escape(TSLexer *lexer);
 static bool skip_quoted(TSLexer *lexer, int32_t quote);
 
@@ -255,7 +262,7 @@ static bool in_starts_member(TSLexer *lexer, bool field_name) {
         return false;
     }
     skip(lexer);
-    if (!skip_balanced(lexer, ')')) {
+    if (!skip_balanced(lexer, ')', 0)) {
         return false;
     }
     while (iswspace(lexer->lookahead)) {
@@ -649,12 +656,16 @@ static bool scan_jsx_text(TSLexer *lexer) {
 }
 
 // Flow: skips a string or template literal body inside a type argument list.
-static bool skip_template(TSLexer *lexer);
+static bool skip_template(TSLexer *lexer, unsigned nesting);
 static bool skip_quoted(TSLexer *lexer, int32_t quote);
 
 // Flow: skips to the `close` that matches, past nested brackets, strings,
 // template literals and comments. The lookahead is after the opening bracket.
-static bool skip_balanced(TSLexer *lexer, int32_t close) {
+static bool skip_balanced(TSLexer *lexer, int32_t close, unsigned nesting) {
+    // vaelor: bounds the recursion through skip_template.
+    if (nesting > VAELOR_MAX_TEMPLATE_NESTING) {
+        return false;
+    }
     unsigned depth = 0;
     for (unsigned steps = 0; steps < 100000; steps++) {
         int32_t c = lexer->lookahead;
@@ -668,7 +679,7 @@ static bool skip_balanced(TSLexer *lexer, int32_t close) {
             continue;
         }
         if (c == '`') {
-            if (!skip_template(lexer)) {
+            if (!skip_template(lexer, nesting)) {
                 return false;
             }
             continue;
@@ -714,7 +725,7 @@ static bool skip_balanced(TSLexer *lexer, int32_t close) {
 
 // Flow: skips a template literal, `${...}` substitutions and nested templates
 // included. The lookahead is the opening backtick.
-static bool skip_template(TSLexer *lexer) {
+static bool skip_template(TSLexer *lexer, unsigned nesting) {
     advance(lexer);
     for (unsigned steps = 0; steps < 100000; steps++) {
         int32_t c = lexer->lookahead;
@@ -734,7 +745,7 @@ static bool skip_template(TSLexer *lexer) {
         }
         if (c == '$' && lexer->lookahead == '{') {
             advance(lexer);
-            if (!skip_balanced(lexer, '}')) {
+            if (!skip_balanced(lexer, '}', nesting + 1)) { // vaelor
                 return false;
             }
         }
@@ -744,7 +755,7 @@ static bool skip_template(TSLexer *lexer) {
 
 static bool skip_quoted(TSLexer *lexer, int32_t quote) {
     if (quote == '`') {
-        return skip_template(lexer);
+        return skip_template(lexer, 0);
     }
     advance(lexer);
     while (lexer->lookahead != 0) {
@@ -1026,6 +1037,11 @@ static bool classify_angle_impl(TSLexer *lexer, bool after_new, bool arrow_conte
                 // `A<<T>(x: T) => T>`, it opens type parameters.
                 expect_parameter = !is_type_end(prev);
                 angle++;
+                // vaelor: types do not nest this deep; without the bound a run of
+                // `x<y,` scans to the end from every `<`.
+                if (angle > VAELOR_MAX_ANGLE_NESTING) {
+                    return false;
+                }
                 if (prev == 'a' && strcmp(last_word, "component") == 0) {
                     component_angle = angle;
                 }
@@ -1316,7 +1332,10 @@ after_close:
                 last = is_word_char(c) ? 'a' : c;
                 advance(lexer);
                 if (c == '(' || c == '[' || c == '{') {
-                    depth++;
+                    // vaelor: give up as at the end of input.
+                    if (++depth > VAELOR_MAX_BRACKET_NESTING) {
+                        return !cast_colon && !params_only;
+                    }
                     after_paren = false;
                 } else if (c == ')' || c == ']' || c == '}') {
                     if (--depth == 0) {
@@ -1395,7 +1414,10 @@ after_close:
                     }
                     advance(lexer);
                     if (c == '(' || c == '[' || c == '{' || c == '<') {
-                        nest++;
+                        // vaelor
+                        if (++nest > VAELOR_MAX_BRACKET_NESTING) {
+                            return arguments;
+                        }
                     } else if (c == ')' || c == ']' || c == '}' || c == '>') {
                         if (nest == 0) {
                             return arguments;
@@ -1925,7 +1947,7 @@ static bool typed_member_follows(TSLexer *lexer, bool *in_word, bool *method) {
         *in_word = n < sizeof(word) && (strcmp(word, "in") == 0 || strcmp(word, "instanceof") == 0);
     } else if (c == '[') {
         advance(lexer);
-        if (!skip_balanced(lexer, ']')) {
+        if (!skip_balanced(lexer, ']', 0)) {
             return false;
         }
     } else if (c == '"' || c == '\'') {
@@ -1989,7 +2011,7 @@ static bool typed_member_follows(TSLexer *lexer, bool *in_word, bool *method) {
             continue;
         }
         if (d == '`') {
-            if (!skip_template(lexer)) {
+            if (!skip_template(lexer, 0)) {
                 return false;
             }
             continue;
@@ -2101,7 +2123,7 @@ static bool scan_modifier_continues(TSLexer *lexer, const bool *valid_symbols) {
         }
         if (c == '[') {
             advance(lexer);
-            return skip_balanced(lexer, ']') && skip_trivia(lexer) &&
+            return skip_balanced(lexer, ']', 0) && skip_trivia(lexer) &&
                    (lexer->lookahead == '(' || lexer->lookahead == '<');
         }
         if (c == 'i') {

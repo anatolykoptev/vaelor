@@ -14,3 +14,25 @@
   id: (identifier) @rel.subject
   extends: (interface_extends
     id: (identifier) @rel.target))
+
+(declare_class
+  id: (identifier) @rel.subject
+  extends: (interface_extends
+    id: (identifier) @rel.target))
+
+; `declare class A extends mixin(B)`
+(declare_class
+  id: (identifier) @rel.subject
+  extends: (declare_class_extends_call
+    argument: (interface_extends
+      id: (identifier) @rel.target)))
+
+(declare_class
+  id: (identifier) @rel.subject
+  implements: (class_implements
+    id: (identifier) @rel.impl_target))
+
+(declare_interface
+  id: (identifier) @rel.subject
+  extends: (interface_extends
+    id: (identifier) @rel.target))

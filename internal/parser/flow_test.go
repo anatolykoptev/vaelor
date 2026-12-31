@@ -42,6 +42,10 @@ export default component Panel(title: string) renders Card {
 hook useValue(): Value {
   return useState(init());
 }
+
+declare class Remote extends Base implements Store {}
+declare interface Leaf extends Store {}
+declare class Mixed extends compose(Trait) {}
 `
 
 var (
@@ -50,6 +54,7 @@ var (
 		"class Cache 15-19", "method load 16-18",
 		"function read 21-23", "function write 25-27",
 		"function Panel 29-31", "function useValue 33-35",
+		"class Remote 37-37", "interface Leaf 38-38", "class Mixed 39-39",
 	}
 	flowCalls = []string{"helper", "cb", "decode", "send", "handle argref", "format", "useState", "init",
 		"options argref", "x argref", "title argref"}
@@ -127,7 +132,11 @@ func TestFlowFiles(t *testing.T) {
 				for _, r := range got {
 					lines = append(lines, fmt.Sprintf("%s %s %s", r.Subject, r.Kind, r.Target))
 				}
-				assertSameSet(t, entry+" rels", lines, []string{"Cache extends Map", "Cache implements Store", "Store extends Base"})
+				assertSameSet(t, entry+" rels", lines, []string{
+					"Cache extends Map", "Cache implements Store", "Store extends Base",
+					"Remote extends Base", "Remote implements Store", "Leaf extends Store",
+					"Mixed extends Trait",
+				})
 			}
 		})
 	}
