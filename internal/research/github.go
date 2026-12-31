@@ -342,6 +342,14 @@ func (out *GitHubReport) discover(ctx context.Context, q GitHubQuery, client git
 	var ranked [][]forge.RepoSearchResult
 	var searched []string
 	limited := false
+	// The caller's text can carry a qualifier such as repo:owner/name, and
+	// GitHub answers it differently when the token can see that repository.
+	// Such a text is searched anonymously and never in private.
+	qualified := strings.Contains(q.Query, ":")
+	searchCtx := ctx
+	if qualified {
+		searchCtx = forge.WithoutResearchToken(ctx)
+	}
 	search := func(phrase string) string {
 		searched = append(searched, strings.TrimSuffix(phrase, " in:readme"))
 		query := phrase + " is:public archived:false fork:false"
@@ -349,7 +357,7 @@ func (out *GitHubReport) discover(ctx context.Context, q GitHubQuery, client git
 			query += " language:" + q.Language
 		}
 		out.Queries = append(out.Queries, query)
-		page, err := client.SearchRepos(ctx, query, "")
+		page, err := client.SearchRepos(searchCtx, query, "")
 		if err != nil {
 			out.Warnings = append(out.Warnings, "repository search: "+sourceIssue(err))
 			limited = forge.IsGitHubAccessLimited(err) || rejectedToken(err)
@@ -400,7 +408,7 @@ func (out *GitHubReport) discover(ctx context.Context, q GitHubQuery, client git
 		suggestedQueries[i].joined = joinedTerms(phrase)
 	}
 	targets := mergeTargets(ranked, query, suggestedQueries...)
-	if access, ok := client.(researchClient); ok && len(queries) > 0 {
+	if access, ok := client.(researchClient); ok && len(queries) > 0 && !qualified {
 		pages := out.searchPrivate(ctx, q.Language, queries[0], access)
 		targets = append(targets, mergeTargets(pages, query, suggestedQueries...)...)
 	}

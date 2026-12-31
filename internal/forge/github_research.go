@@ -130,6 +130,11 @@ func (a *researchAccess) tokenFor(req *http.Request) string {
 	return a.token
 }
 
+// WithoutResearchToken makes the requests under ctx anonymous.
+func WithoutResearchToken(ctx context.Context) context.Context {
+	return context.WithValue(ctx, researchTokenKey{}, "")
+}
+
 // Authenticated reports whether research requests may carry a token.
 func (g *GitHubForge) Authenticated() bool {
 	return g.research != nil && (g.research.token != "" || len(g.research.owners) > 0)

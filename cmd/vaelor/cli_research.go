@@ -202,14 +202,11 @@ func shrinkResearchReport(r *research.GitHubReport) bool {
 		return true
 	case len(r.Queries) > 0:
 		r.Queries, r.ModelQueries = nil, nil
-	case len(r.Projects) > 1 && len(r.Examples) == 1:
-		// The highest-ranked example may belong to the last project.
-		r.Projects = slices.DeleteFunc(r.Projects, func(p research.ProjectScan) bool {
-			return p.Repo != r.Examples[0].Repo && (len(r.PrivateExamples) == 0 || p.Repo != r.PrivateExamples[0].Repo)
-		})
-	case len(r.Examples) == 1 && trimExample(&r.Examples[0], len(r.Local) == 1):
+	case dropExtraProjects(r):
 		return true
-	case len(r.PrivateExamples) == 1 && trimExample(&r.PrivateExamples[0], len(r.Local) == 1):
+	case len(r.Examples) == 1 && trimExample(&r.Examples[0], r.Local):
+		return true
+	case len(r.PrivateExamples) == 1 && trimExample(&r.PrivateExamples[0], r.Local):
 		return true
 	default:
 		return trimLocalEvidence(r)
@@ -238,6 +235,24 @@ func trimLocalMatch(m *research.LocalMatch) bool {
 	return false
 }
 
+// The top public and the top private example, whose rows stay.
+func topExamples(r *research.GitHubReport) []research.Example {
+	return slices.Concat(r.Examples[:min(len(r.Examples), 1)], r.PrivateExamples[:min(len(r.PrivateExamples), 1)])
+}
+
+// The highest-ranked example may belong to the last project.
+func dropExtraProjects(r *research.GitHubReport) bool {
+	top := topExamples(r)
+	if len(top) == 0 {
+		return false
+	}
+	before := len(r.Projects)
+	r.Projects = slices.DeleteFunc(r.Projects, func(p research.ProjectScan) bool {
+		return !slices.ContainsFunc(top, func(e research.Example) bool { return e.Repo == p.Repo })
+	})
+	return len(r.Projects) < before
+}
+
 // Keep the comparison target visible.
 func dropUnlinkedMatch(r *research.GitHubReport) bool {
 	if len(r.Local) < 2 {
@@ -245,7 +260,7 @@ func dropUnlinkedMatch(r *research.GitHubReport) bool {
 	}
 	for i := len(r.Local) - 1; i >= 0; i-- {
 		name := r.Local[i].Location()
-		if len(r.Examples) > 0 && name == r.Examples[0].CompareWith {
+		if slices.ContainsFunc(topExamples(r), func(e research.Example) bool { return e.CompareWith == name }) {
 			continue
 		}
 		r.Local = slices.Delete(r.Local, i, i+1)
@@ -254,7 +269,7 @@ func dropUnlinkedMatch(r *research.GitHubReport) bool {
 	return false
 }
 
-func trimExample(e *research.Example, singleLocal bool) bool {
+func trimExample(e *research.Example, local []research.LocalMatch) bool {
 	switch {
 	case e.NextCheck != "" || len(e.SharedTerms) > 0:
 		e.NextCheck, e.SharedTerms = "", nil
@@ -270,7 +285,7 @@ func trimExample(e *research.Example, singleLocal bool) bool {
 		trimExampleReference(e)
 	case len(e.SharedCalls) == 1:
 		e.SharedCalls = nil
-	case singleLocal && e.CompareWith != "":
+	case len(local) == 1 && e.CompareWith == local[0].Location() && e.CompareWith != "":
 		// The one remaining local row already names this target.
 		e.CompareWith = ""
 	default:

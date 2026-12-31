@@ -37,7 +37,10 @@ func inspectProject(ctx context.Context, client githubSource, t githubTarget, q 
 	// Explicitly named repositories and incomplete search records need
 	// a separate lookup. Both paths use the same identity checks below.
 	meta := t.public
-	if meta == nil {
+	access, _ := client.(researchClient)
+	// With a token, search data may be stale for a repository that has just
+	// become private. Only a fresh lookup says what may be read.
+	if meta == nil || access != nil && access.Authenticated() {
 		var err error
 		meta, err = client.FetchRepoMeta(ctx, t.repo)
 		if err != nil {
@@ -45,7 +48,6 @@ func inspectProject(ctx context.Context, client githubSource, t githubTarget, q 
 			return p, nil
 		}
 	}
-	access, _ := client.(researchClient)
 	if meta != nil && hidden(access, meta) {
 		// Say what a missing repository says.
 		p.Issue = sourceIssue(errMissing)

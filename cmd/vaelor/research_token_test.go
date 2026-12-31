@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/anatolykoptev/vaelor/internal/analyze"
 	"github.com/anatolykoptev/vaelor/internal/research"
 )
 
@@ -28,6 +29,8 @@ type fakeGitHub struct {
 	mu       sync.Mutex
 	requests []*http.Request
 	redirect bool
+	stale    bool // the public search still calls a private repository public
+	mcp      bool // research through the MCP tool, not the CLI command
 }
 
 var fakeRepos = map[string]bool{ // name to private
@@ -62,13 +65,29 @@ func (f *fakeGitHub) RoundTrip(req *http.Request) (*http.Response, error) {
 		return "package lib\nfunc EventRelay() { _ = \"" + name + "\" }\n"
 	}
 	path := req.URL.Path
+	if _, qualified, ok := strings.Cut(req.URL.Query().Get("q"), "repo:"); ok {
+		// As GitHub does: 422 for a repository the caller cannot see.
+		name, _, _ := strings.Cut(qualified, " ")
+		private, known := fakeRepos[name]
+		if !known || private && req.Header.Get("Authorization") == "" {
+			return reply(http.StatusUnprocessableEntity, `{"message":"Validation Failed"}`)
+		}
+		return reply(http.StatusOK, `{"items":[]}`)
+	}
 	if path == "/search/repositories" {
+		if f.stale {
+			return reply(http.StatusOK, `{"items":[{"full_name":"other/secret","private":false,"visibility":"public"}]}`)
+		}
 		// Even a public search answers with a private repository.
 		return reply(http.StatusOK, `{"items":[`+meta("open/lib")+`,`+meta("mine/secret")+`,`+meta("team/secret")+`,`+meta("other/secret")+`]}`)
 	}
 	if req.URL.Host == "raw.githubusercontent.com" {
 		segments := strings.SplitN(strings.TrimPrefix(path, "/"), "/", 3)
-		return reply(http.StatusOK, source(strings.Join(segments[:2], "/")))
+		file := strings.Join(segments[:2], "/")
+		if fakeRepos[file] {
+			return reply(http.StatusNotFound, "404: Not Found")
+		}
+		return reply(http.StatusOK, source(file))
 	}
 	parts := strings.SplitN(strings.TrimPrefix(path, "/repos/"), "/", 3)
 	name := strings.Join(parts[:min(2, len(parts))], "/")
@@ -103,11 +122,22 @@ func (f *fakeGitHub) research(t *testing.T, env map[string]string, args ...strin
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	defer func() { http.DefaultTransport = savedTransport; slog.SetDefault(savedLog) }()
 	f.requests = nil
-	cmd := newResearchCommand()
-	cmd.SetOut(&out)
-	cmd.SetArgs(append([]string{"--github-query", "event relay"}, args...))
-	if err := cmd.ExecuteContext(t.Context()); err != nil {
-		t.Fatal(err)
+	if f.mcp {
+		res, err := handleCodeResearch(t.Context(), CodeResearchInput{GitHubQuery: "event relay"}, analyze.Deps{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out.WriteString(textContentOf(t, res))
+	} else {
+		cmd := newResearchCommand()
+		cmd.SetOut(&out)
+		if !slices.Contains(args, "--github-query") {
+			args = append([]string{"--github-query", "event relay"}, args...)
+		}
+		cmd.SetArgs(args)
+		if err := cmd.ExecuteContext(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, token := range []string{sharedToken, ownerToken, deadToken} {
 		if strings.Contains(out.String()+logs.String(), token) {
@@ -269,5 +299,71 @@ func TestResearchPrivateOwnerListIsValidatedAtStartup(t *testing.T) {
 	_, err := loadConfig()
 	if err == nil || !strings.Contains(err.Error(), "entry 2") || strings.Contains(err.Error(), ownerToken) || strings.Contains(err.Error(), "bad owner") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A qualifier in the public text must not tell whether an unlisted private
+// repository exists.
+func TestResearchQualifierDoesNotRevealARepository(t *testing.T) {
+	f := &fakeGitHub{}
+	env := map[string]string{"RESEARCH_GITHUB_TOKEN": sharedToken, "RESEARCH_GITHUB_PRIVATE_OWNERS": "mine"}
+	_, private := f.research(t, env, "--github-query", "repo:other/secret")
+	f.authorization(t, func(*http.Request) string { return "" })
+	_, missing := f.research(t, env, "--github-query", "repo:other/absent")
+	if got := strings.ReplaceAll(private, "other/secret", "other/absent"); got != missing {
+		t.Fatalf("reports differ:\n%s\n%s", private, missing)
+	}
+}
+
+func TestResearchTokenDoesNotTrustSearchVisibility(t *testing.T) {
+	f := &fakeGitHub{stale: true}
+	r, out := f.research(t, map[string]string{"RESEARCH_GITHUB_TOKEN": sharedToken})
+	if projectByName(r, "other/secret").Issue != "GitHub source unavailable" || len(r.Examples) != 0 {
+		t.Fatalf("read on stale search data: %s", out)
+	}
+}
+
+func TestResearchPrivateOwnersReachTheMCPTool(t *testing.T) {
+	f := &fakeGitHub{mcp: true}
+	r, out := f.research(t, map[string]string{"RESEARCH_GITHUB_TOKEN": sharedToken, "RESEARCH_GITHUB_PRIVATE_OWNERS": "mine"})
+	if len(r.PrivateExamples) != 1 || r.PrivateExamples[0].Repo != "mine/secret" {
+		t.Fatalf("MCP report: %s", out)
+	}
+}
+
+// Trimming to the budget keeps what the top private example points at, just
+// as for the top public one, and always ends.
+func TestResearchTrimmingKeepsThePrivateExample(t *testing.T) {
+	row := func(file string) research.LocalMatch { return research.LocalMatch{File: file, Line: 1, Symbol: "F"} }
+	example := func(repo, target string) research.Example {
+		m := row(target)
+		return research.Example{Repo: repo, CompareWith: m.Location()}
+	}
+	for name, c := range map[string]struct {
+		public, private []research.Example
+		rows, projects  []string
+	}{
+		"public and private": {[]research.Example{example("a/pub", "pub.go")}, []research.Example{example("a/priv", "priv.go")},
+			[]string{"pub.go", "priv.go"}, []string{"a/pub", "a/priv"}},
+		"private only": {nil, []research.Example{example("a/priv", "priv.go")}, []string{"priv.go"}, []string{"a/priv"}},
+	} {
+		r := &research.GitHubReport{Examples: c.public, PrivateExamples: c.private,
+			Local:    []research.LocalMatch{row("pub.go"), row("spare.go"), row("priv.go")},
+			Projects: []research.ProjectScan{{Repo: "a/pub"}, {Repo: "a/spare"}, {Repo: "a/priv"}}}
+		steps := 0
+		for steps < 100 && shrinkResearchReport(r) {
+			steps++
+		}
+		var rows, repos []string
+		for _, m := range r.Local {
+			rows = append(rows, m.File)
+		}
+		for _, p := range r.Projects {
+			repos = append(repos, p.Repo)
+		}
+		if steps == 100 || !slices.Equal(rows, c.rows) || !slices.Equal(repos, c.projects) ||
+			len(r.PrivateExamples) != 1 || len(c.rows) > 1 && r.PrivateExamples[0].CompareWith == "" {
+			t.Errorf("%s: steps %d, rows %v, projects %v, private %+v", name, steps, rows, repos, r.PrivateExamples)
+		}
 	}
 }

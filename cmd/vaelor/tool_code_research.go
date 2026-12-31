@@ -22,7 +22,7 @@ const codeResearchTool = "code_research"
 
 // CodeResearchInput is the input schema for the code_research tool.
 type CodeResearchInput struct {
-	GitHubQuery      string   `json:"github_query,omitempty" jsonschema:"Explicit public GitHub research opt-in. A public task description is sufficient. Optionally supply an absolute local repo for comparison. No local terms are sent."`
+	GitHubQuery      string   `json:"github_query,omitempty" jsonschema:"Explicit public GitHub research opt-in. A public task description is sufficient. Optionally supply an absolute local repo for comparison. No local terms are sent. Results from configured private owners are in private_examples."`
 	GitHubRepos      []string `json:"github_repos,omitempty" jsonschema:"With github_query, restrict to up to three public owner/repo or owner/repo@commit entries instead of searching."`
 	GitHubLanguage   string   `json:"github_language,omitempty" jsonschema:"Filter external implementations only, e.g. go or java."`
 	GitHubPath       string   `json:"github_path,omitempty" jsonschema:"Exact path to an eligible source file in one named GitHub repository. No fallback to another file."`
@@ -47,7 +47,7 @@ func registerCodeResearch(server *mcp.Server, _ Config, deps analyze.Deps, semDe
 	addTool(server, &mcp.Tool{
 		Name: codeResearchTool,
 		Description: "Deep code research for large repositories. Use find_reuse=true before adding code to see existing implementations, how they are called and where duplication is likely. " +
-			"Use github_query alone for requested public research or add a local repo for comparison. Returns JSON with local reuse candidates, pinned external examples, possible callers and tests. No clone. An LLM is used only if the server configures RESEARCH_LLM_BASE, and it sees only github_query. " +
+			"Use github_query alone for requested public research or add a local repo for comparison. Returns JSON with local reuse candidates, pinned external examples, possible callers and tests. No clone. An LLM is used only if the server configures RESEARCH_LLM_BASE, and it sees only github_query. Repositories of configured private owners appear apart in private_examples. " +
 			"Combines keyword (BM25F with doc-comment indexing), semantic (embeddings), " +
 			"import-graph DAG expansion, and optional call-graph BFS (callers+callees) " +
 			"to find relevant code and produce a compact, LLM-ready map. " +

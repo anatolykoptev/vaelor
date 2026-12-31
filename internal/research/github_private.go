@@ -79,12 +79,12 @@ func (out *GitHubReport) selectApart(q GitHubQuery, publicOnly bool) {
 		local := slices.Clone(out.Local)
 		out.Examples = private
 		out.selectExamples(q, publicOnly)
-		private, out.Local = out.Examples, local
+		// The public selection keeps the local row of the top private one.
+		out.PrivateExamples, out.Local = out.Examples, local
 	}
 	out.Examples = public
 	if out.Examples == nil {
 		out.Examples = []Example{}
 	}
 	out.selectExamples(q, publicOnly)
-	out.PrivateExamples = private
 }
