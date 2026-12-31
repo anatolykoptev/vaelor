@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -34,6 +35,10 @@ func newTextSearchClient(t *testing.T) *oxcodes.Client {
 		}
 		var resp oxcodes.SearchResponse
 		if r.URL.Path == "/search" || r.URL.Path == "/search/scoped" {
+			match := func(line string) bool { return strings.Contains(line, in.Pattern) }
+			if in.IsRegex {
+				match = regexp.MustCompile(in.Pattern).MatchString
+			}
 			err := filepath.WalkDir(in.Root, func(path string, d fs.DirEntry, err error) error {
 				if err != nil || d.IsDir() {
 					return err
@@ -43,7 +48,7 @@ func newTextSearchClient(t *testing.T) *oxcodes.Client {
 					return err
 				}
 				for i, line := range strings.Split(string(src), "\n") {
-					if strings.Contains(line, in.Pattern) && !strings.HasPrefix(line, "func ") {
+					if match(line) && !strings.HasPrefix(line, "func ") {
 						resp.Matches = append(resp.Matches, oxcodes.SearchMatch{File: gitRelPath(in.Root, path), Line: i + 1, Text: line})
 					}
 				}
@@ -111,7 +116,8 @@ func TestImpact_RiskAgreesWithPrepareChange(t *testing.T) {
 			for _, h := range got.HiddenCallers {
 				hidden = append(hidden, strings.TrimSpace(h.Text))
 			}
-			want := []string{`t.Fatal("formatText must honor long")`, `return map[string]int{"formatText": 1}`}
+			// The message in format_test.go only mentions the name, so it is left out.
+			want := []string{`return map[string]int{"formatText": 1}`}
 			if !slices.Equal(hidden, want) || !strings.Contains(strings.Join(got.Notes, "\n"), "unconfirmed") {
 				t.Errorf("hidden_callers = %q notes = %q, want %q marked unconfirmed", hidden, got.Notes, want)
 			}
