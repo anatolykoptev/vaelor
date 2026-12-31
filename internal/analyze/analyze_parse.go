@@ -12,6 +12,7 @@ import (
 	"github.com/anatolykoptev/vaelor/internal/ingest"
 	"github.com/anatolykoptev/vaelor/internal/parser"
 	"github.com/anatolykoptev/vaelor/internal/polyglot"
+	"github.com/anatolykoptev/vaelor/internal/strutil"
 )
 
 // fileParseResult holds the outcome of parsing a single file.
@@ -112,7 +113,7 @@ func extractPackages(files []*ingest.File) []string {
 
 // buildAnalysisResult assembles the RepoAnalysisResult from parsed data and ContextData.
 func buildAnalysisResult(root string, ir *ingest.IngestResult, results []fileParseResult, cd *ContextData) *RepoAnalysisResult {
-	repoName := filepath.Base(root)
+	repoName := strutil.RepoName(root)
 	lang := polyglot.DominantLanguage(ir.Files)
 	packages := extractPackages(ir.Files)
 	symbols := collectTopSymbols(results)

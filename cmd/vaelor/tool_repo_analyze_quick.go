@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
@@ -12,6 +11,7 @@ import (
 	"github.com/anatolykoptev/vaelor/internal/fsutil"
 	"github.com/anatolykoptev/vaelor/internal/ingest"
 	"github.com/anatolykoptev/vaelor/internal/prompts"
+	"github.com/anatolykoptev/vaelor/internal/strutil"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -93,7 +93,7 @@ func handleLocalQuickMode(ctx context.Context, input RepoAnalyzeInput, deps anal
 	tree := ingest.RenderTree(ir.Files)
 	readme := readREADME(root)
 
-	return textResult(formatQuickLocal(filepath.Base(root), tree, readme)), nil
+	return textResult(formatQuickLocal(strutil.RepoName(root), tree, readme)), nil
 }
 
 // quickLocalRespXML is the local-quick-mode response, migrated from hand-rolled
