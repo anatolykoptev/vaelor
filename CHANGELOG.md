@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.85.1](https://github.com/anatolykoptev/vaelor/compare/v1.85.0...v1.85.1) (2026-12-31)
+
+
+### Fixed
+
+* classify Rust test-only declarations consistently ([#1155](https://github.com/anatolykoptev/vaelor/issues/1155)) ([87bd328](https://github.com/anatolykoptev/vaelor/commit/87bd3284dd0c0805167b91fef47cb931a6b746a5))
+
 ## [1.85.0](https://github.com/anatolykoptev/vaelor/compare/v1.84.0...v1.85.0) (2026-12-27)
 
 
