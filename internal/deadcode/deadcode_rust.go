@@ -63,7 +63,7 @@ func dropSerdeCallbacks(funcs, symbols []*parser.Symbol) []*parser.Symbol {
 	}
 	kept := make([]*parser.Symbol, 0, len(funcs))
 	for _, fn := range funcs {
-		key := rustFuncKey{file: fn.File, owner: rustImplType(fn.Receiver), name: fn.Name}
+		key := rustFuncKey{file: fn.File, owner: parser.RustImplType(fn.Receiver), name: fn.Name}
 		if fn.Language != "rust" || !callbacks[key] {
 			kept = append(kept, fn)
 		}
@@ -83,15 +83,6 @@ func serdeCallbackKey(typ *parser.Symbol, path string) rustFuncKey {
 		key.owner = typ.Name
 	}
 	return key
-}
-
-// rustImplType reduces a parser receiver ("Trait for Type<T>") to "Type".
-func rustImplType(receiver string) string {
-	if _, implType, ok := strings.Cut(receiver, " for "); ok {
-		receiver = implType
-	}
-	name, _, _ := strings.Cut(receiver, "<")
-	return name
 }
 
 // isSymbolExported returns true if the symbol is public/exported.

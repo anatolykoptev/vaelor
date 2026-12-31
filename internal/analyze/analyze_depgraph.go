@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/anatolykoptev/vaelor/internal/goutil"
+	"github.com/anatolykoptev/vaelor/internal/importresolve"
 )
 
 // importGraph maps a package path to the set of packages it imports.
@@ -48,6 +49,34 @@ func addImports(graph importGraph, pkg string, imports []string, includeStdlib b
 		}
 		graph[pkg][imp] = struct{}{}
 	}
+}
+
+// resolveLocalImports renames each import of a package in this repository to the
+// directory that keys the package in the graph. Traversal, cycle detection and
+// the root list all need both ends of an edge to use the same name. An import
+// from another module keeps its path.
+func resolveLocalImports(graph importGraph, root string, results []fileParseResult) importGraph {
+	pkgDirs := make(map[string]struct{})
+	fileSet := make(map[string]struct{}, len(results))
+	for _, pr := range results {
+		pkgDirs[goutil.PackageDir(root, pr.file.Path)] = struct{}{}
+		fileSet[pr.file.RelPath] = struct{}{}
+	}
+	r := importresolve.New(pkgDirs, fileSet, importresolve.Config{})
+
+	out := make(importGraph, len(graph))
+	for pkg, deps := range graph {
+		out[pkg] = make(map[string]struct{}, len(deps))
+		for dep := range deps {
+			if local, ok := r.Resolve(dep, pkg); ok {
+				dep = local
+			}
+			if dep != pkg {
+				out[pkg][dep] = struct{}{}
+			}
+		}
+	}
+	return out
 }
 
 // filterGraph returns a subgraph reachable from focus within maxDepth hops.

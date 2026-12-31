@@ -108,17 +108,3 @@ func collectAntiPatterns(ctx context.Context, root, language string, oxCodes *ox
 		Findings: findings,
 	}
 }
-
-// formatAntiPatternsXML converts anti-pattern findings to XML string.
-func formatAntiPatternsXML(ap *xmlAntiPatternSignals) string {
-	if ap == nil {
-		return ""
-	}
-	out := fmt.Sprintf("<antiPatterns count=\"%d\">", ap.Count)
-	for _, f := range ap.Findings {
-		out += fmt.Sprintf("<finding rule=\"%s\" file=\"%s\" line=\"%d\">%s</finding>",
-			f.Rule, f.File, f.Line, f.Message)
-	}
-	out += "</antiPatterns>"
-	return out
-}

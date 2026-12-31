@@ -226,13 +226,6 @@ func (c *contentHashCache) set(root, hash string) {
 	c.entries[root] = contentHashMemoEntry{hash: hash, at: time.Now()}
 }
 
-// resetContentHashMemo is exposed for tests that need to bypass the TTL.
-func resetContentHashMemo() {
-	contentHashMemo.mu.Lock()
-	defer contentHashMemo.mu.Unlock()
-	contentHashMemo.entries = nil
-}
-
 // graphAgeCacheTTL bounds how long a GraphAge result is reused on the
 // retrieval hot path. A burst of semantic_search queries within the TTL
 // doesn't re-read code_graph_meta. Kept at 5s to match contentHashCacheTTL
