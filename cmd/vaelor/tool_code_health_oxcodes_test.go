@@ -21,6 +21,7 @@ import (
 type healthOxFake struct {
 	mu        sync.Mutex
 	languages []string
+	inputs    []map[string]any
 	failScope string
 	respond   func(map[string]any) oxcodes.SearchResponse
 }
@@ -34,6 +35,7 @@ func (f *healthOxFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	language, ok := in["language"].(string)
 	f.mu.Lock()
 	f.languages = append(f.languages, language)
+	f.inputs = append(f.inputs, cloneOxInput(in))
 	f.mu.Unlock()
 	if !ok {
 		http.Error(w, "missing field `language`", http.StatusUnprocessableEntity)
@@ -61,10 +63,24 @@ func (f *healthOxFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
+func cloneOxInput(in map[string]any) map[string]any {
+	out := make(map[string]any, len(in))
+	for key, value := range in {
+		out[key] = value
+	}
+	return out
+}
+
 func (f *healthOxFake) seen() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.languages)
+}
+
+func (f *healthOxFake) requests() []map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.inputs)
 }
 
 // oxHealthReport runs code_health against the fake on a repo holding one file.
@@ -186,7 +202,7 @@ func TestCodeHealth_OxChecksCountOnlyFocusedFiles(t *testing.T) {
 		case "_ =":
 			matches = []oxcodes.SearchMatch{match("focused/auth.go"), match("other/other.go")}
 		default:
-			matches = []oxcodes.SearchMatch{match("focused/auth.go"), match(filepath.Join(root, "focused/auth.go")), match("other/other.go")}
+			matches = []oxcodes.SearchMatch{match("focused/auth.go"), match("other/other.go")}
 		}
 		return oxcodes.SearchResponse{Matches: matches, TotalMatches: len(matches)}
 	}}
@@ -194,9 +210,100 @@ func TestCodeHealth_OxChecksCountOnlyFocusedFiles(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	text := oxHealthReportOnRepo(t, srv.URL, root, map[string]any{"focus": "focused"})
-	wantContains(t, text, `scope="focus"`, `todoCount="1"`, `unhandledErrors="1"`, `magicNumbers="2"`)
+	wantContains(t, text, `scope="focus"`, `todoCount="1"`, `unhandledErrors="1"`, `magicNumbers="1"`)
 	if strings.Contains(text, "lowerBound") {
 		t.Errorf("complete match lists must not be marked as lower bounds:\n%s", text)
+	}
+	requests := fake.requests()
+	if len(requests) != 3 {
+		t.Fatalf("ox-codes requests = %d, want 3", len(requests))
+	}
+	for _, in := range requests {
+		if got := in["file_glob"]; got != "focused/**" {
+			t.Errorf("file_glob = %v, want focused/**", got)
+		}
+		if got := in["max_results"]; got != float64(2000) {
+			t.Errorf("max_results = %v, want 2000", got)
+		}
+	}
+}
+
+func TestCodeHealth_OxChecksNoGlobWithoutCommonDirectory(t *testing.T) {
+	root := writeRepoFiles(t, map[string]string{
+		"auth.go":     "package main\n\nfunc auth() {}\n",
+		"sub/auth.go": "package sub\n\nfunc auth() {}\n",
+	})
+	fake := &healthOxFake{}
+	srv := httptest.NewServer(fake)
+	t.Cleanup(srv.Close)
+
+	text := oxHealthReportOnRepo(t, srv.URL, root, map[string]any{"focus": "auth"})
+	wantContains(t, text, `scope="focus"`)
+	requests := fake.requests()
+	if len(requests) != 3 {
+		t.Fatalf("ox-codes requests = %d, want 3", len(requests))
+	}
+	for _, in := range requests {
+		if glob, ok := in["file_glob"]; ok {
+			t.Errorf("file_glob = %v, want no glob without a common directory", glob)
+		}
+		if got := in["max_results"]; got != float64(2000) {
+			t.Errorf("max_results = %v, want 2000", got)
+		}
+	}
+}
+
+func TestCodeHealth_OxChecksNoGlobWithSpecialCharacters(t *testing.T) {
+	root := writeRepoFiles(t, map[string]string{
+		"pkg/a,b/auth.go": "package auth\n\nfunc auth() {}\n",
+	})
+	fake := &healthOxFake{}
+	srv := httptest.NewServer(fake)
+	t.Cleanup(srv.Close)
+
+	text := oxHealthReportOnRepo(t, srv.URL, root, map[string]any{"focus": "pkg"})
+	wantContains(t, text, `scope="focus"`)
+	requests := fake.requests()
+	if len(requests) != 3 {
+		t.Fatalf("ox-codes requests = %d, want 3", len(requests))
+	}
+	for _, in := range requests {
+		if glob, ok := in["file_glob"]; ok {
+			t.Errorf("file_glob = %v, want no glob for a special character", glob)
+		}
+		if got := in["max_results"]; got != float64(2000) {
+			t.Errorf("max_results = %v, want 2000", got)
+		}
+	}
+}
+
+func TestCodeHealth_OxChecksIncompleteZeroIsNotRun(t *testing.T) {
+	root := writeRepoFiles(t, map[string]string{
+		"focused/auth.go": "package focused\n\nfunc auth() {}\n",
+		"other/other.go":  "package other\n\nfunc other() {}\n",
+	})
+	fake := &healthOxFake{respond: func(in map[string]any) oxcodes.SearchResponse {
+		if in["pattern"] != "TODO|FIXME|HACK|XXX" {
+			return oxcodes.SearchResponse{}
+		}
+		return oxcodes.SearchResponse{
+			Matches:      []oxcodes.SearchMatch{{File: "other/other.go", Line: 3, Text: "// TODO"}},
+			TotalMatches: 201,
+			Truncated:    true,
+		}
+	}}
+	srv := httptest.NewServer(fake)
+	t.Cleanup(srv.Close)
+
+	text := oxHealthReportOnRepo(t, srv.URL, root, map[string]any{"focus": "focused"})
+	wantContains(t, text,
+		`scope="focus"`,
+		`<notRun check="todoCount">search cap reached before the focused files</notRun>`)
+	if strings.Contains(text, `todoCount=`) {
+		t.Errorf("incomplete zero must not be reported as a count:\n%s", text)
+	}
+	if strings.Contains(text, `<lowerBound check="todoCount"`) {
+		t.Errorf("incomplete zero must not be reported as a lower bound:\n%s", text)
 	}
 }
 
