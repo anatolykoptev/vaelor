@@ -40,7 +40,7 @@ func (*phraseGitHub) SourceTree(context.Context, string, string) (forge.SourceTr
 }
 
 func (*phraseGitHub) FileAtCommit(context.Context, string, string, string) (string, error) {
-	return "package squeeze\n\nfunc CompressImage(image []byte) []byte { return image }\n", nil
+	return "package squeeze\n\nfunc ImageCompression(image []byte) []byte { return image }\n", nil
 }
 
 func answer(raw string) PhraseSource {
@@ -178,7 +178,7 @@ func TestModelPhraseRanksProjectsAndExamples(t *testing.T) {
 	if names := projectNames(r); !slices.Contains(names, "demo/squeeze") {
 		t.Fatalf("project found by the model phrase was not inspected: %v", names)
 	}
-	if len(r.Examples) == 0 || !strings.HasSuffix(r.Examples[0].Implementation.Symbol, "CompressImage") {
+	if len(r.Examples) == 0 || !strings.HasSuffix(r.Examples[0].Implementation.Symbol, "ImageCompression") {
 		t.Fatalf("no example ranked by the model phrase: %+v", r.Examples)
 	}
 }
