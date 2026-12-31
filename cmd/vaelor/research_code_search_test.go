@@ -5,8 +5,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/anatolykoptev/vaelor/internal/research"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const notSearched = "private repositories were not searched"
@@ -200,5 +203,91 @@ func TestResearchCodeSearchReportsIncompleteResults(t *testing.T) {
 	r, _ := f.research(t, map[string]string{"RESEARCH_GITHUB_PRIVATE_OWNERS": "mine=" + ownerToken})
 	if !slices.Contains(r.Warnings, "GitHub reported incomplete code search results") {
 		t.Fatalf("warnings %q", r.Warnings)
+	}
+}
+
+// turns holds a group's search until the groups that come before it in order
+// have had their answers to the same search. Only groups that run at the same
+// time can be answered in an order other than their own.
+func turns(t *testing.T, order []string) func(*http.Request) func() {
+	t.Helper()
+	answered := make(map[string]chan struct{})
+	for _, token := range order {
+		answered["/search/repositories "+token] = make(chan struct{})
+		if token != deadToken {
+			answered["/search/code "+token] = make(chan struct{})
+		}
+	}
+	return func(req *http.Request) func() {
+		token := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
+		done := answered[req.URL.Path+" "+token]
+		if done == nil {
+			return func() {}
+		}
+		for _, earlier := range order[:slices.Index(order, token)] {
+			before := answered[req.URL.Path+" "+earlier]
+			if before == nil {
+				continue
+			}
+			select {
+			case <-before:
+			case <-time.After(3 * time.Second): // ends a run that would deadlock
+				t.Errorf("%s: the owner groups did not run at the same time", req.URL.Path)
+				return func() {}
+			}
+		}
+		return func() { close(done) }
+	}
+}
+
+func TestResearchOwnerGroupsAreSearchedAtTheSameTime(t *testing.T) {
+	env := map[string]string{
+		"RESEARCH_GITHUB_PRIVATE_OWNERS": "gone=" + deadToken + ",mine=" + ownerToken + ",team=" + sharedToken,
+	}
+	var first string
+	for _, order := range [][]string{{deadToken, ownerToken, sharedToken}, {sharedToken, ownerToken, deadToken}} {
+		f := &fakeGitHub{incomplete: true, code: []fakeCodeHit{
+			{repo: "mine/deep", path: "zz.go"}, {repo: "team/secret", path: "relay.go"},
+		}}
+		f.hold = turns(t, order)
+		r, out := f.research(t, env)
+		// No token leaves its group.
+		f.authorization(t, func(req *http.Request) string {
+			q := req.URL.Query().Get("q")
+			switch {
+			case req.URL.Host != "api.github.com":
+				return ""
+			case strings.Contains(q, "user:gone"):
+				return deadToken
+			case strings.Contains(q, "user:mine"), strings.HasPrefix(req.URL.Path, "/repos/mine/"):
+				return ownerToken
+			case strings.Contains(q, "user:team"), strings.HasPrefix(req.URL.Path, "/repos/team/"):
+				return sharedToken
+			}
+			return ""
+		})
+		// A repository search comes before the code search of its group, and a
+		// rejected token sends nothing more.
+		sent := make(map[string][]string)
+		for _, req := range f.requests {
+			if token := req.Header.Get("Authorization"); token != "" && strings.HasPrefix(req.URL.Path, "/search/") {
+				token = strings.TrimPrefix(token, "Bearer ")
+				sent[token] = append(sent[token], strings.TrimPrefix(req.URL.Path, "/search/"))
+			}
+		}
+		both := []string{"repositories", "code"}
+		assert.Equal(t, map[string][]string{deadToken: {"repositories"}, ownerToken: both, sharedToken: both}, sent)
+		var queried []string
+		for _, q := range r.Queries {
+			if _, owner, ok := strings.Cut(q, "user:"); ok {
+				queried = append(queried, owner)
+			}
+		}
+		assert.Equal(t, []string{"gone", "mine", "team", "mine", "team"}, queried)
+		require.NotEmpty(t, r.PrivateExamples, out)
+		if first == "" {
+			first = out
+		}
+		assert.Equal(t, first, out, "the report depends on the order of the answers")
 	}
 }

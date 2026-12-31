@@ -42,6 +42,9 @@ type fakeGitHub struct {
 	codeStatus int // any other status than 200 fails code search
 	incomplete bool
 	phrases    string // the model's answer, when RESEARCH_LLM_BASE is set
+	// hold, when set, may block a request before it is answered. What it
+	// returns runs after the answer is made.
+	hold func(*http.Request) func()
 }
 
 type fakeCodeHit struct {
@@ -59,6 +62,9 @@ var fakeRepos = map[string]bool{ // name to private
 }
 
 func (f *fakeGitHub) RoundTrip(req *http.Request) (*http.Response, error) {
+	if f.hold != nil {
+		defer f.hold(req)() // runs after the unlock
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.requests = append(f.requests, req.Clone(req.Context()))
