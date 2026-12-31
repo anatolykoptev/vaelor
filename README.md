@@ -292,7 +292,7 @@ export RESEARCH_GITHUB_PRIVATE_OWNERS="my-user,my-org=$MY_ORG_TOKEN"
 
 - Such a token needs read-only access to Contents and Metadata of those repositories. A GitHub App installation token covers one owner, so give each its own entry.
 - At most five owners are used. Each distinct token adds one repository search.
-- A `github_query` with anything other than letters, digits, spaces and `- _ . , + # / '` (search syntax such as `:` or `@`, quotes, a question mark) is searched anonymously and without private repositories.
+- A `github_query` with anything other than letters, digits, spaces and `- _ . , + # / ' ?` (search syntax such as `:` or `@`, quotes, parentheses) is searched anonymously and without private repositories.
 - Private results are ranked apart from public ones, appear in `private_examples`, and carry `"private": true`. Do not copy them into public work.
 - Private repositories of any other owner are reported like missing ones.
 - On a shared MCP server, **every client that can call the tool can read those private repositories.**

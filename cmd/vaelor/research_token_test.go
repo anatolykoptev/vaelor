@@ -329,6 +329,21 @@ func TestResearchQualifierDoesNotRevealARepository(t *testing.T) {
 	}
 }
 
+func TestResearchPlainQuestionKeepsTheToken(t *testing.T) {
+	f := &fakeGitHub{}
+	env := map[string]string{"RESEARCH_GITHUB_TOKEN": sharedToken, "RESEARCH_GITHUB_PRIVATE_OWNERS": "mine"}
+	_, out := f.research(t, env, "--github-query", "how do I retry a request?")
+	f.authorization(t, func(req *http.Request) string {
+		if req.URL.Host == "api.github.com" {
+			return sharedToken
+		}
+		return ""
+	})
+	if !strings.Contains(out, "user:mine") {
+		t.Errorf("no private search: %s", out)
+	}
+}
+
 func TestResearchTokenDoesNotTrustSearchVisibility(t *testing.T) {
 	f := &fakeGitHub{stale: true}
 	r, out := f.research(t, map[string]string{"RESEARCH_GITHUB_TOKEN": sharedToken})

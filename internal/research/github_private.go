@@ -40,7 +40,7 @@ func hidden(access researchClient, meta *forge.RepoMeta) bool {
 // names. It lists what is safe, not the known forms of search syntax.
 func plainText(text string) bool {
 	return !strings.ContainsFunc(text, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsSpace(r) && !strings.ContainsRune("-_.,+#/'", r)
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsSpace(r) && !strings.ContainsRune("-_.,+#/'?", r)
 	})
 }
 
