@@ -12,6 +12,7 @@ import (
 	"github.com/anatolykoptev/vaelor/internal/analyze"
 	"github.com/anatolykoptev/vaelor/internal/embeddings"
 	"github.com/anatolykoptev/vaelor/internal/forge"
+	"github.com/anatolykoptev/vaelor/internal/research"
 )
 
 // Config holds all runtime configuration for go-code.
@@ -974,4 +975,11 @@ func parsePathMappings(raw string) []analyze.PathMapping {
 		}
 	}
 	return mappings
+}
+
+// researchPhrases is the optional model that suggests repository search
+// phrases for GitHub research. It has its own settings so that a configured
+// LLM_API_BASE never starts receiving search text on its own.
+func researchPhrases() research.PhraseSource {
+	return research.NewPhraseSource(env.Str("RESEARCH_LLM_BASE", ""), env.Str("RESEARCH_LLM_API_KEY", ""), env.Str("RESEARCH_LLM_MODEL", ""))
 }

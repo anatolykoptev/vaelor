@@ -92,6 +92,7 @@
 | `LLM_API_KEY_FALLBACK` | optional | Comma-separated API keys, same-model key rotation on 429/5xx. Disabled when `LLM_MODEL_FALLBACK` is set. |
 | `LLM_MODEL_FALLBACK` | optional | CSV cross-provider model chain (e.g. `gemini-3.1-flash-lite-preview,cerebras-qwen-3-235b`). When set, overrides key-rotation; cliproxyapi routes each model id to its upstream provider. |
 | `LLM_MODEL` | `cerebras-gpt-oss-120b` | Fresh-deploy fallback only; prod always overrides via `LLM_MODEL` (fleet llm.env) |
+| `RESEARCH_LLM_BASE` / `RESEARCH_LLM_MODEL` / `RESEARCH_LLM_API_KEY` | off | Optional small model adding repository search phrases to GitHub research. Separate from `LLM_*`; see README |
 | `GITHUB_TOKEN` | optional | Higher rate limits + private repos |
 | `GITHUB_SEARCH_REPOS` | optional | Default repos for quick-mode code search |
 | `WORKSPACE_DIR` | `/tmp/go-code-workspace` | Temp clone location |

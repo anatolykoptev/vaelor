@@ -30,7 +30,8 @@ func newResearchCommand() *cobra.Command {
 	var in CodeResearchInput
 	cmd := &cobra.Command{
 		Use: researchCommandName, Short: "Find public GitHub implementations and optionally compare local code",
-		Long: "Describe the task with --github-query. Optionally supply --repo to compare local code. No model, clone or external code execution. " +
+		Long: "Describe the task with --github-query. Optionally supply --repo to compare local code. No clone or external code execution. " +
+			"A model is asked only when RESEARCH_LLM_BASE and RESEARCH_LLM_MODEL are set, and receives only --github-query. " +
 			"Only --github-* fields select external sources. Keep --github-query public. Output is JSON. " +
 			"Missing examples are inconclusive. Check project issues, file counts and warnings.",
 		Args: cobra.NoArgs, SilenceUsage: true, SilenceErrors: true,
@@ -141,7 +142,7 @@ func collectResearch(ctx context.Context, in CodeResearchInput, client *forge.Gi
 		}
 		local = research.Input{Root: root, Query: in.Query, Language: in.Language, FileGlob: in.FileGlob, LocalReadLimits: limits}
 	}
-	public := research.GitHubQuery{Query: in.GitHubQuery, Language: in.GitHubLanguage, Repos: in.GitHubRepos, Symbol: in.GitHubSymbol, Path: in.GitHubPath, Limit: in.GitHubLimit}
+	public := research.GitHubQuery{Query: in.GitHubQuery, Language: in.GitHubLanguage, Repos: in.GitHubRepos, Symbol: in.GitHubSymbol, Path: in.GitHubPath, Limit: in.GitHubLimit, Phrases: researchPhrases()}
 	ctx, cancel := context.WithTimeout(ctx, researchTimeout)
 	defer cancel()
 	report, err := research.GitHubReuse(ctx, local, public, client)
@@ -194,7 +195,7 @@ func shrinkResearchReport(r *research.GitHubReport) bool {
 	case dropUnlinkedMatch(r):
 		return true
 	case len(r.Queries) > 0:
-		r.Queries = nil
+		r.Queries, r.ModelQueries = nil, nil
 	case len(r.Projects) > 1 && len(r.Examples) == 1:
 		// The highest-ranked example may belong to the last project.
 		r.Projects = slices.DeleteFunc(r.Projects, func(p research.ProjectScan) bool { return p.Repo != r.Examples[0].Repo })
