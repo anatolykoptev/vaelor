@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -193,5 +194,66 @@ func TestCheckVulnerabilities_AllClean(t *testing.T) {
 	}
 	if result.Ratio != 1.0 {
 		t.Errorf("ratio: got %f, want 1.0", result.Ratio)
+	}
+}
+
+func TestQueryOSV_LastKnownAffectedRange(t *testing.T) {
+	t.Parallel()
+
+	const (
+		base = "go.opentelemetry.io/otel/exporters/otlp/otlptrace"
+		grpc = base + "/otlptracegrpc"
+	)
+	// Trimmed copy of the OSV.dev answer for GHSA-fjhj-hvgg-j937.
+	entry := func(name, events, dbSpecific string) string {
+		return `{"package":{"name":"` + name + `","ecosystem":"Go"},` +
+			`"ranges":[{"type":"SEMVER","events":[` + events + `]}],` +
+			`"database_specific":{` + dbSpecific + `}}`
+	}
+	open := `{"introduced":"1.0.0-RC1"}`
+	bound := func(v string) string { return `"last_known_affected_version_range":"` + v + `"` }
+	// Listed first: its bound must not be applied to another package.
+	other := entry(grpc, open, bound("< 1.0.0"))
+
+	tests := []struct {
+		name    string
+		version string
+		entries []string
+		want    int
+	}{
+		{"above bound", "1.48.0", []string{entry(base, open, bound("< 1.3.0"))}, 0},
+		{"below bound", "1.2.0", []string{entry(base, open, bound("< 1.3.0"))}, 1},
+		{"equal to exclusive bound", "1.3.0", []string{entry(base, open, bound("< 1.3.0"))}, 0},
+		{"equal to inclusive bound", "1.17.0", []string{entry(base, open, bound("<= 1.17.0"))}, 1},
+		{"above inclusive bound", "1.17.1", []string{entry(base, open, bound("<= 1.17.0"))}, 0},
+		{"leading v in bound", "1.48.0", []string{entry(base, open, bound("< v1.3.0"))}, 0},
+		{"unparsable bound", "1.48.0", []string{entry(base, open, bound("< 1.3.0-RC1"))}, 1},
+		{"bound without operator", "1.48.0", []string{entry(base, open, bound("1.3.0"))}, 1},
+		{"four-segment bound", "1.2.3.1", []string{entry(base, open, bound("< 1.2.3.4"))}, 1},
+		{"pre-release version", "1.48.0-rc.1", []string{entry(base, open, bound("< 1.3.0"))}, 1},
+		{"non-string bound", "1.48.0", []string{entry(base, open, `"last_known_affected_version_range":7`)}, 1},
+		{"missing bound", "1.48.0", []string{other, entry(base, open, "")}, 1},
+		{"bound on a different package", "1.48.0", []string{entry(grpc, open, bound("< 1.3.0"))}, 1},
+		{"other package ignored", "1.2.0", []string{other, entry(base, open, bound("< 1.3.0"))}, 1},
+		{"range has fixed", "1.48.0", []string{entry(base, open+`,{"fixed":"1.49.0"}`, bound("< 1.3.0"))}, 1},
+		{"range has last_affected", "1.48.0", []string{entry(base, open+`,{"last_affected":"1.50.0"}`, bound("< 1.3.0"))}, 1},
+		{"second entry covers", "1.48.0", []string{entry(base, open, bound("< 1.3.0")), entry(base, open, bound("< 2.0.0"))}, 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			resp := `{"vulns":[{"id":"GHSA-fjhj-hvgg-j937","affected":[` + strings.Join(tt.entries, ",") + `]}]}`
+			srv := newTestServer(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(resp))
+			})
+			defer srv.Close()
+
+			vulns, err := queryOSV(context.Background(), srv.Client(), srv.URL, base, tt.version, "Go")
+			assertNoError(t, err)
+			if len(vulns) != tt.want {
+				t.Fatalf("version %s: got %d vulns, want %d", tt.version, len(vulns), tt.want)
+			}
+		})
 	}
 }
