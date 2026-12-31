@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strings"
 
 	"github.com/anatolykoptev/vaelor/internal/httputil"
@@ -32,6 +33,12 @@ type OxCodesHealthChecks struct {
 	TodoCount       int `json:"todo_count,omitempty"`
 	UnhandledErrors int `json:"unhandled_errors,omitempty"`
 	MagicNumbers    int `json:"magic_numbers_in_functions,omitempty"`
+	// Scope names the file set the counts cover. Empty means the whole repository;
+	// "focus" means the file list of a focused report.
+	Scope string `json:"scope,omitempty"`
+	// LowerBound names focused counts that can miss matches omitted by the
+	// ox-codes result cap. Their counts must not be read as exact.
+	LowerBound []string `json:"lower_bound,omitempty"`
 	// NotRun lists the checks that did not run. Their counts are unknown, not zero.
 	NotRun []OxCodesCheckNotRun `json:"not_run,omitempty"`
 }
@@ -44,13 +51,26 @@ type OxCodesCheckNotRun struct {
 
 // RunOxCodesHealthChecks runs additional quality checks via ox-codes scoped search.
 // language is required by ox-codes; a check that cannot run is listed in NotRun.
+// focusFiles is nil for a whole-repository report. When it is non-nil, counts
+// include only matches in those repo-relative files; a capped match list is
+// reported as a lower bound instead of a false exact count.
 // Returns nil when client is nil.
-func RunOxCodesHealthChecks(ctx context.Context, client *oxcodes.Client, root, language string) *OxCodesHealthChecks {
+func RunOxCodesHealthChecks(ctx context.Context, client *oxcodes.Client, root, language string, focusFiles []string) *OxCodesHealthChecks {
 	if client == nil {
 		return nil
 	}
 
 	checks := &OxCodesHealthChecks{}
+	var files map[string]struct{}
+	if focusFiles != nil {
+		checks.Scope = "focus"
+		files = make(map[string]struct{}, len(focusFiles))
+		for _, file := range focusFiles {
+			if rel, ok := healthRepoRelativePath(root, file); ok {
+				files[rel] = struct{}{}
+			}
+		}
+	}
 	probes := []struct {
 		check string
 		count *int
@@ -82,10 +102,57 @@ func RunOxCodesHealthChecks(ctx context.Context, client *oxcodes.Client, root, l
 			checks.NotRun = append(checks.NotRun, OxCodesCheckNotRun{Check: p.check, Reason: notRunReason(err)})
 			continue
 		}
-		*p.count = result.TotalMatches
+		if files == nil {
+			*p.count = result.TotalMatches
+			continue
+		}
+		count, incomplete := countHealthMatchesInFiles(result, root, files)
+		*p.count = count
+		if incomplete {
+			checks.LowerBound = append(checks.LowerBound, p.check)
+		}
 	}
 
 	return checks
+}
+
+// countHealthMatchesInFiles counts returned matches whose file belongs to the
+// report's file list. incomplete is true when the ox-codes cap or a missing
+// file path can hide further matches inside that list.
+func countHealthMatchesInFiles(result *oxcodes.SearchResponse, root string, files map[string]struct{}) (count int, incomplete bool) {
+	incomplete = result.Truncated || result.TotalMatches > len(result.Matches)
+	for _, match := range result.Matches {
+		rel, ok := healthRepoRelativePath(root, match.File)
+		if !ok {
+			incomplete = true
+			continue
+		}
+		if _, inReport := files[rel]; inReport {
+			count++
+		}
+	}
+	return count, incomplete
+}
+
+// healthRepoRelativePath normalizes an ox-codes match path to the slash-form
+// repo-relative shape used by snapshot file lists.
+func healthRepoRelativePath(root, file string) (string, bool) {
+	if file == "" {
+		return "", false
+	}
+	if filepath.IsAbs(file) {
+		rel, err := filepath.Rel(root, file)
+		if err != nil {
+			return "", false
+		}
+		file = rel
+	}
+	file = filepath.ToSlash(filepath.Clean(file))
+	file = strings.TrimPrefix(file, "./")
+	if file == "" || file == "." {
+		return "", false
+	}
+	return file, true
 }
 
 // notRunReason says why a check did not run without echoing err, which can carry

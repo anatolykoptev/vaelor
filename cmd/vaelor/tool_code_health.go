@@ -278,7 +278,16 @@ func computeCodeHealth(
 
 	recs := compare.ComputeRecommendations(metrics, outliers, 5)
 	// ox-codes requires a language; default to the one the report prints.
-	oxChecks := explore.RunOxCodesHealthChecks(ctx, deps.OxCodes, root, cmp.Or(input.Language, sr.snap.Language))
+	// Its searches cannot express the focus syntax, so a focused report filters
+	// the returned matches to the same file list instead.
+	var focusFiles []string
+	if input.Focus != "" {
+		focusFiles = make([]string, 0, len(sr.snap.Files))
+		for _, file := range sr.snap.Files {
+			focusFiles = append(focusFiles, file.RelPath)
+		}
+	}
+	oxChecks := explore.RunOxCodesHealthChecks(ctx, deps.OxCodes, root, cmp.Or(input.Language, sr.snap.Language), focusFiles)
 
 	resp := buildHealthXML(sr.snap.Name, sr.snap.Language, metrics, metrics.Score, hotspots, relStats, recs, fr.fr, fr.vr, oxChecks, archMetrics, sr.snap.Partial)
 

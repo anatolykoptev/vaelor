@@ -22,6 +22,7 @@ type healthOxFake struct {
 	mu        sync.Mutex
 	languages []string
 	failScope string
+	respond   func(map[string]any) oxcodes.SearchResponse
 }
 
 func (f *healthOxFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -53,7 +54,11 @@ func (f *healthOxFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case in["pattern"] == "_ =":
 		total = 3
 	}
-	_ = json.NewEncoder(w).Encode(oxcodes.SearchResponse{TotalMatches: total})
+	resp := oxcodes.SearchResponse{TotalMatches: total}
+	if f.respond != nil {
+		resp = f.respond(in)
+	}
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 func (f *healthOxFake) seen() []string {
@@ -77,6 +82,12 @@ func oxHealthReportAt(t *testing.T, url, file string, args map[string]any) strin
 	if err := os.WriteFile(filepath.Join(root, file), []byte("package main\n\nfunc main() {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return oxHealthReportOnRepo(t, url, root, args)
+}
+
+// oxHealthReportOnRepo runs code_health against the ox-codes at url on root.
+func oxHealthReportOnRepo(t *testing.T, url, root string, args map[string]any) string {
+	t.Helper()
 	args["repo"] = root
 	res := callCodeHealthWith(t, analyze.Deps{OxCodes: oxcodes.NewClient(url)}, args)
 	text := textContentOf(t, res)
@@ -157,4 +168,56 @@ func TestCodeHealth_SARIFRunsNoOxChecks(t *testing.T) {
 	if got := fake.seen(); len(got) != 0 {
 		t.Errorf("ox-codes called %d times for a SARIF report", len(got))
 	}
+}
+
+func TestCodeHealth_OxChecksCountOnlyFocusedFiles(t *testing.T) {
+	root := writeRepoFiles(t, map[string]string{
+		"focused/auth.go": "package focused\n\nfunc auth() {}\n",
+		"other/other.go":  "package other\n\nfunc other() {}\n",
+	})
+	fake := &healthOxFake{respond: func(in map[string]any) oxcodes.SearchResponse {
+		match := func(file string) oxcodes.SearchMatch {
+			return oxcodes.SearchMatch{File: file, Line: 3, Text: "match"}
+		}
+		var matches []oxcodes.SearchMatch
+		switch in["pattern"] {
+		case "TODO|FIXME|HACK|XXX":
+			matches = []oxcodes.SearchMatch{match("focused/auth.go"), match("other/other.go")}
+		case "_ =":
+			matches = []oxcodes.SearchMatch{match("focused/auth.go"), match("other/other.go")}
+		default:
+			matches = []oxcodes.SearchMatch{match("focused/auth.go"), match(filepath.Join(root, "focused/auth.go")), match("other/other.go")}
+		}
+		return oxcodes.SearchResponse{Matches: matches, TotalMatches: len(matches)}
+	}}
+	srv := httptest.NewServer(fake)
+	t.Cleanup(srv.Close)
+
+	text := oxHealthReportOnRepo(t, srv.URL, root, map[string]any{"focus": "focused"})
+	wantContains(t, text, `scope="focus"`, `todoCount="1"`, `unhandledErrors="1"`, `magicNumbers="2"`)
+	if strings.Contains(text, "lowerBound") {
+		t.Errorf("complete match lists must not be marked as lower bounds:\n%s", text)
+	}
+}
+
+func TestCodeHealth_OxChecksFocusedCountIsLowerBoundWhenCapped(t *testing.T) {
+	root := writeRepoFiles(t, map[string]string{
+		"focused/auth.go": "package focused\n\nfunc auth() {}\n",
+		"other/other.go":  "package other\n\nfunc other() {}\n",
+	})
+	fake := &healthOxFake{respond: func(in map[string]any) oxcodes.SearchResponse {
+		if in["pattern"] != "TODO|FIXME|HACK|XXX" {
+			return oxcodes.SearchResponse{}
+		}
+		return oxcodes.SearchResponse{
+			Matches:      []oxcodes.SearchMatch{{File: "focused/auth.go", Line: 3, Text: "// TODO"}},
+			TotalMatches: 201,
+			Truncated:    true,
+		}
+	}}
+	srv := httptest.NewServer(fake)
+	t.Cleanup(srv.Close)
+
+	text := oxHealthReportOnRepo(t, srv.URL, root, map[string]any{"focus": "focused"})
+	wantContains(t, text, `scope="focus"`, `todoCount="1"`, `lowerBound check="todoCount"`)
 }
