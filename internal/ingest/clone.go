@@ -103,6 +103,15 @@ func NormalizeSlug(input string) (string, error) {
 // missing ref), a fresh clone is performed into a temporary sibling directory
 // which is then atomically swapped into place (see atomicDirectorySwap).
 //
+// A COLD clone is likewise built in a temporary sibling directory
+// (see tmpCloneSibling) and published onto localPath with a single
+// os.Rename once the clone completed, so localPath only ever exists as a
+// COMPLETE tree. The cache-hit os.Stat below is therefore a truthful signal:
+// a caller staggering into a running cold-clone flight misses the stat, joins
+// the in-flight flight (same key) and receives the finished tree — it never
+// observes a half-written repo or swaps one away under a running checkout
+// (#832).
+//
 // The atomic swap guarantees that concurrent readers (e.g. WalkDir +
 // indexParseParallel) always see either the old snapshot or the new one —
 // never a half-deleted intermediate state that causes ENOENT during file reads.
@@ -180,7 +189,42 @@ func CloneRepo(ctx context.Context, opts CloneOpts) (*CloneResult, error) {
 		if err := os.MkdirAll(opts.DestDir, dirPerm); err != nil {
 			return nil, fmt.Errorf("create dest dir: %w", err)
 		}
-		if err := runCloneFn(cloneCtx, cloneURL, opts.Ref, localPath, auth); err != nil {
+		// Publish-by-rename (#832): the clone is built in a tmp sibling and
+		// moved onto localPath with os.Rename only after runCloneFn returned
+		// nil, so localPath only ever exists as a COMPLETE tree. Pre-fix the
+		// flight cloned straight into localPath, which existed while git was
+		// still checking files out: a STAGGERED caller (arriving after the
+		// directory was created but before the checkout finished) took the
+		// cache-hit branch, refreshClone failed on the half-written repo and
+		// atomicReclone swapped a new clone under the still-running checkout
+		// (exit 128, "unable to create file ... No such file or directory").
+		tmpDest := tmpCloneSibling(localPath)
+		if err := runCloneFn(cloneCtx, cloneURL, opts.Ref, tmpDest, auth); err != nil {
+			_ = os.RemoveAll(tmpDest)
+			return nil, fmt.Errorf("git clone %s: %w", repoName, err)
+		}
+		// serveExisting drops the tmp sibling and serves the tree another
+		// process published at localPath — the single shared exit for both
+		// cross-process publish races below so they cannot drift.
+		serveExisting := func() (any, error) {
+			_ = os.RemoveAll(tmpDest)
+			return &CloneResult{LocalPath: localPath, Ref: opts.Ref}, nil
+		}
+		// localPath appeared while this flight was cloning (another process
+		// published its own clone): do not overwrite it — drop the sibling
+		// and serve the existing tree.
+		if _, err := os.Stat(localPath); err == nil {
+			return serveExisting()
+		}
+		if err := publishRenameFn(tmpDest, localPath); err != nil {
+			// The Stat above and this rename are not atomic: another process
+			// may have published localPath in between, failing the rename
+			// (ENOTEMPTY) although a complete clone now exists. Re-stat once
+			// and serve the existing tree instead of erroring out (#1130 N1).
+			if _, statErr := os.Stat(localPath); statErr == nil {
+				return serveExisting()
+			}
+			_ = os.RemoveAll(tmpDest)
 			return nil, fmt.Errorf("git clone %s: %w", repoName, err)
 		}
 		return &CloneResult{LocalPath: localPath, Ref: opts.Ref}, nil
@@ -207,8 +251,7 @@ func CloneRepo(ctx context.Context, opts CloneOpts) (*CloneResult, error) {
 // where finalDest may be absent (see clone_swap_other.go).
 func atomicReclone(ctx context.Context, opts CloneOpts, finalDest, repoName string) error {
 	slug, _ := NormalizeSlug(opts.Slug) // already validated by caller
-	tmpDest := filepath.Join(opts.DestDir,
-		strings.ReplaceAll(slug, "/", "_")+".tmp."+strconv.FormatInt(time.Now().UnixNano(), 36))
+	tmpDest := tmpCloneSibling(finalDest)
 
 	cloneURL := buildCloneURL(opts, slug)
 	auth := gitAuthEnv(cloneURL, opts.AuthUser, opts.GithubToken, opts.authHost())
@@ -222,6 +265,16 @@ func atomicReclone(ctx context.Context, opts CloneOpts, finalDest, repoName stri
 		return fmt.Errorf("atomic re-clone swap: %w", err)
 	}
 	return nil
+}
+
+// tmpCloneSibling returns the temporary sibling directory a clone is built in
+// before being published into finalDest: <finalDest>.tmp.<ns>, where <ns> is
+// the current nanosecond timestamp in base36 — two clones of the same
+// destination never collide. ONE source of truth for the tmp-clone naming:
+// both atomicReclone (swap-into-place) and CloneRepo's cold-clone flight
+// (publish-by-rename, #832) stage through it.
+func tmpCloneSibling(finalDest string) string {
+	return finalDest + ".tmp." + strconv.FormatInt(time.Now().UnixNano(), 36)
 }
 
 // authHost returns the token issuer host, defaulting to github.com.
@@ -264,6 +317,12 @@ var cloneGroup singleflight.Group
 // same seam shape as internal/goanalysis/cached_loader.go's loadPackagesFn.
 var runCloneFn = runClone
 
+// publishRenameFn is the indirection through which the cold-clone flight
+// publishes the finished tmp sibling onto localPath. Same test-only seam
+// shape as runCloneFn: white-box tests swap it to deterministically exercise
+// the cross-process publish race (#1130 N1). Production uses os.Rename.
+var publishRenameFn = os.Rename
+
 // refreshTokenFunc returns the token source for a cache-hit refresh: the
 // caller's TokenFunc, else a static func over GithubToken, else nil.
 func refreshTokenFunc(opts CloneOpts) func(ctx context.Context) (string, error) {
@@ -277,10 +336,24 @@ func refreshTokenFunc(opts CloneOpts) func(ctx context.Context) (string, error) 
 	return nil
 }
 
+// bloblessFilter is the partial-clone filter used by every fetch/clone in
+// this file: objects are fetched without blobs until checked out.
+const bloblessFilter = "--filter=blob:none"
+
 // runClone executes the git clone command into dest. authEnv is the
 // credential environment from gitAuthEnv (nil for anonymous clones).
+//
+// `git clone --branch` accepts only a branch or tag name, so when ref is a
+// commit SHA the clone fails with "Remote branch <sha> not found". In that
+// case (and only then — the --branch attempt always goes first, so a branch
+// named like hex keeps working) a commit-SHA ref falls back to the pinned-
+// commit path (see cloneCommitRef).
+//
+// dest is a fresh path the caller owns: the fallback deletes whatever is
+// there before building (see cloneCommitRef). The two current callers —
+// CloneRepo's cold path and atomicReclone — both pass a fresh path.
 func runClone(ctx context.Context, cloneURL, ref, dest string, authEnv []string) error {
-	args := []string{"clone", "--depth=2", "--single-branch", "--filter=blob:none"}
+	args := []string{"clone", "--depth=2", "--single-branch", bloblessFilter}
 	if ref != "" {
 		args = append(args, "--branch", ref)
 	}
@@ -291,9 +364,105 @@ func runClone(ctx context.Context, cloneURL, ref, dest string, authEnv []string)
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("%w\n%s", err, sanitizeGitOutput(string(out)))
+		if isHexCommitRef(ref) {
+			if ferr := cloneCommitRef(ctx, cloneURL, ref, dest, authEnv); ferr != nil {
+				return fmt.Errorf("%w\ncommit-id fallback: %w", gitOutputError("", err, out), ferr)
+			}
+			return nil
+		}
+		return gitOutputError("", err, out)
 	}
 	return nil
+}
+
+// Minimum and maximum lengths of an accepted (possibly abbreviated) hex
+// commit id, and the full lengths of SHA-1 / SHA-256 object ids.
+const (
+	minCommitIDLen = 7
+	maxCommitIDLen = 64
+	sha1IDLen      = 40
+	sha256IDLen    = 64
+)
+
+// isHexCommitRef reports whether ref looks like a full or abbreviated hex
+// commit id: 7 to 64 lowercase hex characters.
+func isHexCommitRef(ref string) bool {
+	if len(ref) < minCommitIDLen || len(ref) > maxCommitIDLen {
+		return false
+	}
+	for i := 0; i < len(ref); i++ {
+		c := ref[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// cloneCommitRef checks out a pinned commit id into dest via git init +
+// fetch + detached checkout — the path used when `git clone --branch` fails
+// on a commit-SHA ref. A full-length id is fetched directly with a depth-1
+// blobless fetch of that id; an abbreviated id cannot be fetched by name
+// (git refuses "couldn't find remote ref"), so the remote heads are fetched
+// blobless with no depth limit and the abbreviation is resolved locally.
+// A failed fallback removes dest so the caller's retry never meets a
+// half-built directory. An id the origin does not have returns an error —
+// it never falls back to the default branch.
+//
+// dest is a fresh path the caller owns: anything already there is deleted
+// (the os.RemoveAll below). The two current callers — CloneRepo's cold path
+// and atomicReclone — both pass a fresh path.
+func cloneCommitRef(ctx context.Context, cloneURL, ref, dest string, authEnv []string) error {
+	if err := os.RemoveAll(dest); err != nil {
+		return fmt.Errorf("clone commit %s: remove partial clone dir: %w", ref, err)
+	}
+	if err := os.MkdirAll(dest, dirPerm); err != nil {
+		return fmt.Errorf("clone commit %s: create clone dir: %w", ref, err)
+	}
+	if err := runCommitRefSteps(ctx, cloneURL, ref, dest, authEnv); err != nil {
+		_ = os.RemoveAll(dest)
+		return err
+	}
+	return nil
+}
+
+// runCommitRefSteps runs the git init / fetch / checkout sequence for
+// cloneCommitRef inside dest. dest must exist and be empty.
+func runCommitRefSteps(ctx context.Context, cloneURL, ref, dest string, authEnv []string) error {
+	runGit := func(args ...string) error {
+		// #nosec G204 -- git subcommand args come from runClone/cloneCommitRef
+		// internal callers; no shell involved. Only ref is validated upstream
+		// (isHexCommitRef in runClone); cloneURL comes from the caller and is
+		// passed to git as a plain argument, never through a shell.
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = dest
+		cmd.Env = gitChildEnv(os.Environ(), authEnv)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return gitOutputError("", err, out)
+		}
+		return nil
+	}
+	full := len(ref) == sha1IDLen || len(ref) == sha256IDLen
+
+	if err := runGit("init", "-q"); err != nil {
+		return err
+	}
+	if err := runGit("remote", "add", "origin", cloneURL); err != nil {
+		return err
+	}
+	fetch := []string{"fetch", bloblessFilter, "origin"}
+	if full {
+		fetch = []string{"fetch", "--depth=1", bloblessFilter, "origin", ref}
+	}
+	if err := runGit(fetch...); err != nil {
+		return err
+	}
+	checkout := ref
+	if full {
+		checkout = "FETCH_HEAD"
+	}
+	return runGit("checkout", "--detach", "--quiet", checkout)
 }
 
 // refreshClone updates an existing shallow clone at localPath to match
@@ -321,14 +490,33 @@ func refreshClone(ctx context.Context, localPath, ref, remoteURL, user, issuerHo
 	}
 	fetch.Env = gitChildEnv(os.Environ(), authEnv)
 	if out, err := fetch.CombinedOutput(); err != nil {
-		return fmt.Errorf("git fetch: %w\n%s", err, sanitizeGitOutput(string(out)))
+		return gitOutputError("git fetch", err, out)
 	}
 	reset := exec.CommandContext(ctx, "git", "-C", localPath,
 		"reset", "--hard", "FETCH_HEAD")
 	if out, err := reset.CombinedOutput(); err != nil {
-		return fmt.Errorf("git reset: %w\n%s", err, sanitizeGitOutput(string(out)))
+		return gitOutputError("git reset", err, out)
 	}
 	return nil
+}
+
+// gitOutputError builds the error for a failed git child process: err (with
+// the "prefix: " lead-in when prefix is non-empty) followed by the sanitised
+// git output on a new line. When the child printed nothing the error is the
+// bare err text — no trailing blank line.
+// Mutation: put "%w\n%s" back (trailing blank line when output is empty).
+func gitOutputError(prefix string, err error, out []byte) error {
+	s := sanitizeGitOutput(string(out))
+	if s == "" {
+		if prefix != "" {
+			return fmt.Errorf("%s: %w", prefix, err)
+		}
+		return err
+	}
+	if prefix != "" {
+		return fmt.Errorf("%s: %w\n%s", prefix, err, s)
+	}
+	return fmt.Errorf("%w\n%s", err, s)
 }
 
 // sanitizeGitOutput removes credential material from git output before it is

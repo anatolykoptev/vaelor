@@ -69,13 +69,7 @@ func contractWeightedGraph(
 		return weights[[2]string{a, b}]
 	}
 
-	commName := make(map[int]string)
-	for _, node := range nodes {
-		c := community[node]
-		if _, ok := commName[c]; !ok {
-			commName[c] = node
-		}
-	}
+	commName := communityNames(nodes, community)
 
 	superWeights = make(map[[2]string]int)
 	for _, node := range nodes {
@@ -98,35 +92,6 @@ func contractWeightedGraph(
 		superWeights[k] = v / 2
 	}
 
-	superSet := make(map[string]map[string]bool)
-	for ek := range superWeights {
-		if superSet[ek[0]] == nil {
-			superSet[ek[0]] = make(map[string]bool)
-		}
-		if superSet[ek[1]] == nil {
-			superSet[ek[1]] = make(map[string]bool)
-		}
-		superSet[ek[0]][ek[1]] = true
-		superSet[ek[1]][ek[0]] = true
-	}
-	for _, name := range commName {
-		if _, ok := superSet[name]; !ok {
-			superSet[name] = make(map[string]bool)
-		}
-	}
-
-	superAdj = make(map[string][]string, len(superSet))
-	superNodes = make([]string, 0, len(superSet))
-	for name, nbs := range superSet {
-		superNodes = append(superNodes, name)
-		nbList := make([]string, 0, len(nbs))
-		for nb := range nbs {
-			nbList = append(nbList, nb)
-		}
-		slices.Sort(nbList)
-		superAdj[name] = nbList
-	}
-	slices.Sort(superNodes)
-
+	superAdj, superNodes = superAdjacency(commName, superWeights)
 	return superAdj, superNodes, superWeights
 }

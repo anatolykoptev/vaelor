@@ -19,7 +19,7 @@ func parseImportLine(line string, bindings map[string]string) {
 	if fromIdx < 0 {
 		return
 	}
-	importPath := extractQuoted(strings.TrimSpace(rest[fromIdx+6:]))
+	importPath := unquote(rest[fromIdx+6:])
 	if importPath == "" {
 		return
 	}
@@ -81,22 +81,4 @@ func parseImportLine(line string, bindings map[string]string) {
 			}
 		}
 	}
-}
-
-// extractQuoted extracts the content of a single- or double-quoted string.
-// Returns "" if s does not start with a quote character.
-func extractQuoted(s string) string {
-	s = strings.TrimSpace(s)
-	if len(s) < 2 {
-		return ""
-	}
-	q := s[0]
-	if q != '\'' && q != '"' && q != '`' {
-		return ""
-	}
-	end := strings.IndexByte(s[1:], q)
-	if end < 0 {
-		return ""
-	}
-	return s[1 : end+1]
 }

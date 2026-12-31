@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -161,8 +162,9 @@ const webhookReasonLabel = "reason"
 // 202), so this counter is how an operator sees it happening.
 var webhookIgnoredTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "vaelor_webhook_ignored_total",
-		Help: "Verified GitHub webhook events ignored by policy, by reason (untrusted_author).",
+		Namespace: metricsns.Namespace,
+		Name:      "webhook_ignored_total",
+		Help:      "Verified GitHub webhook events ignored by policy, by reason (untrusted_author).",
 	},
 	[]string{webhookReasonLabel},
 )

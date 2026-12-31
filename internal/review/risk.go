@@ -17,6 +17,7 @@ type RiskInput struct {
 	ChangedSymbols  []ChangedSymbol
 	ImpactResults   map[string]*impact.Result
 	UntestedSymbols []string
+	ExecutionGaps   []string
 	HasInheritance  bool
 }
 
@@ -47,6 +48,11 @@ func GenerateRiskGuidance(input RiskInput) RiskGuidance {
 		flags = append(flags, fmt.Sprintf("Untested changes: %s lack test coverage",
 			strings.Join(input.UntestedSymbols, ", ")))
 		suggestions = append(suggestions, "Add tests for untested symbols before merging")
+	}
+
+	if len(input.ExecutionGaps) > 0 {
+		flags = append(flags, "Executed changes still need review at "+strings.Join(input.ExecutionGaps, ", "))
+		suggestions = append(suggestions, "Check the affected branches and assertions against the OxRed findings")
 	}
 
 	totalPkgs := countUniquePkgs(input.ImpactResults)

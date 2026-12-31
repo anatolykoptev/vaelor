@@ -21,6 +21,7 @@
 | `internal/freshness/` | Dependency freshness + CVE/vulnerability checking via OSV.dev API |
 | `internal/polyglot/` | Multi-language repo structure detection |
 | `internal/routes/` | HTTP route extraction (7 languages, used for cross-language edges) |
+| `internal/netguard/` | SSRF pre-dispatch check for user URLs handed to ox-browser (`site_analyze`, `site_crawl`); stdlib-only leaf, mirrors go-kit `httputil.CheckURL` |
 | `internal/slugparse/` | Canonical slug parser shared by `forge` and `ingest`; stdlib-only leaf package |
 | `internal/forge/` | Multi-forge abstraction: `Forge` interface, GitHub + GitLab implementations, URL detection, registry |
 | `internal/websearch/` | HTTP client for go-search MCP (smart_search depth=fast), used by repo_search |
@@ -107,6 +108,7 @@
 | `GITLAB_TOKEN` | optional | GitLab API token (`PRIVATE-TOKEN` header) |
 | `GITLAB_URL` | optional | Self-hosted GitLab base URL (default: `https://gitlab.com`) |
 | `GO_SEARCH_URL` | optional | go-search MCP endpoint for web search (e.g. `http://go-search:8890/mcp`) |
+| `GO_SEARCH_TOKEN` | optional | go-search consumer bearer key, sent as `Authorization: Bearer`; required once go-search enforces MCP auth |
 | `SOURCEGRAPH_URL` | `https://sourcegraph.com` | Sourcegraph instance for the `engine` fallback in `github_code_search`. `off`/`none`/`disabled` disables it. |
 | `SOURCEGRAPH_TOKEN` | optional | Sourcegraph access token; empty = anonymous public-index access |
 | `GO_WOWA_BASE_URL` | optional | go-wowa API base (e.g. `http://go-wowa:8906`). Enables the `blackbird` engine in `github_code_search` — github.com web search via a logged-in browser session (full coverage, `symbol:`/`is:`/`NOT`/regex). `off` disables. |
@@ -114,9 +116,10 @@
 | `EMBED_URL` | optional | Embedding server (e.g. `http://embed-server:8082`) — enables semantic_search |
 | `EMBED_MODEL` | `code-rank-embed` | Model name for OpenAI-compatible embed API |
 | `AUTO_INDEX_DIRS` | optional | Comma-separated dirs whose git repos are auto-indexed: a boot pass (incremental when the repo was indexed before), then the periodic re-sync below. A repo never indexed before is first indexed at boot or lazily on its first semantic query. Runtime compose sets `/host/src` |
-| `AUTOINDEX_INTERVAL` | `15m` | Repeats the boot auto-index pass so repos whose main moves while the service is up are re-synced (clears `stale_warning` without a restart). Needs a unit (`15m`, not `15`), floor `1m`; `0` = boot-only; anything else invalid fails startup. The periodic pass only syncs repos already indexed with a resolvable git HEAD (others are counted in `gocode_autoindex_loop_skipped_total{reason}`). Liveness: `gocode_autoindex_last_pass_timestamp_seconds` |
+| `AUTOINDEX_INTERVAL` | `15m` | Repeats the boot auto-index pass so repos whose main moves while the service is up are re-synced (clears `stale_warning` without a restart). Needs a unit (`15m`, not `15`), floor `1m`; `0` = boot-only; anything else invalid fails startup. The periodic pass only syncs repos already indexed with a resolvable git HEAD (others are counted in `vaelor_autoindex_loop_skipped_total{reason}`). Liveness: `vaelor_autoindex_last_pass_timestamp_seconds` |
 | `AUTOINDEX_PASS_BUDGET` | `10m` | Time budget of one periodic pass (floor `1m`); unfinished repos continue next tick |
 | `AUTOINDEX_MAX_FILES` | `100` | Max files re-embedded per repo per periodic pass (about 170 s at the measured 1.6 rows/s); the rest continues next tick |
+| `FEDERATED_COCHANGE_UBIQUITY_PCT` | `85` | Whole-percent threshold (1-100) for federated co-change ubiquitous-file filtering; unset/invalid values fall back to 85. Effective value: `vaelor_federated_cochange_ubiquity_pct` |
 | `PATH_MAPPINGS` | optional | Host-to-container path mapping (e.g. `/path/to/repos:/host`) |
 | `OUTPUT_DIR` | optional | Output dir for generated files (e.g. `/tmp/go-code-output`) |
 | `GITHUB_WEBHOOK_SECRET` | optional | When set, enables `/webhook/github` PR-review receiver |
@@ -181,6 +184,11 @@ make deploy  # docker compose build --no-cache + up -d
 - **Semantic search stack**: embed-server (code-rank-embed, 768 dim via `EMBED_MODELS` multi-model) → pgvector (HNSW cosine) → hybrid RRF (semantic + keyword) → graph expansion (1-hop AGE)
 - **MCP registration**: `claude mcp add -s user -t http go-code http://127.0.0.1:8897/mcp`
 - **`GOWORK=off` mandatory**: without it, `go test`/`go build` resolve against the user-wide `go.work` and break imports
+- **Qualify the schema in hand-written queries**: the data tables live in `public` (`public.<table>`), the graph metadata in `ag_catalog` (the four tables below, read by `internal/codegraph/meta.go`). Under the AGE superuser `ag_catalog` comes first in `search_path`, so a bare `public` table name can resolve to a stale `ag_catalog` mirror; query as the service role (`gocode_app`) or qualify, and check with `SELECT current_user, current_schema()`
+- **Never drop the four by-design `ag_catalog` tables** (`code_graph_meta`, `code_file_mtimes`, `code_graph_snapshots`, `code_dead_code_scores`) or any `ag_*` object
+- **pgx pool resets with `RESET ALL`, never `DISCARD ALL`**: DISCARD deallocates pgx's prepared statements and causes a `26000` storm. Keep the `agePool` / `dataPool` split (`cmd/vaelor/register.go`)
+- **Large HNSW-indexed backfills need `SET statement_timeout=0`** (the DB default of 30s cancels them)
+- **`go mod vendor` strips the tree-sitter PHP C headers** under `vendor/github.com/smacker/go-tree-sitter/php/tree_sitter/`: restore them with `make vendor` (it copies them from GOMODCACHE for the vendored version; a `git checkout` of older headers can mismatch after a tree-sitter upgrade) and check `git diff --stat vendor/`
 - **Extension → language is single source of truth via `handler.Extensions()`** — don't duplicate in a separate map (historical bug: `.cjs` was in handler but missing from the lang map, making `ParseFile("foo.cjs")` fail silently)
 
 ## Contributing

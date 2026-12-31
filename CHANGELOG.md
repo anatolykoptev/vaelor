@@ -2,6 +2,360 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.85.1](https://github.com/anatolykoptev/vaelor/compare/v1.85.0...v1.85.1) (2026-12-31)
+
+
+### Fixed
+
+* classify Rust test-only declarations consistently ([#1155](https://github.com/anatolykoptev/vaelor/issues/1155)) ([87bd328](https://github.com/anatolykoptev/vaelor/commit/87bd3284dd0c0805167b91fef47cb931a6b746a5))
+
+## [1.85.0](https://github.com/anatolykoptev/vaelor/compare/v1.84.0...v1.85.0) (2026-12-27)
+
+
+### Added
+
+* **research:** find reusable implementations, caller paths and duplicate code ([#1153](https://github.com/anatolykoptev/vaelor/issues/1153)) ([f8cdb3a](https://github.com/anatolykoptev/vaelor/commit/f8cdb3a6d7f9fa424733f2236a94a4611c8ca9ff))
+
+## [1.84.0](https://github.com/anatolykoptev/vaelor/compare/v1.83.0...v1.84.0) (2026-12-26)
+
+
+### Added
+
+* connect change reviews to test execution and rank similar Go implementations ([#1148](https://github.com/anatolykoptev/vaelor/issues/1148)) ([260d713](https://github.com/anatolykoptev/vaelor/commit/260d713025a352b61f1d3c10bdeda492a8289ec9))
+
+## [1.83.0](https://github.com/anatolykoptev/vaelor/compare/v1.82.1...v1.83.0) (2026-12-18)
+
+
+### Added
+
+* improve call resolution, live indexing and compact search responses ([#1146](https://github.com/anatolykoptev/vaelor/issues/1146)) ([34fd2a3](https://github.com/anatolykoptev/vaelor/commit/34fd2a3e144b33cd9f4c2eea17c55afc1c7ffc20))
+
+## [1.82.1](https://github.com/anatolykoptev/vaelor/compare/v1.82.0...v1.82.1) (2026-12-14)
+
+
+### Fixed
+
+* resolve transferred GitHub checkouts and distinguish caller errors ([#1144](https://github.com/anatolykoptev/vaelor/issues/1144)) ([18c8e89](https://github.com/anatolykoptev/vaelor/commit/18c8e89063421d0204c9a70dd84de31f48292568))
+
+## [1.82.0](https://github.com/anatolykoptev/vaelor/compare/v1.81.12...v1.82.0) (2026-12-10)
+
+
+### Added
+
+* **mcp:** mark every tool's read-only/destructive/idempotent hints from one table ([#1141](https://github.com/anatolykoptev/vaelor/issues/1141)) ([f867a9e](https://github.com/anatolykoptev/vaelor/commit/f867a9eed6a6036d377604ada4134a2c90b18769))
+
+## [1.81.12](https://github.com/anatolykoptev/vaelor/compare/v1.81.11...v1.81.12) (2026-12-09)
+
+
+### Fixed
+
+* **ingest:** serve the existing clone when the publish rename loses a cross-process race ([#1137](https://github.com/anatolykoptev/vaelor/issues/1137)) ([3874289](https://github.com/anatolykoptev/vaelor/commit/3874289e1474c3cea57ef08817ba04fc54096c34))
+
+## [1.81.11](https://github.com/anatolykoptev/vaelor/compare/v1.81.10...v1.81.11) (2026-12-09)
+
+
+### Fixed
+
+* **ingest:** pin git's locale to C and drop the blank line after empty clone output ([#1135](https://github.com/anatolykoptev/vaelor/issues/1135)) ([7937260](https://github.com/anatolykoptev/vaelor/commit/7937260a8e23d10b186ef739c22047fd53301f51))
+
+## [1.81.10](https://github.com/anatolykoptev/vaelor/compare/v1.81.9...v1.81.10) (2026-12-07)
+
+
+### Documentation
+
+* **triage:** mark all three [#637](https://github.com/anatolykoptev/vaelor/issues/637) items fixed with their commits ([#1133](https://github.com/anatolykoptev/vaelor/issues/1133)) ([f66b1b1](https://github.com/anatolykoptev/vaelor/commit/f66b1b1159760d89d5c2e07c85579aa6cd88d302))
+
+## [1.81.9](https://github.com/anatolykoptev/vaelor/compare/v1.81.8...v1.81.9) (2026-12-07)
+
+
+### Fixed
+
+* **ingest:** a cold clone is published by rename, so localPath is never half-written ([#832](https://github.com/anatolykoptev/vaelor/issues/832)) ([#1126](https://github.com/anatolykoptev/vaelor/issues/1126)) ([e063081](https://github.com/anatolykoptev/vaelor/commit/e0630816270b64e5c7a6e5d7323ac4e26e1f5e62))
+* **vaelor:** log tool calls that argnorm rejects before the handler ([#1091](https://github.com/anatolykoptev/vaelor/issues/1091)) ([#1127](https://github.com/anatolykoptev/vaelor/issues/1127)) ([e5f2afc](https://github.com/anatolykoptev/vaelor/commit/e5f2afcdb032aa1a2113dc32e7a5ad7a565df88b))
+* **watcher:** debounce window comes from Config, not a second env read ([#1128](https://github.com/anatolykoptev/vaelor/issues/1128)) ([0dec8e4](https://github.com/anatolykoptev/vaelor/commit/0dec8e4b92d988de0eb442150d9de32483818831))
+
+## [1.81.8](https://github.com/anatolykoptev/vaelor/compare/v1.81.7...v1.81.8) (2026-12-07)
+
+
+### Fixed
+
+* **ingest:** a failed commit-id clone reports the --branch attempt too ([#1121](https://github.com/anatolykoptev/vaelor/issues/1121)) ([#1123](https://github.com/anatolykoptev/vaelor/issues/1123)) ([fd5ee81](https://github.com/anatolykoptev/vaelor/commit/fd5ee815d22d74555ac8c96981b5c7537981c08b))
+
+## [1.81.7](https://github.com/anatolykoptev/go-code/compare/v1.81.6...v1.81.7) (2026-12-07)
+
+
+### Fixed
+
+* **ingest:** clone a commit-SHA ref by fetching it ([#927](https://github.com/anatolykoptev/go-code/issues/927)) ([#1120](https://github.com/anatolykoptev/go-code/issues/1120)) ([54bfd55](https://github.com/anatolykoptev/go-code/commit/54bfd552997cd75bb032b52a477c5a4c6c6d0d5e))
+
+## [1.81.6](https://github.com/anatolykoptev/vaelor/compare/v1.81.5...v1.81.6) (2026-12-07)
+
+
+### Changed
+
+* **codegraph:** share the dead_code and untested candidate rules ([#1117](https://github.com/anatolykoptev/vaelor/issues/1117)) ([f06c129](https://github.com/anatolykoptev/vaelor/commit/f06c129d2fa83a13473084cb674ea20d08aa6209))
+
+## [1.81.5](https://github.com/anatolykoptev/vaelor/compare/v1.81.4...v1.81.5) (2026-12-07)
+
+
+### Fixed
+
+* **vaelor:** mask unknown tools before error classification ([#1114](https://github.com/anatolykoptev/vaelor/issues/1114)) ([000f7e5](https://github.com/anatolykoptev/vaelor/commit/000f7e5a4d4fd240d30b380e4990e26e60b848f4))
+
+## [1.81.4](https://github.com/anatolykoptev/vaelor/compare/v1.81.3...v1.81.4) (2026-12-06)
+
+
+### Fixed
+
+* **vaelor:** mask unknown tool names in tool_error log ([#1108](https://github.com/anatolykoptev/vaelor/issues/1108)) ([706a991](https://github.com/anatolykoptev/vaelor/commit/706a991a385c6bdf0578c7751d28c78b3f717582))
+
+## [1.81.3](https://github.com/anatolykoptev/go-code/compare/v1.81.2...v1.81.3) (2026-12-05)
+
+
+### Changed
+
+* **metrics:** rename the gocode_ namespace to vaelor_, defined once ([#1100](https://github.com/anatolykoptev/go-code/issues/1100)) ([5146b65](https://github.com/anatolykoptev/go-code/commit/5146b6541ba85ed29a8e9fdddba487342a55568a))
+
+## [1.81.2](https://github.com/anatolykoptev/go-code/compare/v1.81.1...v1.81.2) (2026-12-05)
+
+
+### Fixed
+
+* **codegraph:** namespace remaining Prometheus metrics ([#1094](https://github.com/anatolykoptev/go-code/issues/1094)) ([606d1d7](https://github.com/anatolykoptev/go-code/commit/606d1d7e4ed49d8958019fdd663281fadb0a8d8f))
+
+
+### Documentation
+
+* **vaelor:** correct stale httpAuthExempt comment about /metrics ([#1095](https://github.com/anatolykoptev/go-code/issues/1095)) ([5a78827](https://github.com/anatolykoptev/go-code/commit/5a788276ebbe306c5df37af1deee25ff5349fd28))
+
+## [1.81.1](https://github.com/anatolykoptev/vaelor/compare/v1.81.0...v1.81.1) (2026-12-05)
+
+
+### Fixed
+
+* **observability:** classify failed tool calls in logs ([#990](https://github.com/anatolykoptev/vaelor/issues/990)) ([#1089](https://github.com/anatolykoptev/vaelor/issues/1089)) ([603ed08](https://github.com/anatolykoptev/vaelor/commit/603ed082757e4197c3af9f254b270650053d0ed3))
+
+## [1.81.0](https://github.com/anatolykoptev/vaelor/compare/v1.80.0...v1.81.0) (2026-12-05)
+
+
+### Added
+
+* **federate:** make ubiquity threshold configurable ([#1087](https://github.com/anatolykoptev/vaelor/issues/1087)) ([b2e5f5a](https://github.com/anatolykoptev/vaelor/commit/b2e5f5a52b7e1332e92bf6dd4c3f95fa6c33d3e7))
+
+## [1.80.0](https://github.com/anatolykoptev/vaelor/compare/v1.79.1...v1.80.0) (2026-12-05)
+
+
+### Added
+
+* **embeddings:** use query-seeded weighted personalized pagerank ([#1084](https://github.com/anatolykoptev/vaelor/issues/1084)) ([679de80](https://github.com/anatolykoptev/vaelor/commit/679de808b1c57ea35f82f9404e9e773ef87693dc))
+
+
+### Fixed
+
+* **vaelor:** scope search repo defaults and refresh cochange gauge ([#1083](https://github.com/anatolykoptev/vaelor/issues/1083)) ([f55aa03](https://github.com/anatolykoptev/vaelor/commit/f55aa0359c8afcd8195cd5ee53646f14345b1fc1))
+
+
+### Changed
+
+* **routes:** promote canonical route key ([#1082](https://github.com/anatolykoptev/vaelor/issues/1082)) ([d477484](https://github.com/anatolykoptev/vaelor/commit/d477484192fe8cab1f7050474b30dc08610bac44))
+
+## [1.79.1](https://github.com/anatolykoptev/go-code/compare/v1.79.0...v1.79.1) (2026-12-04)
+
+
+### Fixed
+
+* **vaelor:** build hotspot scope note from serialized page fields ([#1078](https://github.com/anatolykoptev/go-code/issues/1078)) ([fbbc8f8](https://github.com/anatolykoptev/go-code/commit/fbbc8f881c7cbaf7c5328cab1822d5542b1093ba))
+
+
+### Documentation
+
+* **callgraph,forge:** document suffix identity, fix stale comment, drop inert LastPush ([#1077](https://github.com/anatolykoptev/go-code/issues/1077)) ([cdc0883](https://github.com/anatolykoptev/go-code/commit/cdc0883631e44db53dafd0ff8c7bfdb5df1a9748))
+
+## [1.79.0](https://github.com/anatolykoptev/go-code/compare/v1.78.0...v1.79.0) (2026-12-04)
+
+
+### Added
+
+* **codegraph:** add tests_of and untested templates ([#797](https://github.com/anatolykoptev/go-code/issues/797) item 2) ([#1067](https://github.com/anatolykoptev/go-code/issues/1067)) ([961df09](https://github.com/anatolykoptev/go-code/commit/961df0969fd18a094b7930c22eb3fb8199225434))
+
+## [1.78.0](https://github.com/anatolykoptev/vaelor/compare/v1.77.16...v1.78.0) (2026-12-04)
+
+
+### Added
+
+* **gocache-trim:** count the roots the trimmer skips ([#939](https://github.com/anatolykoptev/vaelor/issues/939) item 4) ([#1070](https://github.com/anatolykoptev/vaelor/issues/1070)) ([e586153](https://github.com/anatolykoptev/vaelor/commit/e5861533ef751676bd9529daeeadb0c34725d9d6))
+
+
+### Fixed
+
+* **impact:** hotspot_callers_count counts the set the response returns ([#908](https://github.com/anatolykoptev/vaelor/issues/908) item 2) ([#1068](https://github.com/anatolykoptev/vaelor/issues/1068)) ([5fafea0](https://github.com/anatolykoptev/vaelor/commit/5fafea0a0a160b76b2cf2aa961b90a1ff3d94b0c))
+
+## [1.77.16](https://github.com/anatolykoptev/vaelor/compare/v1.77.15...v1.77.16) (2026-12-04)
+
+
+### Fixed
+
+* **repo-search:** label GitLab activity timestamps ([#1061](https://github.com/anatolykoptev/vaelor/issues/1061)) ([493f603](https://github.com/anatolykoptev/vaelor/commit/493f603aae739330529b85c4b924f27f2bb6d4b5))
+
+## [1.77.15](https://github.com/anatolykoptev/vaelor/compare/v1.77.14...v1.77.15) (2026-12-04)
+
+
+### Fixed
+
+* **callgraph:** prefer longest import-path suffix ([#1060](https://github.com/anatolykoptev/vaelor/issues/1060)) ([00c276a](https://github.com/anatolykoptev/vaelor/commit/00c276aef5380b603c34626c342c1600752460ab))
+
+## [1.77.14](https://github.com/anatolykoptev/go-code/compare/v1.77.13...v1.77.14) (2026-12-04)
+
+
+### Documentation
+
+* **forge:** correct WithAPIBase scope (followup [#961](https://github.com/anatolykoptev/go-code/issues/961)) ([#1054](https://github.com/anatolykoptev/go-code/issues/1054)) ([9ee1dfa](https://github.com/anatolykoptev/go-code/commit/9ee1dfacf3517a4804d27245d33c7b1cf313441a))
+
+## [1.77.13](https://github.com/anatolykoptev/vaelor/compare/v1.77.12...v1.77.13) (2026-12-04)
+
+
+### Fixed
+
+* **review:** surface cold call-graph warming in reviews and explore ([#1048](https://github.com/anatolykoptev/vaelor/issues/1048)) ([7818f7e](https://github.com/anatolykoptev/vaelor/commit/7818f7e47be0a2b19024b1d96808a85a5ee8e59c))
+
+## [1.77.12](https://github.com/anatolykoptev/vaelor/compare/v1.77.11...v1.77.12) (2026-12-04)
+
+
+### Changed
+
+* **embeddings:** single source for fast-path reconcile outcome labels ([#1040](https://github.com/anatolykoptev/vaelor/issues/1040)) ([a276b07](https://github.com/anatolykoptev/vaelor/commit/a276b072cd663948ff3703470c1f2f4b5e3c5000))
+
+## [1.77.11](https://github.com/anatolykoptev/vaelor/compare/v1.77.10...v1.77.11) (2026-12-04)
+
+
+### Fixed
+
+* **codegraph:** scope dead_code Test/init/main exclusion to Go test and entry files ([#1042](https://github.com/anatolykoptev/vaelor/issues/1042)) ([f6c6f3d](https://github.com/anatolykoptev/vaelor/commit/f6c6f3da3c7d086827917e860a384b91a101f011))
+
+## [1.77.10](https://github.com/anatolykoptev/go-code/compare/v1.77.9...v1.77.10) (2026-12-04)
+
+
+### Fixed
+
+* **impact:** generate the narrative lazily after the ladder probe ([#1033](https://github.com/anatolykoptev/go-code/issues/1033)) ([ac177fb](https://github.com/anatolykoptev/go-code/commit/ac177fbf0a7ff28a318569801c8c31c66366231a))
+* **mcp:** reap stale spill files on write ([#1035](https://github.com/anatolykoptev/go-code/issues/1035)) ([ac83967](https://github.com/anatolykoptev/go-code/commit/ac83967f90ec276d64be20768366f9bef52b860b))
+
+## [1.77.9](https://github.com/anatolykoptev/vaelor/compare/v1.77.8...v1.77.9) (2026-12-04)
+
+
+### Fixed
+
+* **freshness:** the Cargo.lock lookup reaches the clone root, still confined ([#943](https://github.com/anatolykoptev/vaelor/issues/943) item 2) ([#1031](https://github.com/anatolykoptev/vaelor/issues/1031)) ([f16b855](https://github.com/anatolykoptev/vaelor/commit/f16b8556c71723c08383b683e4f82a5c964742f8))
+* **mcp:** name web-search competitors in github_code_search ([#1032](https://github.com/anatolykoptev/vaelor/issues/1032)) ([729f98c](https://github.com/anatolykoptev/vaelor/commit/729f98ca0b7a80a45e048e0fab9f0ad140e60c28))
+
+## [1.77.8](https://github.com/anatolykoptev/vaelor/compare/v1.77.7...v1.77.8) (2026-12-04)
+
+
+### Fixed
+
+* **callgraph:** snapshot callgraph L2 under mutex ([#1034](https://github.com/anatolykoptev/vaelor/issues/1034)) ([f69410f](https://github.com/anatolykoptev/vaelor/commit/f69410f0a49cffb043eabdeda3c12a944e1ab779))
+* **impact:** the direct-page hotspot list matches callers by file, not by bare name ([#908](https://github.com/anatolykoptev/vaelor/issues/908) item 1) ([#1030](https://github.com/anatolykoptev/vaelor/issues/1030)) ([4607713](https://github.com/anatolykoptev/vaelor/commit/460771314a0c34911e2d5f53ee3a60a5c8acf5b7))
+
+## [1.77.7](https://github.com/anatolykoptev/vaelor/compare/v1.77.6...v1.77.7) (2026-12-04)
+
+
+### Fixed
+
+* **callgraph:** the load budget weight does not count nested modules' Go files ([#887](https://github.com/anatolykoptev/vaelor/issues/887) item 2) ([#1028](https://github.com/anatolykoptev/vaelor/issues/1028)) ([e759799](https://github.com/anatolykoptev/vaelor/commit/e759799ddc31ae0342776b501d6ef38e4fffa460))
+
+## [1.77.6](https://github.com/anatolykoptev/go-code/compare/v1.77.5...v1.77.6) (2026-12-04)
+
+
+### Fixed
+
+* **debug:** extractBodySource reads through fsutil.ReadRepoFile ([#943](https://github.com/anatolykoptev/go-code/issues/943) item 4) ([#1019](https://github.com/anatolykoptev/go-code/issues/1019)) ([93e4453](https://github.com/anatolykoptev/go-code/commit/93e4453abaf76eb854efbd66f78033a230a72a79))
+* **http-auth:** report-mode log limiter keys on the caller IP, not ip:port ([#948](https://github.com/anatolykoptev/go-code/issues/948) item 1) ([#1021](https://github.com/anatolykoptev/go-code/issues/1021)) ([5399cc1](https://github.com/anatolykoptev/go-code/commit/5399cc110a3443e313876ec24d6ec2b573316ccb))
+* **repo-search:** an unrecognised host is not enriched from GitHub ([#960](https://github.com/anatolykoptev/go-code/issues/960) item 4) ([#1022](https://github.com/anatolykoptev/go-code/issues/1022)) ([65f3d08](https://github.com/anatolykoptev/go-code/commit/65f3d08409ac2439cbe10e68878c54bad8d7ee48))
+
+## [1.77.5](https://github.com/anatolykoptev/vaelor/compare/v1.77.4...v1.77.5) (2026-12-04)
+
+
+### Fixed
+
+* **embeddings:** sparse backfill reads row paths through fsutil.ReadRepoFile ([#943](https://github.com/anatolykoptev/vaelor/issues/943) item 5) ([#1018](https://github.com/anatolykoptev/vaelor/issues/1018)) ([bf8ada6](https://github.com/anatolykoptev/vaelor/commit/bf8ada6c92fa2765035a3377799ccf12fb88e973))
+
+## [1.77.4](https://github.com/anatolykoptev/vaelor/compare/v1.77.3...v1.77.4) (2026-12-04)
+
+
+### Fixed
+
+* **review_pr:** learnings key and PR URL use the normalised owner/repo ([#823](https://github.com/anatolykoptev/vaelor/issues/823)) ([#1001](https://github.com/anatolykoptev/vaelor/issues/1001)) ([d4df748](https://github.com/anatolykoptev/vaelor/commit/d4df7483590621cf65b8bcf8c869ea6325bb877e))
+
+## [1.77.3](https://github.com/anatolykoptev/vaelor/compare/v1.77.2...v1.77.3) (2026-12-04)
+
+
+### Fixed
+
+* **callgraph:** an unreached package clause falls back to the directory scope ([#957](https://github.com/anatolykoptev/vaelor/issues/957) item 1) ([#1007](https://github.com/anatolykoptev/vaelor/issues/1007)) ([413d8e4](https://github.com/anatolykoptev/vaelor/commit/413d8e4ef605719d93534c4b7e5e9911b89ae6fc))
+* **vaelor:** repo_search context carries each repo's URL ([#960](https://github.com/anatolykoptev/vaelor/issues/960) item 3) ([#1009](https://github.com/anatolykoptev/vaelor/issues/1009)) ([4e6fcb6](https://github.com/anatolykoptev/vaelor/commit/4e6fcb60d3e74bbbe3128fc7e00cf8293196723d))
+
+## [1.77.2](https://github.com/anatolykoptev/go-code/compare/v1.77.1...v1.77.2) (2026-12-04)
+
+
+### Fixed
+
+* **parser:** a cancelled parse is never cached as complete ([#1011](https://github.com/anatolykoptev/go-code/issues/1011)) ([81bf00a](https://github.com/anatolykoptev/go-code/commit/81bf00a5b02625e6e80a341ebb36723e3d7d7187))
+* **vaelor:** an unfetched repo's meta prints n/a, not 0 stars ([#960](https://github.com/anatolykoptev/go-code/issues/960) item 2) ([#1008](https://github.com/anatolykoptev/go-code/issues/1008)) ([25d4b9a](https://github.com/anatolykoptev/go-code/commit/25d4b9a6e8490e6d07e4c20a08070edf81ef82c1))
+* **vaelor:** log when a ladder result cannot be spilled to a file ([#908](https://github.com/anatolykoptev/go-code/issues/908) item 3) ([#1004](https://github.com/anatolykoptev/go-code/issues/1004)) ([62987d0](https://github.com/anatolykoptev/go-code/commit/62987d0f15d6aff3320cfbf135d65904aa1e341a))
+* **vaelor:** the gocache trimmer refuses to run when HOME is unset ([#939](https://github.com/anatolykoptev/go-code/issues/939) item 6) ([#1006](https://github.com/anatolykoptev/go-code/issues/1006)) ([afd2f8c](https://github.com/anatolykoptev/go-code/commit/afd2f8c2ea2a50f2956925b56b5d6a7945c59024))
+
+
+### Changed
+
+* **goanalysis:** name the scrub HOME directory mode ([#935](https://github.com/anatolykoptev/go-code/issues/935) item 2) ([#1005](https://github.com/anatolykoptev/go-code/issues/1005)) ([5c6ebc0](https://github.com/anatolykoptev/go-code/commit/5c6ebc05321fc6b057af99850dd2eba8e8e3d983))
+
+## [1.77.1](https://github.com/anatolykoptev/vaelor/compare/v1.77.0...v1.77.1) (2026-12-03)
+
+
+### Fixed
+
+* **callgraph:** skip eager warm for excluded repos ([#995](https://github.com/anatolykoptev/vaelor/issues/995)) ([955fb74](https://github.com/anatolykoptev/vaelor/commit/955fb74c54200b004e44fd49f6ac7f1a1970f6b8))
+* **compare:** exclude mechanical paths from coupling ([#997](https://github.com/anatolykoptev/vaelor/issues/997)) ([406e771](https://github.com/anatolykoptev/vaelor/commit/406e771ab960ba58a8b31d94922d412d1d6e9ea3))
+
+## [1.77.0](https://github.com/anatolykoptev/vaelor/compare/v1.76.1...v1.77.0) (2026-12-03)
+
+
+### Added
+
+* **websearch:** send go-search consumer bearer key from GO_SEARCH_TOKEN ([#993](https://github.com/anatolykoptev/vaelor/issues/993)) ([ede54bc](https://github.com/anatolykoptev/vaelor/commit/ede54bc97c8ab774e9b3d15f005efc70bcf4a1c6))
+
+
+### Fixed
+
+* **ci:** release-please uses the bot App token (PAT is stale) ([#994](https://github.com/anatolykoptev/vaelor/issues/994)) ([9f6ccb4](https://github.com/anatolykoptev/vaelor/commit/9f6ccb4a7feb0727e2243a36d8b2ba8e024661bd))
+* **mcpmeta:** a partial result's footer survives the wrapper re-shape ([#827](https://github.com/anatolykoptev/vaelor/issues/827)) ([#991](https://github.com/anatolykoptev/vaelor/issues/991)) ([406c85c](https://github.com/anatolykoptev/vaelor/commit/406c85cb81bbe23ab11ab195d4d8fb97dd8321a7))
+
+## [1.76.1](https://github.com/anatolykoptev/vaelor/compare/v1.76.0...v1.76.1) (2026-11-25)
+
+
+### Fixed
+
+* **deps:** bump OpenTelemetry to v1.47.0 (GO-2026-6974, GO-2026-6975) ([#986](https://github.com/anatolykoptev/vaelor/issues/986)) ([70d15c3](https://github.com/anatolykoptev/vaelor/commit/70d15c3af6009580295458ce2817eb15f985bd55))
+
+
+### Documentation
+
+* **claude:** house rules moved from agent memory ([#985](https://github.com/anatolykoptev/vaelor/issues/985)) ([8c2a719](https://github.com/anatolykoptev/vaelor/commit/8c2a719ae4add1f9c5893ea6efabab3af2363c57))
+
+## [1.76.0](https://github.com/anatolykoptev/vaelor/compare/v1.75.4...v1.76.0) (2026-11-16)
+
+
+### Added
+
+* **designmd:** e5 query/passage prefixes for design embeddings ([#983](https://github.com/anatolykoptev/vaelor/issues/983)) ([36290fd](https://github.com/anatolykoptev/vaelor/commit/36290fdcd6efa2c04f7b881fbd9284763b8764f6))
+
+## [1.75.4](https://github.com/anatolykoptev/vaelor/compare/v1.75.3...v1.75.4) (2026-11-11)
+
+
+### Fixed
+
+* **deps:** bump Go toolchain to 1.26.11 (GO-2026-6809) ([#979](https://github.com/anatolykoptev/vaelor/issues/979)) ([5e9f139](https://github.com/anatolykoptev/vaelor/commit/5e9f139bee3f6ad53c285c00540846341b7ed61d))
+
 ## [1.75.3](https://github.com/anatolykoptev/vaelor/compare/v1.75.2...v1.75.3) (2026-10-14)
 
 

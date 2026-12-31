@@ -13,6 +13,8 @@ import (
 
 	"github.com/anatolykoptev/go-kit/sparse"
 	pgvector "github.com/pgvector/pgvector-go"
+
+	"github.com/anatolykoptev/vaelor/internal/pgutil"
 )
 
 const (
@@ -161,7 +163,7 @@ type SearchResult struct {
 // Store manages vector embeddings in PostgreSQL with pgvector.
 type Store struct {
 	pool        *pgxpool.Pool
-	schema      schemaQuerier
+	schema      pgutil.SchemaQuerier
 	schemaGroup singleflight.Group
 	schemaDone  atomic.Bool
 }
@@ -190,7 +192,7 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 		if err != nil {
 			slog.Error("embeddings: schema init failed", slog.Any("error", err))
 			setSchemaReady(0)
-			recordSchemaInit(schemaOutcome(err), time.Since(start))
+			recordSchemaInit(pgutil.SchemaOutcome(err), time.Since(start))
 			return nil, err
 		}
 		s.schemaDone.Store(true)
@@ -530,27 +532,13 @@ func (s *Store) DeleteExplicitOrphans(ctx context.Context, repoKey string, orpha
 //	WHERE repo_key = $1
 //	  AND (file_path, symbol_name) IN (VALUES ($2,$3), ($4,$5), ...)
 func (s *Store) deleteExplicitOrphanChunk(ctx context.Context, repoKey string, files, syms []string) (int64, error) {
-	n := len(files)
-	if n == 0 {
+	if len(files) == 0 {
 		return 0, nil
 	}
-	// Build: (file_path, symbol_name) IN (VALUES ($2,$3), ($4,$5), ...)
-	// Param $1 = repoKey; pairs start at $2.
-	var b strings.Builder
-	b.WriteString("DELETE FROM public.code_embeddings WHERE repo_key = $1 AND (file_path, symbol_name) IN (VALUES ")
-	args := make([]any, 0, 1+n*2)
-	args = append(args, repoKey)
-	for i := 0; i < n; i++ {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		p1 := 2 + i*2
-		p2 := p1 + 1
-		fmt.Fprintf(&b, "($%d,$%d)", p1, p2)
-		args = append(args, files[i], syms[i])
-	}
-	b.WriteByte(')')
-	ct, err := s.pool.Exec(ctx, b.String(), args...)
+	values, args := pgutil.KeyedPairValues(repoKey, files, syms)
+	ct, err := s.pool.Exec(ctx,
+		"DELETE FROM public.code_embeddings WHERE repo_key = $1 AND (file_path, symbol_name) IN (VALUES "+values+")",
+		args...)
 	if err != nil {
 		return 0, fmt.Errorf("deleteExplicitOrphanChunk: %w", err)
 	}
@@ -626,7 +614,7 @@ func (s *Store) PreviewOrphanRepoKeys(ctx context.Context) (repoKeys []string, r
 
 // CountOrphanRepoKeys returns the number of distinct repo_keys present in
 // code_embeddings but absent from code_repo_state. Used for the
-// gocode_orphan_repo_keys gauge.
+// vaelor_orphan_repo_keys gauge.
 func (s *Store) CountOrphanRepoKeys(ctx context.Context) (int64, error) {
 	if err := s.EnsureSchema(ctx); err != nil {
 		return 0, err

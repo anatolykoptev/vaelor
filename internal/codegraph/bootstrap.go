@@ -16,7 +16,7 @@ var dataTables = []string{
 
 // AssertSchemaDrift checks that none of the three data tables (code_repo_state,
 // code_embeddings, code_health_cache) exist in the ag_catalog schema. If any are
-// found there it logs an error and increments gocode_schema_drift_total{table}.
+// found there it logs an error and increments vaelor_schema_drift_total{table}.
 //
 // Call once at startup, after Preflight, to detect search_path leak regressions.
 // The counters are pre-touched at 0 for all three tables regardless of findings

@@ -8,6 +8,7 @@ import (
 	"github.com/anatolykoptev/vaelor/internal/codegraph"
 	"github.com/anatolykoptev/vaelor/internal/embeddings"
 	"github.com/anatolykoptev/vaelor/internal/ingest"
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -61,8 +62,9 @@ const (
 // from a cold start.
 var staleGraphRetrievals = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_stale_graph_retrievals_total",
-		Help: "semantic_search queries that observed a stale AGE graph (age > threshold), by outcome (fused, dropped).",
+		Namespace: metricsns.Namespace,
+		Name:      "stale_graph_retrievals_total",
+		Help:      "semantic_search queries that observed a stale AGE graph (age > threshold), by outcome (fused, dropped).",
 	},
 	[]string{"outcome"},
 )
@@ -72,8 +74,9 @@ var staleGraphRetrievals = promauto.NewCounterVec(
 // operator can correlate how stale the graph was with each degraded search.
 var staleGraphRetrievalAgeSeconds = promauto.NewGaugeVec(
 	prometheus.GaugeOpts{
-		Name: "gocode_stale_graph_retrieval_age_seconds",
-		Help: "Age of the AGE graph (seconds) at the time of a stale-graph retrieval. Set alongside gocode_stale_graph_retrievals_total.",
+		Namespace: metricsns.Namespace,
+		Name:      "stale_graph_retrieval_age_seconds",
+		Help:      "Age of the AGE graph (seconds) at the time of a stale-graph retrieval. Set alongside vaelor_stale_graph_retrievals_total.",
 	},
 	[]string{"repo"},
 )

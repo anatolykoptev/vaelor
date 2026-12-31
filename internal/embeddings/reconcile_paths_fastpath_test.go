@@ -10,7 +10,7 @@ package embeddings
 //
 // The fix runs a DRY-RUN reconciliation on the fast path using the
 // source_path recorded in code_repo_state. Dry-run deletes nothing but
-// refreshes gocode_index_stale_path_ratio so a dormant contaminated repo
+// refreshes vaelor_index_stale_path_ratio so a dormant contaminated repo
 // becomes alertable.
 //
 // RED guarantee (anti-vacuous):
@@ -120,6 +120,73 @@ func TestFastPath_DryRunReconcile_UpdatesGaugeAndDeletesNothing(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, staleRows, 3,
 		"fast-path dry-run must NOT delete stale rows — if 0, dryRun was false (real delete)")
+}
+
+// TestFastPath_DryRunReconcile_CounterOutcomeIncrements drives the real
+// same-SHA fast path through IncrementalSync and asserts the reconciliation
+// outcome counter advances for each bounded outcome. The counter is the
+// boot-time signal that the fast-path reconciliation ran: the stale-path ratio
+// gauge cannot distinguish "reconciled clean" from "never reconciled".
+//
+// RED guarantee: remove the outcome increment from runFastPathDryRunReconcile
+// and every subtest's before/after delta is 0, so the test fails.
+func TestFastPath_DryRunReconcile_CounterOutcomeIncrements(t *testing.T) {
+	tests := []struct {
+		name    string
+		outcome string
+		prepare func(t *testing.T, store *Store, repo, root string)
+	}{
+		{
+			name:    "clean",
+			outcome: fastPathOutcomeClean,
+			prepare: func(t *testing.T, store *Store, repo, root string) {},
+		},
+		{
+			name:    "stale",
+			outcome: fastPathOutcomeStale,
+			prepare: func(t *testing.T, store *Store, repo, root string) {
+				insertSymbols(t, store, repo, "stale/counter.go", []string{"CounterStale"})
+			},
+		},
+		{
+			name:    "skipped",
+			outcome: fastPathOutcomeSkipped,
+			prepare: func(t *testing.T, store *Store, repo, root string) {
+				_, err := store.pool.Exec(context.Background(),
+					`UPDATE public.code_repo_state SET source_path = $2 WHERE repo_key = $1`,
+					repo, root+"-missing")
+				require.NoError(t, err)
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p, store := testPipeline(t)
+			ctx := context.Background()
+			repo := "test/fastpath-counter-" + tt.name
+			cleanRepoFull(t, store, repo)
+
+			root := initGitRepo(t, map[string]string{
+				"main.go": goFile("Counter" + tt.name),
+			})
+
+			_, err := p.IncrementalSync(ctx, repo, root)
+			require.NoError(t, err, "bootstrap must succeed")
+			tt.prepare(t, store, repo, root)
+
+			p.reconcilePaths = store.ReconcileRepoPaths
+			before := readCounterVec(t, "vaelor_index_fastpath_reconcile_total", "outcome", tt.outcome)
+
+			result, err := p.IncrementalSync(ctx, repo, root)
+			require.NoError(t, err, "same-SHA fast path must succeed")
+			require.Equal(t, IncrementalSyncSkipSHAMatch, result.Mode)
+
+			after := readCounterVec(t, "vaelor_index_fastpath_reconcile_total", "outcome", tt.outcome)
+			assert.Equal(t, before+1, after,
+				"vaelor_index_fastpath_reconcile_total{outcome=%q} must increment once on the same-SHA fast path", tt.outcome)
+		})
+	}
 }
 
 // TestFastPath_DryRunReconcile_RestartSemantics is test 4: after a warm-up

@@ -3,6 +3,8 @@ package polyglot
 import (
 	"regexp"
 	"strings"
+
+	"github.com/anatolykoptev/vaelor/internal/strutil"
 )
 
 // CargoInfo contains metadata extracted from a Cargo.toml file.
@@ -26,7 +28,7 @@ func ParseCargoToml(data []byte) CargoInfo {
 		trimmed := strings.TrimSpace(line)
 
 		if strings.HasPrefix(trimmed, "[") {
-			section = extractSection(trimmed)
+			section = strutil.TOMLSection(trimmed)
 			continue
 		}
 
@@ -60,13 +62,6 @@ func ParseCargoToml(data []byte) CargoInfo {
 		}
 	}
 	return info
-}
-
-// extractSection returns the section name from a TOML header like [dependencies].
-func extractSection(line string) string {
-	line = strings.TrimPrefix(line, "[")
-	line = strings.TrimSuffix(line, "]")
-	return strings.TrimSpace(line)
 }
 
 // splitKV splits "key = value" and strips quotes from value.

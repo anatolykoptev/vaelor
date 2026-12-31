@@ -92,7 +92,7 @@ func EvaluateFusionGate(baseline, candidate []QueryResult, mode string) GateResu
 	switch g.Verdict {
 	case GatePass:
 		g.RecommendedAction = fmt.Sprintf(
-			"Set ANALYZE_RANK_FUSION_MODE=%s in production. Monitor gocode_analyze_fusion_mode and re-run the repo_analyze harness after 2 weeks.",
+			"Set ANALYZE_RANK_FUSION_MODE=%s in production. Monitor vaelor_analyze_fusion_mode and re-run the repo_analyze harness after 2 weeks.",
 			mode,
 		)
 	case GateFail:
@@ -110,7 +110,7 @@ func EvaluateFusionGate(baseline, candidate []QueryResult, mode string) GateResu
 // evaluateGate returns (mirroring the EvaluateKeywordArmGate pattern).
 var fusionLabel = gateLabel{
 	envVar:         "ANALYZE_RANK_FUSION_MODE",
-	passAction:     "Set ANALYZE_RANK_FUSION_MODE=%s in production. Monitor gocode_analyze_fusion_mode and re-run the repo_analyze harness after 2 weeks.",
+	passAction:     "Set ANALYZE_RANK_FUSION_MODE=%s in production. Monitor vaelor_analyze_fusion_mode and re-run the repo_analyze harness after 2 weeks.",
 	failAction:     "Do not flip ANALYZE_RANK_FUSION_MODE. Consider tuning rrf weights or query-set composition.",
 	failRecall:     "Do not flip ANALYZE_RANK_FUSION_MODE. Recall@20 regressed; investigate rrf weight tuning.",
 	passExtra:      "(RRF is rank-based fusion; monitor file-ranking quality vs minmax baseline.)",

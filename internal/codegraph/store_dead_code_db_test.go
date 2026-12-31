@@ -524,3 +524,35 @@ func TestDropGraph_ForgetsExistsCache(t *testing.T) {
 		t.Error("existsCache.Hit returned true after DropGraph — cache was not invalidated (#593)")
 	}
 }
+
+// Exercise the actual chunk SQL against a temporary table, without needing AGE.
+func TestDeleteStaleScoreChunkKeepsOtherPairs(t *testing.T) {
+	dsn := os.Getenv("PR_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("requires an isolated PostgreSQL database")
+	}
+	ctx := t.Context()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, `CREATE TEMP TABLE code_dead_code_scores (repo_key text, name text, file text);
+        INSERT INTO code_dead_code_scores VALUES ('a','X','one'), ('a','Y','two'), ('a','X','two'), ('b','X','one')`); err != nil {
+		t.Fatal(err)
+	}
+	n, err := new(Store).deleteStaleScoreChunk(ctx, conn, "a", []string{"X", "Y"}, []string{"one", "two"})
+	if err != nil || n != 2 {
+		t.Fatalf("deleted %d, err %v", n, err)
+	}
+	var kept int
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM code_dead_code_scores
+        WHERE (repo_key,name,file) IN (('a','X','two'),('b','X','one'))`).Scan(&kept); err != nil || kept != 2 {
+		t.Fatalf("kept %d, err %v", kept, err)
+	}
+}

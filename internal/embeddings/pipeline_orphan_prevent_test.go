@@ -81,7 +81,7 @@ func TestFirstIndexOrphan_WriteRepoStateFailsTwice_Compensates(t *testing.T) {
 		"src.go": goFile("OrphanPreventA", "OrphanPreventB"),
 	})
 
-	before := readCounter(t, "gocode_orphan_prevented_total")
+	before := readCounter(t, "vaelor_orphan_prevented_total")
 
 	_, err := p.IndexRepo(ctx, repo, root)
 
@@ -99,8 +99,8 @@ func TestFirstIndexOrphan_WriteRepoStateFailsTwice_Compensates(t *testing.T) {
 	require.NoError(t, gErr)
 	assert.Equal(t, "", stored, "no state row must be written on first-index failure")
 
-	after := readCounter(t, "gocode_orphan_prevented_total")
-	assert.Greater(t, after, before, "gocode_orphan_prevented_total must increment when compensate fires")
+	after := readCounter(t, "vaelor_orphan_prevented_total")
+	assert.Greater(t, after, before, "vaelor_orphan_prevented_total must increment when compensate fires")
 }
 
 // TestFirstIndexOrphan_WriteRepoStateFailsOnceThenSucceeds_NoCompensate: first

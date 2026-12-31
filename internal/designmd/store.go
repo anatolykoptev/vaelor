@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	pgvector "github.com/pgvector/pgvector-go"
 	"golang.org/x/sync/singleflight"
+
+	"github.com/anatolykoptev/vaelor/internal/pgutil"
 )
 
 const (
@@ -58,7 +60,7 @@ type SearchResult struct {
 type Store struct {
 	pool        *pgxpool.Pool
 	model       string
-	schema      schemaQuerier
+	schema      pgutil.SchemaQuerier
 	schemaGroup singleflight.Group
 	schemaDone  atomic.Bool
 }
@@ -90,7 +92,7 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 		if err != nil {
 			slog.Error("designmd: schema init failed", slog.Any("error", err))
 			setSchemaReady(0)
-			recordSchemaInit(schemaOutcome(err), time.Since(start))
+			recordSchemaInit(pgutil.SchemaOutcome(err), time.Since(start))
 			return nil, err
 		}
 		s.schemaDone.Store(true)

@@ -3,7 +3,7 @@ package scip
 import (
 	"strings"
 
-	sciplib "github.com/sourcegraph/scip/bindings/go/scip"
+	sciplib "github.com/scip-code/scip/bindings/go/scip"
 )
 
 // defInfo holds resolved definition metadata for a SCIP symbol.

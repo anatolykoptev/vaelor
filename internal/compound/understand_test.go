@@ -114,3 +114,23 @@ func TestUnderstand_WithCallers(t *testing.T) {
 		t.Errorf("expected 0 callees for doWork, got %d", len(result.Callees))
 	}
 }
+
+func TestUnderstand_SameFileImplementations(t *testing.T) {
+	t.Parallel()
+	a, b := makeFunc("Save", "store.go", 2, 4), makeFunc("Save", "store.go", 6, 8)
+	a.Kind, b.Kind = parser.KindMethod, parser.KindMethod
+	a.Receiver, b.Receiver = "Disk", "Memory"
+	submit := makeFunc("Submit", "worker.go", 1, 3)
+	cg := &callgraph.CallGraph{Symbols: []*parser.Symbol{submit, a, b}}
+	for _, method := range []*parser.Symbol{a, b, a} {
+		cg.Edges = append(cg.Edges, callgraph.CallEdge{Caller: submit, Callee: method, CalleeName: method.Name, Receiver: method.Receiver})
+	}
+	merged := callgraph.MergeCallGraphs(cg, cg)
+	if got := compound.FindSymbol(merged.Symbols, "Memory.Save"); len(got) != 1 || got[0] != b {
+		t.Errorf("second implementation missing: %v", got)
+	}
+	result := compound.Understand(t.Context(), submit, merged, compound.UnderstandOpts{})
+	if result.CalleesCount != 2 || len(result.Callees) != 2 {
+		t.Errorf("want two distinct implementations, got %v", result.Callees)
+	}
+}

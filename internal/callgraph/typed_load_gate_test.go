@@ -103,9 +103,9 @@ func TestEnrichWithTypedResolution_BudgetGatesTheRequestPath(t *testing.T) {
 	defer func() { syncLoadBudget = old }()
 
 	degraded := func() float64 {
-		return gatherCounterSum(t, "gocode_callgraph_gotypes_load_degraded_total", map[string]string{"reason": "budget_wait"})
+		return gatherCounterSum(t, "vaelor_callgraph_gotypes_load_degraded_total", map[string]string{"reason": "budget_wait"})
 	}
-	fallbacks := func() float64 { return gatherCounterSum(t, "gocode_callgraph_gotypes_fallback_total", nil) }
+	fallbacks := func() float64 { return gatherCounterSum(t, "vaelor_callgraph_gotypes_fallback_total", nil) }
 	d0, f0 := degraded(), fallbacks()
 
 	cg := EnrichWithTypedResolution(context.Background(), real, &CallGraph{Tier: "basic"}, nil, nil)
@@ -265,7 +265,7 @@ func TestPrimeExportData_ChargedWhileBuilding_PrimeWaitIsNotBudgetWait(t *testin
 	dir := oneRealPackage(t)
 
 	reason := func(r string) float64 {
-		return gatherCounterSum(t, "gocode_callgraph_gotypes_load_degraded_total", map[string]string{"reason": r})
+		return gatherCounterSum(t, "vaelor_callgraph_gotypes_load_degraded_total", map[string]string{"reason": r})
 	}
 	b0, p0 := reason("budget_wait"), reason("prime_wait")
 
@@ -278,7 +278,7 @@ func TestPrimeExportData_ChargedWhileBuilding_PrimeWaitIsNotBudgetWait(t *testin
 	assert.EqualValues(t, b0, reason("budget_wait"), "…and is not counted as budget exhaustion")
 
 	assert.False(t, budgetFree(), "a running cold build is charged to the budget")
-	assert.EqualValues(t, primeReserveBytes, int64(gaugeValue(t, "gocode_callgraph_gotypes_budget_in_use_bytes")), "exactly the build charge is in use")
+	assert.EqualValues(t, primeReserveBytes, int64(gaugeValue(t, "vaelor_callgraph_gotypes_budget_in_use_bytes")), "exactly the build charge is in use")
 	release()
 	eventually(t, budgetFree, "the charge is returned when the build ends")
 }
@@ -317,7 +317,7 @@ func TestPrimeQueue_DoesNotParkBudgetBehindTheGate(t *testing.T) {
 	time.Sleep(200 * time.Millisecond) // B is now waiting at the gate
 
 	budgetWaits := func() float64 {
-		return gatherCounterSum(t, "gocode_callgraph_gotypes_load_degraded_total", nil)
+		return gatherCounterSum(t, "vaelor_callgraph_gotypes_load_degraded_total", nil)
 	}
 	d0 := budgetWaits()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -363,12 +363,12 @@ func TestBudgetInUseGauge_ReturnsToBaseline(t *testing.T) {
 	withBudget(t, 1024*mib, func(context.Context, string, goanalysis.LoadOpts) (*goanalysis.LoadResult, error) {
 		return &goanalysis.LoadResult{}, nil
 	})
-	base := gaugeValue(t, "gocode_callgraph_gotypes_budget_in_use_bytes")
+	base := gaugeValue(t, "vaelor_callgraph_gotypes_budget_in_use_bytes")
 	_, rel, err := loadTypedShared(context.Background(), goModDir(t), goanalysis.LoadOpts{})
 	require.NoError(t, err)
-	assert.Greater(t, gaugeValue(t, "gocode_callgraph_gotypes_budget_in_use_bytes"), base, "a held load is visible")
+	assert.Greater(t, gaugeValue(t, "vaelor_callgraph_gotypes_budget_in_use_bytes"), base, "a held load is visible")
 	rel()
-	eventually(t, func() bool { return gaugeValue(t, "gocode_callgraph_gotypes_budget_in_use_bytes") == base }, "released load leaves no residue")
+	eventually(t, func() bool { return gaugeValue(t, "vaelor_callgraph_gotypes_budget_in_use_bytes") == base }, "released load leaves no residue")
 }
 
 func ptr[T any](v T) *T { return &v }

@@ -1,6 +1,92 @@
 package parser
 
-import sitter "github.com/smacker/go-tree-sitter"
+import (
+	"context"
+	"strings"
+
+	sitter "github.com/smacker/go-tree-sitter"
+)
+
+// serdeCallbackKeys are the Serde attribute keys whose string value is a path
+// to a function. `with` is absent: it names a module.
+var serdeCallbackKeys = map[string]bool{
+	"default":             true,
+	"skip_serializing_if": true,
+	"serialize_with":      true,
+	"deserialize_with":    true,
+	"getter":              true,
+}
+
+// RustSerdeCallbacks returns the function paths named by Serde attributes on a
+// Rust type and its fields or variants, e.g. "fallback" or "Self::fallback".
+// It parses the symbol's own Attributes and Body, so field attributes are only
+// seen when the file was parsed with ParseOpts.IncludeBody.
+func RustSerdeCallbacks(sym *Symbol) []string {
+	if sym.Language != rustLang.Language() || (sym.Kind != KindStruct && sym.Kind != KindType) {
+		return nil
+	}
+	text := strings.Join(sym.Attributes, "\n") + "\n" + sym.Body
+	if !strings.Contains(text, "serde") {
+		return nil
+	}
+	source := []byte(text)
+	root, closeTree, err := parseTree(context.Background(), rustLang.caps.SitterLanguage, source, nil)
+	if err != nil {
+		return nil
+	}
+	defer closeTree()
+	return collectSerdeCallbacks(root, source)
+}
+
+// collectSerdeCallbacks finds every serde(...) argument list below node,
+// including one nested in cfg_attr(...). Comments and strings have no
+// token_tree nodes, so attribute-like text inside them never matches.
+func collectSerdeCallbacks(node *sitter.Node, source []byte) []string {
+	var paths []string
+	prev := ""
+	for i := range int(node.ChildCount()) {
+		child := node.Child(i)
+		if child.Type() == "token_tree" && prev == "serde" {
+			paths = append(paths, serdeCallbackPaths(child, source)...)
+		} else {
+			paths = append(paths, collectSerdeCallbacks(child, source)...)
+		}
+		prev = child.Content(source)
+	}
+	return paths
+}
+
+// serdeCallbackPaths reads the `key = "path"` pairs of one serde(...) list.
+func serdeCallbackPaths(args *sitter.Node, source []byte) []string {
+	var paths []string
+	key := ""
+	for i := range int(args.ChildCount()) {
+		child := args.Child(i)
+		if isCommentNode(child) {
+			continue
+		}
+		switch child.Type() {
+		case "=":
+		case "string_literal", "raw_string_literal":
+			if serdeCallbackKeys[key] {
+				paths = append(paths, rustStringContent(child, source))
+			}
+		default:
+			key = child.Content(source)
+		}
+	}
+	return paths
+}
+
+// rustStringContent returns the text between a string literal's delimiters.
+func rustStringContent(literal *sitter.Node, source []byte) string {
+	for i := range int(literal.ChildCount()) {
+		if child := literal.Child(i); child.Type() == "string_content" {
+			return child.Content(source)
+		}
+	}
+	return ""
+}
 
 // hasVisibilityModifier checks if a Rust node has a `pub` visibility modifier.
 func hasVisibilityModifier(node *sitter.Node) bool {
@@ -53,6 +139,35 @@ func nodeIndex(node, parent *sitter.Node) int {
 		}
 	}
 	return -1
+}
+
+const rustTestAttributeName = "test"
+
+// Match attribute paths, not arbitrary text in docs or cfg(not(test)).
+// Only recognize a direct test predicate. Nested cfg conditions can also
+// enable the declaration in a production build.
+func (s *Symbol) hasRustTestAttribute() bool {
+	for _, attr := range s.Attributes {
+		attr = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(attr, "#["), "]"))
+		path, args, _ := strings.Cut(attr, "(")
+		// A name-value attribute such as #[doc = "See foo::test()"]
+		// can contain a path in its value. Test options follow the '('.
+		if strings.Contains(path, "=") {
+			continue
+		}
+		path = strings.TrimSpace(path)
+		if path == "cfg" && strings.TrimSpace(strings.TrimSuffix(args, ")")) == rustTestAttributeName {
+			return true
+		}
+		if i := strings.LastIndex(path, "::"); i >= 0 {
+			path = strings.TrimSpace(path[i+2:])
+		}
+		switch path {
+		case rustTestAttributeName, "rstest", "test_case", "wasm_bindgen_test":
+			return true
+		}
+	}
+	return false
 }
 
 // implReceiver extracts the receiver type from a method's parent impl_item.

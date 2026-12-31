@@ -59,7 +59,7 @@ func TestSoftDeadline_SlowFake(t *testing.T) {
 }
 
 // TestSoftDeadline_PartialResultHasFooter verifies that the softDeadlineResult
-// helper produces a response with both the partial footer and took_ms.
+// helper produces a response with the partial footer and _meta.took_ms.
 func TestSoftDeadline_PartialResultHasFooter(t *testing.T) {
 	res := softDeadlineResult("stage 1 data", "stage 2+ skipped", 100*time.Millisecond)
 	got := textContentOf(t, res)
@@ -70,8 +70,11 @@ func TestSoftDeadline_PartialResultHasFooter(t *testing.T) {
 	if !strings.Contains(got, "stage 2+ skipped") {
 		t.Fatalf("must contain what was skipped, got:\n%s", got)
 	}
-	if !strings.Contains(got, "took_ms=") {
-		t.Fatalf("must contain took_ms, got:\n%s", got)
+	if strings.Contains(got, "took_ms") {
+		t.Fatalf("took_ms belongs in _meta, not the text, got:\n%s", got)
+	}
+	if ms := tookMS(t, res); ms != 100 {
+		t.Fatalf("_meta.took_ms = %d, want 100", ms)
 	}
 }
 

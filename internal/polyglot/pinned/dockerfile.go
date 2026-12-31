@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/anatolykoptev/vaelor/internal/strutil"
 )
 
 // ParseDockerfile reads a Dockerfile at path and returns one PinnedImage per
@@ -256,7 +258,7 @@ func parseImageRef(ref string) PinnedImage {
 	}
 
 	// Parse image:tag using last ":" where suffix has no "/".
-	pi.Image, pi.Tag = splitImageTag(ref)
+	pi.Image, pi.Tag = strutil.SplitImageTag(ref)
 
 	// Apply "latest" default only when no tag AND no digest.
 	if pi.Tag == "" && pi.Digest == "" {
@@ -264,20 +266,4 @@ func parseImageRef(ref string) PinnedImage {
 	}
 
 	return pi
-}
-
-// splitImageTag splits an image reference into image and tag.
-// Rule: find the LAST ":". If the substring after it does NOT contain "/",
-// that is the tag. Otherwise the whole string is the image (no tag).
-func splitImageTag(ref string) (image, tag string) {
-	lastColon := strings.LastIndex(ref, ":")
-	if lastColon < 0 {
-		return ref, ""
-	}
-	suffix := ref[lastColon+1:]
-	if strings.Contains(suffix, "/") {
-		// Colon is part of a registry host:port, not a tag separator.
-		return ref, ""
-	}
-	return ref[:lastColon], suffix
 }

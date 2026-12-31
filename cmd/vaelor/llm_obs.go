@@ -12,11 +12,11 @@ import (
 // llmObs holds LLM call metrics registered against the application registry.
 // Constructed once in main via newLLMObs and threaded through registerTools.
 //
-// Counter: gocode_llm_calls_total{outcome=...}
-// Histogram: gocode_llm_request_seconds{outcome=...}
+// Counter: vaelor_llm_calls_total{outcome=...}
+// Histogram: vaelor_llm_request_seconds{outcome=...}
 //
 // Both route through the kitmetrics bridge so they pick up the registry
-// namespace ("gocode") automatically and appear consistently on /metrics.
+// namespace ("vaelor") automatically and appear consistently on /metrics.
 // No direct prometheus dependency needed.
 //
 // Bucket note: the bridge auto-registers with ExponentialBuckets(0.001, 2, 16)
@@ -29,7 +29,7 @@ type llmObs struct {
 }
 
 // newLLMObs constructs an llmObs bound to reg. In production, reg is created
-// by kitmetrics.NewPrometheusRegistry("gocode") in main.
+// by kitmetrics.NewPrometheusRegistry(metricsNamespace) in main.
 func newLLMObs(reg *kitmetrics.Registry) *llmObs {
 	return &llmObs{reg: reg}
 }
@@ -50,9 +50,9 @@ func (o *llmObs) middleware(ctx context.Context, req *kitllm.ChatRequest, next f
 	resp, err := next(ctx, req)
 	elapsed := time.Since(start)
 	outcome := classifyOutcome(err)
-	// Counter: gocode_llm_calls_total{outcome=...}
+	// Counter: vaelor_llm_calls_total{outcome=...}
 	o.reg.Incr(kitmetrics.Label("llm_calls_total", "outcome", outcome))
-	// Histogram: gocode_llm_request_seconds{outcome=...}
+	// Histogram: vaelor_llm_request_seconds{outcome=...}
 	o.reg.ObserveSeconds(kitmetrics.Label("llm_request_seconds", "outcome", outcome), elapsed)
 	return resp, err
 }

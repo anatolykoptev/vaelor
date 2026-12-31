@@ -14,7 +14,7 @@ import (
 // WORKSPACE_DIR one-shot clones (/tmp/go-code-workspace/*) and a test
 // sentinel (/test/skip/path) alongside real AUTO_INDEX_DIRS-tracked repos
 // (/host/src/*). Those untracked rows are never re-queried, so their
-// gocode_code_graph_age_seconds series grows forever and permanently trips
+// vaelor_code_graph_age_seconds series grows forever and permanently trips
 // GocodeCodeGraphStale. filterMetasByAutoIndexDirs must drop them.
 //
 // Falsification: revert filterMetasByAutoIndexDirs to `return metas`
@@ -98,13 +98,13 @@ func gaugeHasRepoLabel(t *testing.T, family, repoKey string) bool {
 // end-to-end guard: feeds recordCodeGraphAges a synthetic []GraphMeta slice
 // mixing /host/src/* rows with /tmp/go-code-workspace/* + /test/skip/path
 // rows, then asserts via prometheus testutil that ONLY the /host/src/*
-// repos got a gocode_code_graph_age_seconds series.
+// repos got a vaelor_code_graph_age_seconds series.
 //
 // Falsification: revert the filter call inside recordCodeGraphAges (record
 // every meta unconditionally) and the "workspace/sentinel rows must NOT
 // have a series" assertions go RED.
 func TestRecordCodeGraphAges_ScopesToAutoIndexDirs(t *testing.T) {
-	const family = "gocode_code_graph_age_seconds"
+	const family = "vaelor_code_graph_age_seconds"
 	now := time.Now()
 
 	// Unique repo keys (test-scoped prefix) so this test cannot collide with

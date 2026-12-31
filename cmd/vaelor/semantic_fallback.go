@@ -140,18 +140,7 @@ func scheduleIndexUnlessCurrent(ctx context.Context, deps SemanticDeps, tool, re
 // Returns formatted XML suggestions, or empty string on no result / nil deps /
 // unindexed repo (degrades silently, same as before).
 func semanticSuggest(ctx context.Context, sem *SemanticDeps, root, query, language string) string {
-	if sem == nil {
-		return ""
-	}
-
-	// Resolve the searcher: prefer the test-injected spy, fall back to the
-	// concrete Store. Nil on both paths → unindexed / unconfigured → degrade.
-	var searcher symbolNameSearcher
-	if sem.storeSearcher != nil {
-		searcher = sem.storeSearcher
-	} else if sem.Store != nil {
-		searcher = sem.Store
-	}
+	searcher := sem.nameSearcher()
 	if searcher == nil {
 		return ""
 	}
@@ -219,4 +208,17 @@ func formatSemanticSuggestions(results []embeddings.SearchResult) string {
 		})
 	}
 	return xmlMarshalFragment(resp)
+}
+
+func (sem *SemanticDeps) nameSearcher() symbolNameSearcher {
+	if sem == nil {
+		return nil
+	}
+	if sem.storeSearcher != nil {
+		return sem.storeSearcher
+	}
+	if sem.Store != nil {
+		return sem.Store
+	}
+	return nil
 }

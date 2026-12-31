@@ -1,6 +1,7 @@
 package semhealth
 
 import (
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -9,48 +10,53 @@ import (
 // exposes them regardless of whether any triage has run (project metrics-first
 // rule: no silent absences on write-failure or error paths).
 //
-// gocode_semhealth_dup_candidates_total{repo}     — raw similar-pair count before filters.
-// gocode_semhealth_dup_reported_total{tier}       — groups surfaced per tier.
-// gocode_semhealth_dup_filtered_total{filter}     — pairs dropped per filter step.
-// gocode_semhealth_dup_errors_total{stage}        — query errors per triage stage.
-// gocode_semhealth_dup_duration_seconds           — AnalyzeTriage wall-clock latency.
-// gocode_semhealth_dup_timeout_total              — per-symbol HNSW search errors/timeouts
+// vaelor_semhealth_dup_candidates_total{repo}     — raw similar-pair count before filters.
+// vaelor_semhealth_dup_reported_total{tier}       — groups surfaced per tier.
+// vaelor_semhealth_dup_filtered_total{filter}     — pairs dropped per filter step.
+// vaelor_semhealth_dup_errors_total{stage}        — query errors per triage stage.
+// vaelor_semhealth_dup_duration_seconds           — AnalyzeTriage wall-clock latency.
+// vaelor_semhealth_dup_timeout_total              — per-symbol HNSW search errors/timeouts
 //
 //	(Phase 5: previously-silent timeout is now observable).
 var (
 	dupCandidatesTotal = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "gocode_semhealth_dup_candidates_total",
-			Help: "Raw similar-pair count returned by FindNearDuplicates before any filtering.",
+			Namespace: metricsns.Namespace,
+			Name:      "semhealth_dup_candidates_total",
+			Help:      "Raw similar-pair count returned by FindNearDuplicates before any filtering.",
 		},
 		[]string{"repo"},
 	)
 	dupReportedTotal = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "gocode_semhealth_dup_reported_total",
-			Help: "Number of duplicate groups surfaced to the caller, by tier (exact, very-close, related).",
+			Namespace: metricsns.Namespace,
+			Name:      "semhealth_dup_reported_total",
+			Help:      "Number of duplicate groups surfaced to the caller, by tier (exact, very-close, related).",
 		},
 		[]string{"tier"},
 	)
 	dupFilteredTotal = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "gocode_semhealth_dup_filtered_total",
-			Help: "Number of similar pairs dropped by each filter step.",
+			Namespace: metricsns.Namespace,
+			Name:      "semhealth_dup_filtered_total",
+			Help:      "Number of similar pairs dropped by each filter step.",
 		},
 		[]string{"filter"},
 	)
 	dupErrorsTotal = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "gocode_semhealth_dup_errors_total",
-			Help: "Query errors per triage stage (exact_query, similar_query).",
+			Namespace: metricsns.Namespace,
+			Name:      "semhealth_dup_errors_total",
+			Help:      "Query errors per triage stage (exact_query, similar_query).",
 		},
 		[]string{"stage"},
 	)
 	dupDurationSeconds = promauto.NewHistogram(
 		prometheus.HistogramOpts{
-			Name:    "gocode_semhealth_dup_duration_seconds",
-			Help:    "Wall-clock latency of AnalyzeTriage from first query to result assembly.",
-			Buckets: prometheus.DefBuckets,
+			Namespace: metricsns.Namespace,
+			Name:      "semhealth_dup_duration_seconds",
+			Help:      "Wall-clock latency of AnalyzeTriage from first query to result assembly.",
+			Buckets:   prometheus.DefBuckets,
 		},
 	)
 	// dupTimeoutTotal counts individual per-symbol HNSW search failures (including
@@ -59,8 +65,9 @@ var (
 	// timeout observable (Phase 5 fix: the counter replaces "silent empty result").
 	dupTimeoutTotal = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "gocode_semhealth_dup_timeout_total",
-			Help: "Per-symbol HNSW search errors/timeouts in FindNearDuplicates. Non-zero = incomplete triage run.",
+			Namespace: metricsns.Namespace,
+			Name:      "semhealth_dup_timeout_total",
+			Help:      "Per-symbol HNSW search errors/timeouts in FindNearDuplicates. Non-zero = incomplete triage run.",
 		},
 	)
 )

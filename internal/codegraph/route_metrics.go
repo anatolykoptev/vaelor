@@ -1,6 +1,7 @@
 package codegraph
 
 import (
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -10,11 +11,12 @@ import (
 // "express", "axum"); "side" is "server" or "client".
 // Bump this counter once per route successfully extracted from source.
 //
-//	codegraph_routes_extracted_total{repo="…",framework="gin",side="server"} 42
+//	vaelor_codegraph_routes_extracted_total{repo="…",framework="gin",side="server"} 42
 var routesExtractedTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "codegraph_routes_extracted_total",
-		Help: "HTTP routes successfully extracted from source per repo, framework, and side.",
+		Namespace: metricsns.Namespace,
+		Name:      "codegraph_routes_extracted_total",
+		Help:      "HTTP routes successfully extracted from source per repo, framework, and side.",
 	},
 	[]string{"repo", "framework", "side"},
 )
@@ -23,11 +25,12 @@ var routesExtractedTotal = promauto.NewCounterVec(
 // created in the AGE graph per repo.  Edges whose endpoint Symbol does not
 // exist are not counted here; they are counted by routeEdgesUnmatchedTotal.
 //
-//	codegraph_route_edges_built_total{repo="…",label="HANDLES"} 17
+//	vaelor_codegraph_route_edges_built_total{repo="…",label="HANDLES"} 17
 var routeEdgesBuiltTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "codegraph_route_edges_built_total",
-		Help: "HANDLES/FETCHES edges whose endpoint Symbol exists and are queued for insertion (label = HANDLES|FETCHES).",
+		Namespace: metricsns.Namespace,
+		Name:      "codegraph_route_edges_built_total",
+		Help:      "HANDLES/FETCHES edges whose endpoint Symbol exists and are queued for insertion (label = HANDLES|FETCHES).",
 	},
 	[]string{"repo", "label"},
 )
@@ -35,11 +38,12 @@ var routeEdgesBuiltTotal = promauto.NewCounterVec(
 // routeEdgesUnmatchedTotal counts HANDLES/FETCHES edges that were built in Go
 // but whose endpoint Symbol/Route does not exist, so the AGE MATCH would fail.
 //
-//	codegraph_route_edges_unmatched_total{repo="…",label="HANDLES",reason="missing_symbol"} 4
+//	vaelor_codegraph_route_edges_unmatched_total{repo="…",label="HANDLES",reason="missing_symbol"} 4
 var routeEdgesUnmatchedTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "codegraph_route_edges_unmatched_total",
-		Help: "HANDLES/FETCHES edges dropped because an endpoint does not exist (label = HANDLES|FETCHES, reason = missing_symbol|missing_route).",
+		Namespace: metricsns.Namespace,
+		Name:      "codegraph_route_edges_unmatched_total",
+		Help:      "HANDLES/FETCHES edges dropped because an endpoint does not exist (label = HANDLES|FETCHES, reason = missing_symbol|missing_route).",
 	},
 	[]string{"repo", "label", "reason"},
 )
@@ -48,11 +52,12 @@ var routeEdgesUnmatchedTotal = promauto.NewCounterVec(
 // handler symbol nor an enclosing function could be resolved.  This is the
 // primary data-loss counter for the empty-Handler bug class (CG-T1 scaffold).
 //
-//	codegraph_route_handler_unresolved_total{repo="…"} 16
+//	vaelor_codegraph_route_handler_unresolved_total{repo="…"} 16
 var routeHandlerUnresolvedTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "codegraph_route_handler_unresolved_total",
-		Help: "Routes dropped because no handler (named or enclosing-fn) could be resolved.",
+		Namespace: metricsns.Namespace,
+		Name:      "codegraph_route_handler_unresolved_total",
+		Help:      "Routes dropped because no handler (named or enclosing-fn) could be resolved.",
 	},
 	[]string{"repo"},
 )
@@ -60,22 +65,24 @@ var routeHandlerUnresolvedTotal = promauto.NewCounterVec(
 // routeRejectedTotal counts routes dropped by the junk/test-file filter before
 // edge-building.  The "reason" label distinguishes the two rejection classes.
 //
-//	codegraph_route_rejected_total{repo="…",reason="junk"} 3
+//	vaelor_codegraph_route_rejected_total{repo="…",reason="junk"} 3
 var routeRejectedTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "codegraph_route_rejected_total",
-		Help: "Routes dropped by the junk/test-file filter (reason = junk|test_file).",
+		Namespace: metricsns.Namespace,
+		Name:      "codegraph_route_rejected_total",
+		Help:      "Routes dropped by the junk/test-file filter (reason = junk|test_file).",
 	},
 	[]string{"repo", "reason"},
 )
 
 // graphBuildTotal counts graph build outcomes per repo.
 //
-//	codegraph_graph_build_total{repo="…",status="ok"} 1
+//	vaelor_codegraph_graph_build_total{repo="…",status="ok"} 1
 var graphBuildTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "codegraph_graph_build_total",
-		Help: "Graph build outcomes per repo (status = ok|error|skip).",
+		Namespace: metricsns.Namespace,
+		Name:      "codegraph_graph_build_total",
+		Help:      "Graph build outcomes per repo (status = ok|error|skip).",
 	},
 	[]string{"repo", "status"},
 )

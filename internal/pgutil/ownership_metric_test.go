@@ -25,7 +25,7 @@ func (f *queryExecFunc) QueryRow(_ context.Context, _ string, _ ...any) pgx.Row 
 	return fakeRow{owned: f.ownedByCurrent}
 }
 
-// TransferOwnership must bump gocode_table_ownership_transfer_failed_total when
+// TransferOwnership must bump vaelor_table_ownership_transfer_failed_total when
 // the ALTER fails with insufficient_privilege (SQLSTATE 42501) AND the table is
 // not already owned by current_user. That counter is the alertable signal that
 // catches a silently-frozen index marker (issue #520): before this, the failure
@@ -43,7 +43,7 @@ func TestTransferOwnership_BumpsMetricOnInsufficientPrivilege(t *testing.T) {
 	TransferOwnership(context.Background(), ex, "test", table)
 
 	if got := testutil.ToFloat64(ownershipTransferFailedTotal.WithLabelValues(table)) - before; got != 1 {
-		t.Errorf("gocode_table_ownership_transfer_failed_total{table=%q}: want +1, got +%v", table, got)
+		t.Errorf("vaelor_table_ownership_transfer_failed_total{table=%q}: want +1, got +%v", table, got)
 	}
 }
 

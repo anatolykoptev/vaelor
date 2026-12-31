@@ -8,6 +8,7 @@ import (
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
 	"github.com/anatolykoptev/vaelor/internal/forge"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type fakeGitHubCodeSearchForge struct{}
@@ -172,5 +173,42 @@ func TestHandleGithubCodeSearch_TransientHint(t *testing.T) {
 				t.Errorf("hint should mention OR operators, got: %s", text)
 			}
 		})
+	}
+}
+
+func TestGithubCodeSearchDescriptionNamesWebSearchCompetitors(t *testing.T) {
+	server := newTestServer(t)
+	registerGithubCodeSearch(server, Config{}, analyze.Deps{})
+
+	ctx := t.Context()
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	go func() {
+		_, _ = server.Connect(ctx, serverTransport, nil)
+	}()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0"}, nil)
+	cs, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatalf("client connect: %v", err)
+	}
+	defer cs.Close()
+
+	result, err := cs.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	var description string
+	for _, tool := range result.Tools {
+		if tool.Name == "github_code_search" {
+			description = tool.Description
+			break
+		}
+	}
+	if description == "" {
+		t.Fatal("github_code_search was not registered or has an empty description")
+	}
+	for _, want := range []string{"research", "raw_web_search", "web_url_read", "matching source lines on GitHub"} {
+		if !strings.Contains(description, want) {
+			t.Errorf("github_code_search description missing %q; got: %s", want, description)
+		}
 	}
 }

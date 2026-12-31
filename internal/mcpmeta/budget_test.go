@@ -92,42 +92,27 @@ func TestIsShaped(t *testing.T) {
 	}
 }
 
-// TestTookFooter_Format verifies the footer format.
-func TestTookFooter_Format(t *testing.T) {
-	got := TookFooter(42 * time.Millisecond)
-	if got != "\ntook_ms=42" {
-		t.Fatalf("unexpected footer: %q", got)
+// TestPickFittingRaw_NothingAppended proves the JSON-safe picker: the chosen
+// rung comes back byte for byte (no condensation note, no cut marker), and a
+// ladder whose cheapest rung does not fit returns it whole with fits=false
+// rather than cutting it mid-document.
+func TestPickFittingRaw_NothingAppended(t *testing.T) {
+	l := Ladder{
+		{Name: "full", Render: func() string { return `{"a":"` + strings.Repeat("x", 100) + `"}` }},
+		{Name: "small", Render: func() string { return `{"a":1}` }},
 	}
-}
-
-// TestTookFooter_ClampsToMin1ms verifies sub-millisecond durations are
-// clamped to 1.
-func TestTookFooter_ClampsToMin1ms(t *testing.T) {
-	got := TookFooter(0)
-	if got != "\ntook_ms=1" {
-		t.Fatalf("zero duration must clamp to 1ms, got %q", got)
+	body, full, rung, fits := PickFittingRaw(l, 50)
+	if body != `{"a":1}` || rung != 2 || !fits {
+		t.Fatalf("got body=%q rung=%d fits=%v, want the small rung verbatim", body, rung, fits)
 	}
-}
-
-// TestAppendTook_Idempotent verifies that appending took twice does not
-// double-tag.
-func TestAppendTook_Idempotent(t *testing.T) {
-	text := "body"
-	tagged := AppendTook(text, 10*time.Millisecond)
-	doubleTagged := AppendTook(tagged, 20*time.Millisecond)
-	if doubleTagged != tagged {
-		t.Fatalf("double-append must be idempotent:\nfirst: %q\nsecond: %q", tagged, doubleTagged)
+	if !strings.HasPrefix(full, `{"a":"xxx`) {
+		t.Fatalf("full must be the rung-1 rendering, got %q", full)
 	}
-}
-
-// TestHasTookFooter detects the took_ms footer.
-func TestHasTookFooter(t *testing.T) {
-	if HasTookFooter("plain text") {
-		t.Fatal("plain text must not have took footer")
+	if body, _, rung, fits = PickFittingRaw(l, 3); body != `{"a":1}` || rung != 2 || fits {
+		t.Fatalf("no rung fits: want cheapest rung whole and fits=false, got body=%q rung=%d fits=%v", body, rung, fits)
 	}
-	tagged := AppendTook("body", 5*time.Millisecond)
-	if !HasTookFooter(tagged) {
-		t.Fatal("tagged text must be detected")
+	if body, _, rung, fits = PickFittingRaw(l, 500); rung != 1 || !fits || !strings.Contains(body, "xxx") {
+		t.Fatalf("rung 1 fits: got rung=%d fits=%v", rung, fits)
 	}
 }
 
@@ -347,5 +332,84 @@ func TestShapeWithHint_WrapperSimulation(t *testing.T) {
 	}
 	if strings.Contains(final, "narrow your query") {
 		t.Error("final text must NOT contain the generic hint from default-budget re-shaping")
+	}
+}
+
+// TestShapeReserving_Fits_ReturnsUnchanged verifies that a text that fits
+// WITH room for the reserve footer is returned byte-identical.
+func TestShapeReserving_Fits_ReturnsUnchanged(t *testing.T) {
+	text := "short response"
+	if got := ShapeReserving(text, 1000, 100, "hint"); got != text {
+		t.Fatalf("text that fits with reserve must be unchanged, got %q", got)
+	}
+}
+
+// TestShapeReserving_ExactlyFits_ReturnsUnchanged verifies that a text whose
+// length plus reserve equals the budget is still unchanged (no shaping).
+func TestShapeReserving_ExactlyFits_ReturnsUnchanged(t *testing.T) {
+	text := strings.Repeat("x", 900)
+	if got := ShapeReserving(text, 1000, 100, "hint"); got != text {
+		t.Fatalf("exactly-fitting text must be unchanged, got len %d", len(got))
+	}
+}
+
+// TestShapeReserving_OneByteOver_ShapesAtBudgetMinusReserve verifies that a
+// text one byte over the budget is shaped at budget-reserve so text+reserve
+// fits within the budget (plus the uncounted truncation footer).
+func TestShapeReserving_OneByteOver_ShapesAtBudgetMinusReserve(t *testing.T) {
+	var sb strings.Builder
+	for i := 0; i < 200; i++ {
+		sb.WriteString("line of content\n")
+	}
+	text := sb.String()
+	budget, reserve := 1000, 100
+	// Exactly-fits boundary: trim the text to budget-reserve-1 is NOT what we
+	// want — the text must be over (budget-reserve) so the shape step fires.
+	if len(text)+reserve <= budget {
+		t.Fatalf("test setup broken: text should exceed budget-reserve (len %d, budget-reserve %d)", len(text), budget-reserve)
+	}
+	got := ShapeReserving(text, budget, reserve, "narrow with focus=")
+	if got == text {
+		t.Fatal("one-byte-over text must be shaped")
+	}
+	if !strings.Contains(got, truncationFooterPrefix) {
+		t.Fatal("shaped text must carry the truncation footer")
+	}
+	if !strings.Contains(got, "narrow with focus=") {
+		t.Fatal("shaped text must carry the continuation hint")
+	}
+	// The body portion before the truncation footer must stay within
+	// budget-reserve so the caller's reserve footer can follow it.
+	bodyLen := strings.Index(got, truncationFooterPrefix)
+	if bodyLen < 0 || bodyLen > budget-reserve {
+		t.Fatalf("body must stay within budget-reserve (%d), got body len %d", budget-reserve, bodyLen)
+	}
+}
+
+// TestShapeReserving_ReserveLargerThanBudget verifies that a reserve larger
+// than the budget clamps the target to MinBudget instead of going negative.
+func TestShapeReserving_ReserveLargerThanBudget(t *testing.T) {
+	text := strings.Repeat("x", 2000)
+	got := ShapeReserving(text, 400, 1000, "hint")
+	if !strings.Contains(got, truncationFooterPrefix) {
+		t.Fatal("over-budget text must be shaped even when reserve > budget")
+	}
+	// Body portion must not exceed MinBudget (the clamp floor).
+	bodyLen := strings.Index(got, truncationFooterPrefix)
+	if bodyLen > MinBudget {
+		t.Fatalf("body must not exceed MinBudget (%d), got %d", MinBudget, bodyLen)
+	}
+}
+
+// TestShapeReserving_BudgetBelowMinBudget verifies that a budget below
+// MinBudget is clamped (same as Shape) and the result is shaped.
+func TestShapeReserving_BudgetBelowMinBudget(t *testing.T) {
+	text := strings.Repeat("x", 2000)
+	got := ShapeReserving(text, 10, 5, "hint")
+	if !strings.Contains(got, truncationFooterPrefix) {
+		t.Fatal("text must be shaped even with budget below MinBudget")
+	}
+	if len(got) >= len(text) {
+		t.Fatal("shaped result must be shorter than the original")
 	}
 }

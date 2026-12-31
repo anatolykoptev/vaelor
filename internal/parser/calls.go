@@ -9,10 +9,13 @@ import (
 
 // CallSite represents a single function/method call extracted from source code.
 type CallSite struct {
-	Name     string // called function or method name
-	Receiver string // qualifier for method calls (e.g. "fmt" in "fmt.Println"), empty for plain calls
-	Line     uint32 // 1-based line number
-	File     string // absolute file path
+	// ReceiverModule is the module for a Python import alias or builtin literal.
+	// Keep Receiver as written for displays and source lookups.
+	ReceiverModule string
+	Name           string // called function or method name
+	Receiver       string // qualifier for method calls (e.g. "fmt" in "fmt.Println"), empty for plain calls
+	Line           uint32 // 1-based line number
+	File           string // absolute file path
 	// IsArgRef is true when this site comes from a heuristic argument-position
 	// or struct-literal-value capture (e.g. `Register("x", handler)` —
 	// `handler`). Most of these are plain values, not function references, so
@@ -40,7 +43,7 @@ type CallSite struct {
 // garbled error-recovery edge. Handlers that do not implement it are unaffected
 // (they keep the raw CallsQuery path).
 type scriptCallSource interface {
-	ScriptCalls(path string, src []byte, opts ParseOpts) []CallSite
+	ScriptCalls(path string, src []byte, opts ParseOpts) ([]CallSite, error)
 }
 
 // markupCallSource is implemented by preprocessor-language handlers (Astro,
@@ -51,7 +54,7 @@ type scriptCallSource interface {
 // that do not implement it are unaffected. Invoked independently of CallsQuery, so
 // a future markup-only handler with a nil CallsQuery still contributes markup calls.
 type markupCallSource interface {
-	MarkupCalls(path string, src []byte, opts ParseOpts) []CallSite
+	MarkupCalls(path string, src []byte, opts ParseOpts) ([]CallSite, error)
 }
 
 // ExtractCalls parses a source file and returns all function/method call sites.
@@ -75,9 +78,13 @@ func ExtractCalls(path string, source []byte, opts ParseOpts) ([]CallSite, error
 		// Preprocessor handler: script-region calls only (clean, remapped). The
 		// raw CallsQuery is deliberately NOT run — it would surface garbled
 		// template calls that duplicate MarkupCalls below.
-		calls = append(calls, sc.ScriptCalls(path, source, opts)...)
+		scCalls, err := sc.ScriptCalls(path, source, opts)
+		if err != nil {
+			return nil, err
+		}
+		calls = append(calls, scCalls...)
 	} else if caps := handler.Capabilities(); caps.CallsQuery != nil {
-		root, closeTree, err := parseTree(caps.SitterLanguage, source, opts.Parser)
+		root, closeTree, err := parseTree(opts.Ctx, caps.SitterLanguage, source, opts.Parser)
 		if err != nil {
 			return nil, err
 		}
@@ -89,7 +96,18 @@ func ExtractCalls(path string, source []byte, opts ParseOpts) ([]CallSite, error
 	// Template-body calls (Astro, Svelte). For scriptCallSource handlers this is
 	// the SOLE producer of the template region — no duplicate, no garbled edge.
 	if mc, ok := handler.(markupCallSource); ok {
-		calls = append(calls, mc.MarkupCalls(path, source, opts)...)
+		mcCalls, err := mc.MarkupCalls(path, source, opts)
+		if err != nil {
+			return nil, err
+		}
+		calls = append(calls, mcCalls...)
+	}
+
+	// A cancelled ctx during the script/markup helpers: they swallow parse errors
+	// as nil (the historical contract for non-cancellation errors), so surface the
+	// cancellation here instead of returning a partial result as complete.
+	if opts.Ctx != nil && opts.Ctx.Err() != nil {
+		return nil, opts.Ctx.Err()
 	}
 
 	return calls, nil
@@ -100,6 +118,11 @@ func runCallQuery(q *sitter.Query, root *sitter.Node, source []byte, path string
 	defer qc.Close()
 	qc.Exec(q, root)
 
+	var aliases map[string]string
+	python := filepath.Ext(path) == ".py"
+	if python {
+		aliases = pythonModuleAliases(root, source)
+	}
 	var calls []CallSite
 	for {
 		match, ok := qc.NextMatch()
@@ -118,11 +141,17 @@ func runCallQuery(q *sitter.Query, root *sitter.Node, source []byte, path string
 					File: path,
 				})
 			case captureCallMethod:
+				recv := extractCallReceiver(node, source)
+				var module string
+				if python {
+					module = pythonReceiverModule(node, source, aliases)
+				}
 				calls = append(calls, CallSite{
-					Name:     node.Content(source),
-					Receiver: extractCallReceiver(node, source),
-					Line:     node.StartPoint().Row + 1,
-					File:     path,
+					Name:           node.Content(source),
+					Receiver:       recv,
+					ReceiverModule: module,
+					Line:           node.StartPoint().Row + 1,
+					File:           path,
 				})
 			case captureCallArgRef:
 				calls = append(calls, CallSite{

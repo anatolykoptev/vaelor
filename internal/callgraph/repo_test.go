@@ -21,7 +21,7 @@ import (
 	"github.com/anatolykoptev/vaelor/internal/goanalysis"
 	"github.com/anatolykoptev/vaelor/internal/ingest"
 	"github.com/anatolykoptev/vaelor/internal/parser"
-	sciplib "github.com/sourcegraph/scip/bindings/go/scip"
+	sciplib "github.com/scip-code/scip/bindings/go/scip"
 )
 
 func TestTraceRepo_Integration(t *testing.T) {
@@ -171,6 +171,80 @@ func main() {
 	})
 	if !hasMainToUse {
 		t.Error("expected main->useGreeter edge")
+	}
+}
+
+// A stdlib interface reaches local methods both ways: a direct call becomes an
+// edge to the implementer, a value handed to stdlib code marks its method
+// externally callable without inventing an edge.
+//
+// Mutation that must turn it RED: drop the ExternalMethods assignment in
+// enrichWithGoTypes.
+func TestBuildFromRepo_StdlibInterface(t *testing.T) {
+	oldBudget := syncLoadBudget
+	syncLoadBudget = 2 * time.Minute
+	t.Cleanup(func() { syncLoadBudget = oldBudget })
+
+	dir := t.TempDir()
+	for name, src := range map[string]string{
+		"go.mod": "module example.com/std\n\ngo 1.22\n",
+		"main.go": `package main
+
+import (
+	"flag"
+	"io/fs"
+)
+
+type Mem struct{}
+
+func (Mem) Open(string) (fs.File, error) { return nil, nil }
+
+func open(f fs.FS) { _, _ = f.Open("x") }
+
+type Level struct{}
+
+func (*Level) String() string { return "" }
+
+func (*Level) Set(string) error { return nil }
+
+type Unused struct{}
+
+func (*Unused) String() string { return "" }
+
+func (*Unused) Set(string) error { return nil }
+
+func main() {
+	open(nil)
+	flag.Var(&Level{}, "level", "")
+}
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cg, err := BuildFromRepo(context.Background(), TraceRepoInput{Root: dir})
+	if err != nil {
+		t.Fatalf("BuildFromRepo: %v", err)
+	}
+	if !slices.ContainsFunc(cg.Edges, func(e CallEdge) bool {
+		return e.IsInterface && e.Caller != nil && e.Caller.Name == "open" && e.Callee != nil && e.Callee.Name == "Open"
+	}) {
+		t.Error("expected an interface edge open -> Mem.Open")
+	}
+
+	var set []*parser.Symbol
+	for _, m := range cg.ExternalMethods {
+		if m.Name == "Set" {
+			set = append(set, m)
+		}
+	}
+	if len(set) != 1 || !strings.Contains(set[0].Receiver, "Level") {
+		t.Fatalf("external Set methods = %v, want only Level.Set", set)
+	}
+	if slices.ContainsFunc(cg.Edges, func(e CallEdge) bool { return e.Callee == set[0] }) {
+		t.Error("handing a value to flag.Var must not create a call edge")
 	}
 }
 
@@ -1588,4 +1662,46 @@ func TestWarmGoTypesCache_Panic_RecordsFailed(t *testing.T) {
 	if phase != WarmFailed {
 		t.Fatalf("warmStatus = %v, want WarmFailed after panic", phase)
 	}
+}
+
+func TestLiveWorktreeEdits(t *testing.T) {
+	t.Setenv("VAELOR_LIVE_WORKTREE", "1")
+	root := t.TempDir()
+	file := filepath.Join(root, "sample.py")
+	write := func(path, name string) {
+		t.Helper()
+		// Editing beyond the content-hash prefix must also invalidate the graph.
+		src := strings.Repeat("# comment\n", 500) + "def " + name + "():\n    pass\n"
+		if err := os.WriteFile(path, []byte(src), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	load := func(name string, found bool) {
+		t.Helper()
+		g, err := BuildFromRepo(t.Context(), TraceRepoInput{Root: root})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (len(FindSymbols(g.Symbols, name)) > 0) != found {
+			t.Errorf("%s: want found=%v", name, found)
+		}
+	}
+	write(file, "original")
+	load("original", true)
+	if !ReadyForBuild(TraceRepoInput{Root: root}) {
+		t.Error("review gate did not recognize the cached live graph")
+	}
+	write(file, "replaced")
+	if ReadyForBuild(TraceRepoInput{Root: root}) {
+		t.Error("review gate accepted a graph from before the edit")
+	}
+	load("original", false)
+	load("replaced", true)
+	extra := filepath.Join(root, "extra.py")
+	write(extra, "added")
+	load("added", true)
+	if err := os.Remove(extra); err != nil {
+		t.Fatal(err)
+	}
+	load("added", false)
 }

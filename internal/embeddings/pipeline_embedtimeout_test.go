@@ -15,7 +15,7 @@ package embeddings
 //
 //   Fix2_PartialAbortCounter: a 3-chunk repo (3×100 symbols) has its 2nd-chunk
 //   embed call return HTTP 500. WITHOUT Fix 2 embedChunks returns error immediately
-//   after chunk 1 succeeds, but gocode_index_partial_abort_total is never bumped
+//   after chunk 1 succeeds, but vaelor_index_partial_abort_total is never bumped
 //   because the counter doesn't exist yet. The test asserts the counter increments
 //   AND that rows_written > 0 (chunk 1 committed) AND SHA was NOT advanced (Bug #1
 //   invariant). Reverting Fix 2 (removing the counter bump) makes the counter assert fail.
@@ -23,7 +23,7 @@ package embeddings
 //   Fix3_ToolLabel: IndexRepoAsyncWithTool("semantic_search", ...) is called while
 //   the embed server hangs. The context is bounded (INDEX_BUDGET). When it fires,
 //   RecordIndexCancelled is called with tool="semantic_search", not "unknown".
-//   The test reads gocode_index_cancelled_total{tool="semantic_search",...} directly
+//   The test reads vaelor_index_cancelled_total{tool="semantic_search",...} directly
 //   and asserts it incremented. Reverting Fix 3 (keeping "unknown") makes the
 //   semantic_search label delta stay 0.
 //
@@ -87,7 +87,7 @@ func TestFix1_EmbedClientHonorsHTTPTimeout(t *testing.T) {
 // --- Fix 2: partial-abort counter + chunk progress log ---
 
 // TestFix2_PartialAbortCounter_BumpsOnChunkFailure asserts that when embedChunks
-// fails mid-run (chunk 1 succeeds, chunk 2 errors), gocode_index_partial_abort_total
+// fails mid-run (chunk 1 succeeds, chunk 2 errors), vaelor_index_partial_abort_total
 // is incremented, and SHA is NOT advanced.
 //
 // Contract note (orphan-prevention fix): this is a FIRST-INDEX scenario (no prior
@@ -107,8 +107,8 @@ func TestFix1_EmbedClientHonorsHTTPTimeout(t *testing.T) {
 //  3. SHA NOT advanced: Bug #1 invariant — partial failure must not advance SHA.
 func TestFix2_PartialAbortCounter_BumpsOnChunkFailure(t *testing.T) {
 	// Baseline counters before the test.
-	beforeAbort := sumCounterWithLabels(t, "gocode_index_partial_abort_total", nil)
-	beforePrevented := readCounter(t, "gocode_orphan_prevented_total")
+	beforeAbort := sumCounterWithLabels(t, "vaelor_index_partial_abort_total", nil)
+	beforePrevented := readCounter(t, "vaelor_orphan_prevented_total")
 
 	const repo = "test/fix2-partial-abort"
 
@@ -153,9 +153,9 @@ func TestFix2_PartialAbortCounter_BumpsOnChunkFailure(t *testing.T) {
 	require.Error(t, indexErr, "IndexRepo must return error when a chunk fails")
 
 	// Assertion 1: partial abort counter incremented.
-	afterAbort := sumCounterWithLabels(t, "gocode_index_partial_abort_total", nil)
+	afterAbort := sumCounterWithLabels(t, "vaelor_index_partial_abort_total", nil)
 	assert.Greater(t, afterAbort, beforeAbort,
-		"gocode_index_partial_abort_total must increment on partial abort (Fix 2)")
+		"vaelor_index_partial_abort_total must increment on partial abort (Fix 2)")
 
 	// Assertion 2: first-index compensate rolled back the chunk-1 rows (orphan
 	// prevented). Revert the compensate and this flips to count>0 → RED.
@@ -165,9 +165,9 @@ func TestFix2_PartialAbortCounter_BumpsOnChunkFailure(t *testing.T) {
 		"first-index partial-abort rows must be rolled back (orphan prevented), not left behind")
 
 	// Observability: the orphan-prevented counter must also increment.
-	afterPrevented := readCounter(t, "gocode_orphan_prevented_total")
+	afterPrevented := readCounter(t, "vaelor_orphan_prevented_total")
 	assert.Greater(t, afterPrevented, beforePrevented,
-		"gocode_orphan_prevented_total must increment when the first-index compensate fires")
+		"vaelor_orphan_prevented_total must increment when the first-index compensate fires")
 
 	// Assertion 3: SHA NOT advanced (Bug #1 invariant: partial failure ≠ full success).
 	sha, shaErr := store.GetRepoState(ctx, repo)
@@ -187,7 +187,7 @@ func TestFix2_PartialAbortCounter_BumpsOnChunkFailure(t *testing.T) {
 // The semantic_search label delta stays 0, and assert.Greater fails.
 func TestFix3_IndexRepoAsyncWithTool_ToolLabelOnCancel(t *testing.T) {
 	const tool = "semantic_search"
-	beforeLabel := sumCounterWithLabels(t, "gocode_index_cancelled_total",
+	beforeLabel := sumCounterWithLabels(t, "vaelor_index_cancelled_total",
 		map[string]string{"tool": tool})
 
 	// unblock is closed explicitly after the goroutine exits and before srv.Close()
@@ -255,10 +255,10 @@ func TestFix3_IndexRepoAsyncWithTool_ToolLabelOnCancel(t *testing.T) {
 	assert.False(t, p.IsIndexing(repo),
 		"IndexRepoAsyncWithTool goroutine must exit after budget expires")
 
-	afterLabel := sumCounterWithLabels(t, "gocode_index_cancelled_total",
+	afterLabel := sumCounterWithLabels(t, "vaelor_index_cancelled_total",
 		map[string]string{"tool": tool})
 	assert.Greater(t, afterLabel, beforeLabel,
-		"gocode_index_cancelled_total{tool=%q} must increment (Fix 3: real tool label, not unknown)",
+		"vaelor_index_cancelled_total{tool=%q} must increment (Fix 3: real tool label, not unknown)",
 		tool)
 }
 

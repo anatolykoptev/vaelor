@@ -223,10 +223,10 @@ func TestGraphSubArmCommunity_NoHitsWhenSeedHasNoCommunity(t *testing.T) {
 //	"GenericWrite"— name=GenericWrite, file=internal/util/writer.go,         pagerank=1.0
 //	"SeedFunc"    — name=SeedFunc,    file=internal/embeddings/seed.go,      pagerank=0.7
 //
-// "DomainFunc" and "SeedFunc" match the keyword "embed" via their file path.
-// "GenericWrite" does NOT match "embed" in either name or file — it is the
-// high-pagerank generic infrastructure that the old code would have returned
-// (it has the highest pagerank but is NOT query-relevant).
+// "DomainFunc" and "SeedFunc" match the keyword "embed" via their file path
+// and become personalization seeds. "GenericWrite" is isolated from them, so
+// its higher stored pagerank cannot give it query-local PPR mass. DummyCaller
+// and DummyCallee create an unrelated CALLS component so the edge label exists.
 func seedPageRankGraph(t *testing.T, pool *pgxpool.Pool) (graphName string, cleanup func()) {
 	t.Helper()
 	graphName = fmt.Sprintf("test_pagerank_%d", os.Getpid())
@@ -263,15 +263,27 @@ func seedPageRankGraph(t *testing.T, pool *pgxpool.Pool) (graphName string, clea
 		{"DomainFunc", "internal/embeddings/pipeline.go", "0.9"},
 		{"GenericWrite", "internal/util/writer.go", "1.0"},
 		{"SeedFunc", "internal/embeddings/seed.go", "0.7"},
+		{"DummyCaller", "internal/dummy/caller.go", "0.0"},
+		{"DummyCallee", "internal/dummy/callee.go", "0.0"},
 	}
 	for _, v := range vertices {
 		q := fmt.Sprintf(
-			`SELECT * FROM cypher('%s', $$ CREATE (:Symbol {name: '%s', file: '%s', pagerank: %s}) $$) AS (v agtype)`,
+			`SELECT * FROM cypher('%s', $$ CREATE (:Symbol {name: '%s', file: '%s', kind: 'function', pagerank: %s}) $$) AS (v agtype)`,
 			graphName, v.name, v.file, v.pagerank,
 		)
 		if _, err := conn.Exec(ctx, q); err != nil {
 			t.Fatalf("insert vertex %s: %v", v.name, err)
 		}
+	}
+	// Create one unrelated CALLS edge so the edge label exists even in databases
+	// where MATCH against an absent label is an error. The dummy component is
+	// unreachable from the query seeds and must not affect the assertions.
+	edgeQ := fmt.Sprintf(
+		`SELECT * FROM cypher('%s', $$ MATCH (a:Symbol {name: 'DummyCaller', file: 'internal/dummy/caller.go'}), (b:Symbol {name: 'DummyCallee', file: 'internal/dummy/callee.go'}) CREATE (a)-[:CALLS]->(b) $$) AS (v agtype)`,
+		graphName,
+	)
+	if _, err := conn.Exec(ctx, edgeQ); err != nil {
+		t.Fatalf("insert dummy CALLS edge: %v", err)
 	}
 
 	cleanup = func() {
@@ -287,28 +299,12 @@ func seedPageRankGraph(t *testing.T, pool *pgxpool.Pool) (graphName string, clea
 	return graphName, cleanup
 }
 
-// TestGraphSubArmPageRank_ReturnsRelevantSymbolsByPageRank is the primary RED→GREEN
-// test for the pagerank sub-arm bug fix.
-//
-// The bug (INVERTED LOGIC): the old implementation took the global top-200 PageRank
-// symbols and filtered by name-substring. Top PageRank symbols are generic infra
-// (Write, Error, Close) — their names never overlap with domain keywords (embed, rrf,
-// gate, fusion). Result: 0 hits on every query.
-//
-// The fix: query AGE for symbols whose name OR file contains the keyword, ordered by
-// pagerank DESC. "Important among relevant" instead of "relevant among important".
-//
-// Falsification contract: the test seeds a graph where "DomainFunc"
-// (file=internal/embeddings/pipeline.go, pagerank=0.9) matches keyword "embed" via
-// its file path, while "GenericWrite" (pagerank=1.0) does NOT match.
-//
-// OLD CODE: would filter a prSignals batch that contains only GenericWrite
-// (highest PR), "embed" not in "GenericWrite" → 0 hits. The test demonstrates
-// this by running the old logic inline (see OldCodeBehavior sub-test).
-//
-// NEW CODE: the AGE query finds DomainFunc (file matches "embed"), ordered by PR
-// → 1 hit. The fix turns 0 into >0.
-func TestGraphSubArmPageRank_ReturnsRelevantSymbolsByPageRank(t *testing.T) {
+// TestGraphSubArmPageRank_ReturnsSeededSymbolsByPPR verifies the live-AGE path:
+// symbols whose file matches the query become personalization seeds and are
+// returned, while an isolated non-seeded symbol receives no PPR mass even when
+// its index-time pagerank is higher. The dummy CALLS component only ensures the
+// edge label exists; it is unreachable from the seeds.
+func TestGraphSubArmPageRank_ReturnsSeededSymbolsByPPR(t *testing.T) {
 	pool := testPoolPR(t)
 	graphName, cleanup := seedPageRankGraph(t, pool)
 	defer cleanup()
@@ -327,9 +323,7 @@ func TestGraphSubArmPageRank_ReturnsRelevantSymbolsByPageRank(t *testing.T) {
 		hits := exp.graphSubArmPageRank(context.Background(), graphName, queryTerms, seen, limit)
 
 		if len(hits) == 0 {
-			t.Fatal("graphSubArmPageRank returned 0 hits; expected DomainFunc (file matches 'embed'). " +
-				"If the old in-memory filter logic was restored, it would miss DomainFunc because " +
-				"'embeddings' is not in the top-200 global-PR batch (only Write, Error, etc. are).")
+			t.Fatal("graphSubArmPageRank returned 0 hits; expected DomainFunc (file matches 'embed' and becomes a PPR seed)")
 		}
 
 		// DomainFunc must be present (file=internal/embeddings/pipeline.go matches "embed").
@@ -338,9 +332,10 @@ func TestGraphSubArmPageRank_ReturnsRelevantSymbolsByPageRank(t *testing.T) {
 			if h.SymbolName == "DomainFunc" {
 				foundDomain = true
 			}
-			// GenericWrite must NOT appear — its name and file don't contain "embed".
+			// GenericWrite is isolated from every seed, so it receives zero PPR mass
+			// despite having the highest stored unpersonalized pagerank.
 			if h.SymbolName == "GenericWrite" {
-				t.Errorf("GenericWrite must not appear (file=internal/util/writer.go, no 'embed'); got it in hits: %+v", hits)
+				t.Errorf("isolated GenericWrite must not receive PPR mass; got it in hits: %+v", hits)
 			}
 			// SeedFunc was pre-seeded in seen → must be deduped.
 			if h.SymbolName == "SeedFunc" {
@@ -410,9 +405,10 @@ func TestGraphSubArmPageRank_FileMatchWorks(t *testing.T) {
 	}
 }
 
-// TestGraphSubArmPageRank_ResultsOrderedByPageRankDesc verifies that the returned
-// hits are ordered by pagerank descending (highest-pagerank symbol first).
-func TestGraphSubArmPageRank_ResultsOrderedByPageRankDesc(t *testing.T) {
+// TestGraphSubArmPageRank_SeedTieBreakUsesStaticPageRank verifies deterministic
+// ordering when two equally reachable seeds receive identical PPR mass: the
+// stored structural pagerank breaks the tie.
+func TestGraphSubArmPageRank_SeedTieBreakUsesStaticPageRank(t *testing.T) {
 	pool := testPoolPR(t)
 	graphName, cleanup := seedPageRankGraph(t, pool)
 	defer cleanup()
@@ -468,57 +464,45 @@ func TestGraphSubArmPageRank_EmptyQueryTerms(t *testing.T) {
 	}
 }
 
-// TestGraphSubArmPageRank_InjectionSafe verifies that malicious keywords do not
-// break the Cypher query or mutate the graph. There are two layers of protection:
-//
-//  1. lextoken.KeywordTokenize (upstream) reduces query terms to [a-z0-9]+ —
-//     the primary production guard (any quote/backslash/semicolon is stripped
-//     before terms reach graphSubArmPageRank).
-//  2. escapeCypherName (defense-in-depth) correctly escapes backslash then
-//     single-quote in the literal-quote/backslash class.
-//
-// This test pins BOTH layers so that a future refactor that feeds un-tokenized
-// terms to graphSubArmPageRank must fail a test.
-func TestGraphSubArmPageRank_InjectionSafe(t *testing.T) {
-	pool := testPoolPR(t)
-	graphName, cleanup := seedPageRankGraph(t, pool)
-	defer cleanup()
+// TestGraphSubArmPageRank_SpecialCharacterTermsAreData verifies that quote and
+// backslash characters in query terms are matched as in-memory data. The PPR
+// adjacency query has no keyword interpolation, so these characters cannot
+// alter the Cypher shape.
+func TestGraphSubArmPageRank_SpecialCharacterTermsAreData(t *testing.T) {
+	t.Parallel()
 
-	exp := NewExpander(pool)
+	rows := [][]string{
+		{"O'Brien", "special.go", "function", "null", "null", "0.1"},
+		{`slash\\name`, "special.go", "function", "null", "null", "0.1"},
+	}
+	exp := &Expander{execCypherFn: func(_ context.Context, _, _, _ string) [][]string {
+		return rows
+	}}
 
-	t.Run("quote_payloads", func(t *testing.T) {
-		// Single-quote and classic SQL-injection payloads.
-		malicious := []string{"O'Brien", "'; DROP GRAPH test--"}
-		hits := exp.graphSubArmPageRank(context.Background(), graphName, malicious, make(map[string]bool), 10)
-		_ = hits // 0 or nil — either correct; important: no panic, no graph drop
-
-		probe := exp.execCypherN(context.Background(), graphName,
-			`MATCH (s:Symbol) RETURN s.name, s.file LIMIT 1`, "name agtype, file agtype")
-		if len(probe) == 0 {
-			t.Error("graph destroyed after quote injection — escapeCypherName failed")
+	for _, tc := range []struct {
+		term   string
+		symbol string
+	}{
+		{"o'brien", "O'Brien"},
+		{`slash\\name`, `slash\\name`},
+	} {
+		hits := exp.graphSubArmPageRank(context.Background(), "g", []string{tc.term}, make(map[string]bool), 10)
+		found := false
+		for _, hit := range hits {
+			if hit.SymbolName == tc.symbol {
+				found = true
+			}
 		}
-	})
-
-	t.Run("backslash_payloads", func(t *testing.T) {
-		// A trailing backslash breaks unescaped Cypher: CONTAINS 'foo\' is
-		// an unterminated string. escapeCypherName must escape \ → \\ first.
-		backslashPayloads := []string{`foo\`, `\`, `a\'b`}
-		hits := exp.graphSubArmPageRank(context.Background(), graphName, backslashPayloads, make(map[string]bool), 10)
-		_ = hits // 0 or nil — either correct
-
-		probe := exp.execCypherN(context.Background(), graphName,
-			`MATCH (s:Symbol) RETURN s.name, s.file LIMIT 1`, "name agtype, file agtype")
-		if len(probe) == 0 {
-			t.Error("graph destroyed after backslash injection — escapeCypherName backslash-escape failed")
+		if !found {
+			t.Errorf("term %q did not seed/match symbol %q as data; hits=%+v", tc.term, tc.symbol, hits)
 		}
-	})
+	}
 }
 
 // TestKeywordTokenize_StripsMaliciousChars is the regression lock for the
-// PRIMARY production injection guard. lextoken.KeywordTokenize must reduce any
-// input — including quotes, backslashes, semicolons, spaces, and unicode — to
-// pure [a-z0-9]+ tokens. If this test goes RED, a future change to the tokenizer
-// has opened a path for un-sanitized terms to reach Cypher.
+// tokenizer safety invariant used by Cypher-constructing arms. lextoken.KeywordTokenize
+// must reduce any input — including quotes, backslashes, semicolons, spaces, and
+// unicode — to pure [a-z0-9]+ tokens.
 func TestKeywordTokenize_StripsMaliciousChars(t *testing.T) {
 	cases := []struct {
 		input string

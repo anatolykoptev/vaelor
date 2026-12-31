@@ -3,7 +3,7 @@
 # The runtime image includes git for repository cloning operations.
 
 # ── Stage 1: Builder ─────────────────────────────────────────────────────────
-FROM golang:1.26.6-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 
 # Install C toolchain for CGO (tree-sitter grammars are C libraries).
 RUN apk add --no-cache gcc musl-dev git
@@ -18,7 +18,7 @@ ARG VERSION=dev
 
 # OXPULSE_GIT_SHA is injected by dozor on every compose build
 # (internal/deploy/queue_steps.go, unconditional). Without this ARG Docker
-# discards the provenance at the image boundary and gocode_build_info reports
+# discards the provenance at the image boundary and vaelor_build_info reports
 # git_sha="unknown". The "OXPULSE_" prefix is the legacy fleet-wide name for
 # any dozor-built service — renaming would break every existing consumer.
 # Routed into a dedicated main.buildSHA var (NOT main.version, which means the
@@ -34,7 +34,7 @@ RUN CGO_ENABLED=1 go build -mod=vendor \
 	-o vaelor ./cmd/vaelor
 
 # ── Stage 2: Runtime ─────────────────────────────────────────────────────────
-FROM golang:1.26.6-alpine
+FROM golang:1.27.5-alpine
 
 # ca-certificates: HTTPS to GitHub API and LLM proxy.
 # git: shallow cloning of repositories for analysis.
@@ -60,13 +60,13 @@ RUN apk add --no-cache ca-certificates git tzdata nodejs npm rust cargo rust-ana
 #   - scip-ruby    : upstream ships only x86_64-linux + arm64-darwin (no linux/aarch64).
 #   - scip-clang   : upstream ships only x86_64-linux + arm64-darwin (no linux/aarch64).
 #   - scip-dotnet  : upstream distributes only as a Docker image (no release asset binaries).
-ARG SCIP_JAVA_VERSION=v0.12.3
-ARG SCIP_JAVA_SHA256=2d4d8a31333dfa0daf3aa0381a51de465e40b0dac5622e49363786a65f743f34
+ARG SCIP_JAVA_VERSION=v0.14.2
+ARG SCIP_JAVA_SHA256=6620a8f2af822ccfa23fbf8a852560edd05c3834dc8cf779ca507abce71586dc
 
 RUN npm install -g @sourcegraph/scip-typescript @sourcegraph/scip-python && \
     npm cache clean --force && \
     curl -fsSL --retry 3 --retry-delay 5 \
-        "https://github.com/sourcegraph/scip-java/releases/download/${SCIP_JAVA_VERSION}/scip-java-${SCIP_JAVA_VERSION}" \
+        "https://github.com/scip-code/scip-java/releases/download/${SCIP_JAVA_VERSION}/scip-java-${SCIP_JAVA_VERSION}" \
         -o /usr/local/bin/scip-java && \
     echo "${SCIP_JAVA_SHA256}  /usr/local/bin/scip-java" | sha256sum -c - && \
     chmod +x /usr/local/bin/scip-java

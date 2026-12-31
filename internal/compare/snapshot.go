@@ -124,7 +124,7 @@ func parseSnapshotFiles(ctx context.Context, files []*ingest.File, parseCache *c
 				if ctx.Err() != nil {
 					return
 				}
-				results[idx] = parseSnapshotFile(files[idx], parseCache, ps)
+				results[idx] = parseSnapshotFile(ctx, files[idx], parseCache, ps)
 			}
 		}()
 	}
@@ -140,7 +140,7 @@ const (
 
 // parseSnapshotFile reads and parses a single file. Failures are non-fatal:
 // the result field remains nil and lines is zero.
-func parseSnapshotFile(file *ingest.File, parseCache *cache.ParseCache, ps *sitter.Parser) snapshotParseResult {
+func parseSnapshotFile(ctx context.Context, file *ingest.File, parseCache *cache.ParseCache, ps *sitter.Parser) snapshotParseResult {
 	modTime := file.ModTime.UnixNano()
 
 	if parseCache != nil {
@@ -160,6 +160,7 @@ func parseSnapshotFile(file *ingest.File, parseCache *cache.ParseCache, ps *sitt
 		IncludeBody:     snapshotIncludeBody,
 		IncludeImports:  true,
 		IncludeTypeRels: snapshotIncludeTypeRels,
+		Ctx:             ctx,
 	})
 	if err != nil {
 		return snapshotParseResult{file: file, lines: goutil.CountLines(source)}

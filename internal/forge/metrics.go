@@ -3,6 +3,7 @@ package forge
 import (
 	"strings"
 
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/anatolykoptev/vaelor/internal/slugparse"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -18,8 +19,9 @@ import (
 // Cardinality: ~15 endpoint × ~11 status × 4 auth_mode ≈ 660 series.
 var githubAPICallsTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_github_api_calls_total",
-		Help: "GitHub API calls by endpoint, HTTP status, and auth mode. Bounded enums only.",
+		Namespace: metricsns.Namespace,
+		Name:      "github_api_calls_total",
+		Help:      "GitHub API calls by endpoint, HTTP status, and auth mode. Bounded enums only.",
 	},
 	[]string{"endpoint", "status", "auth_mode"},
 )
@@ -33,8 +35,9 @@ var githubAPICallsTotal = promauto.NewCounterVec(
 // Cardinality: 3 × 3 = 9 series.
 var forgeResolveTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_forge_resolve_total",
-		Help: "ExtractSlug invocations by forge (github, gitlab, unknown) and outcome (success, invalid_form, reject_unknown_host).",
+		Namespace: metricsns.Namespace,
+		Name:      "forge_resolve_total",
+		Help:      "ExtractSlug invocations by forge (github, gitlab, unknown) and outcome (success, invalid_form, reject_unknown_host).",
 	},
 	[]string{"forge", "outcome"},
 )
@@ -89,8 +92,9 @@ func resolveOutcome(input string) string {
 // sustained rate signals an expiring token + failing refresh → 401 cascade.
 var githubAppStaleTokenServedTotal = promauto.NewCounter(
 	prometheus.CounterOpts{
-		Name: "gocode_github_app_stale_token_served_total",
-		Help: "GitHub App installation tokens served stale from cache after a refresh failure (401-cascade risk, #598).",
+		Namespace: metricsns.Namespace,
+		Name:      "github_app_stale_token_served_total",
+		Help:      "GitHub App installation tokens served stale from cache after a refresh failure (401-cascade risk, #598).",
 	},
 )
 
@@ -98,11 +102,12 @@ var githubAppStaleTokenServedTotal = promauto.NewCounter(
 // (app | pat | none), value 1 for the active mode and 0 for the others.
 // Published once at forge construction (production api.github.com base only)
 // so the operator can see which auth mode is live without issuing a request.
-// Mirrors the gocode_keyword_arm_active pattern.
+// Mirrors the vaelor_keyword_arm_active pattern.
 var githubAuthMode = promauto.NewGaugeVec(
 	prometheus.GaugeOpts{
-		Name: "gocode_github_auth_mode",
-		Help: "Active GitHub auth mode (1 = active). app = GitHub App installation tokens, pat = static PAT, none = unauthenticated (60 req/h).",
+		Namespace: metricsns.Namespace,
+		Name:      "github_auth_mode",
+		Help:      "Active GitHub auth mode (1 = active). app = GitHub App installation tokens, pat = static PAT, none = unauthenticated (60 req/h).",
 	},
 	[]string{"mode"},
 )

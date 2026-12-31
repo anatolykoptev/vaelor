@@ -1,11 +1,21 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/anatolykoptev/vaelor/internal/analyze"
+	"github.com/anatolykoptev/vaelor/internal/callgraph"
+	"github.com/anatolykoptev/vaelor/internal/mcpmeta"
 	"github.com/anatolykoptev/vaelor/internal/review"
 )
 
@@ -24,6 +34,20 @@ func buildLargeImpacted(n int) []review.ImpactedSymbol {
 		}
 	}
 	return out
+}
+
+// TestBuildDeltaXML_NoWarningsOmitsElement keeps the warm path byte-identical:
+// an empty warnings channel must not materialize even an empty <warnings>
+// element in review XML.
+func TestBuildDeltaXML_NoWarningsOmitsElement(t *testing.T) {
+	resp := buildDeltaXML(&review.DeltaResult{})
+	data, err := xml.Marshal(resp)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(data), "<warnings") {
+		t.Fatalf("warm path must omit warnings element, got: %s", firstN(string(data), 300))
+	}
 }
 
 // TestCapImpactedSymbols_DefaultCapsTo50WithHonestMarker builds a 300-entry
@@ -209,4 +233,391 @@ func firstN(s string, n int) string {
 		return s
 	}
 	return s[:n] + "..."
+}
+
+func deltaGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := review.GitExec(t.Context(), dir, args...)
+	if err != nil {
+		t.Fatalf("git %v: %v", args, err)
+	}
+	return strings.TrimSpace(out)
+}
+
+func commitDeltaFile(t *testing.T, dir, name, src string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deltaGit(t, dir, "add", ".")
+	deltaGit(t, dir, "commit", "-m", "add "+name)
+}
+
+// oxredFixture is a v0.2.13 report for main..feature, plus free-text fields
+// that must never reach the response.
+func oxredFixture(t *testing.T, dir string) map[string]any {
+	t.Helper()
+	return map[string]any{
+		"tool": "oxred", "repo": dir,
+		"base_ref":   deltaGit(t, dir, "rev-parse", "main"),
+		"merge_base": deltaGit(t, dir, "merge-base", "main", "feature"),
+		"head":       deltaGit(t, dir, "rev-parse", "feature"),
+		"verdict":    "PARTIAL", "exit_code": 11, "reason_class": "judged", "duration_s": 67, "sandbox": "on", "gates": "on",
+		"tests": []map[string]any{
+			{"id": ".::TestRed", "adapter": "go", "name": "TestRed", "unit": ".", "verdict": "RED", "decided_by": "revert"},
+			{"id": ".::TestFoo", "adapter": "go", "name": "TestFoo", "unit": ".", "verdict": "NOT_RED", "decided_by": "fine_revert", "output": "LEAK-output"},
+		},
+		"coverage":     map[string]any{"supported": true, "covered": 3, "total": 4, "reason": "LEAK-reason"},
+		"uncovered":    []map[string]any{{"file": "x.go", "lines": []int{70}}},
+		"line_mutants": map[string]any{"generated": 7, "tried": 7, "killed": 6, "survived": 1},
+		"findings":     []map[string]any{{"detector": "surviving_mutant", "file": "x.go", "line": 48, "text": "LEAK-mutant"}, {"detector": "other", "file": "LEAK-other", "line": 1}},
+		"command":      "LEAK-command",
+	}
+}
+
+func oxredJSON(t *testing.T, report map[string]any) string {
+	t.Helper()
+	data, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// reviewWithOxRed reviews main..feature through the production handler and the
+// wrapper's budget shaping.
+func reviewWithOxRed(t *testing.T, dir, report string) (string, xmlDeltaResponse) {
+	t.Helper()
+	orig := reviewDeltaBuildFromRepo
+	defer func() { reviewDeltaBuildFromRepo = orig }()
+	reviewDeltaBuildFromRepo = func(context.Context, callgraph.TraceRepoInput) (*callgraph.CallGraph, error) {
+		return &callgraph.CallGraph{Tier: "basic"}, nil
+	}
+	res, err := handleReviewDelta(t.Context(),
+		ReviewDeltaInput{Repo: dir, Base: "main", Head: "feature", OxRedReport: report}, analyze.Deps{}, nil, "")
+	if err != nil {
+		t.Fatalf("handleReviewDelta: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("tool error: %s", textContentOf(t, res))
+	}
+	applyBudgetAndTook(res, time.Millisecond, mcpmeta.Envelope{})
+	text := textContentOf(t, res)
+	return text, parseDelta(t, text)
+}
+
+func TestHandleReviewDelta_OxRedReport(t *testing.T) {
+	dir := deltaTestGitRepo(t)
+	plain, without := reviewWithOxRed(t, dir, "")
+	if strings.Contains(plain, "<oxred") {
+		t.Fatalf("no report was supplied, got: %s", plain)
+	}
+
+	report := oxredFixture(t, dir)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	report["repo"] = link
+	text, got := reviewWithOxRed(t, dir, oxredJSON(t, report))
+
+	if strings.Contains(text, "LEAK") {
+		t.Errorf("free text from the report leaked: %s", text)
+	}
+	if !reflect.DeepEqual(got.Risk, without.Risk) || !reflect.DeepEqual(got.Untested, without.Untested) ||
+		!reflect.DeepEqual(got.ChangedSymbols, without.ChangedSymbols) {
+		t.Error("the report changed the static review")
+	}
+	o := got.OxRed
+	if o == nil || o.Status != "available" {
+		t.Fatalf("report not available: %s", text)
+	}
+	if o.Verdict != "PARTIAL" || o.ReasonClass != "judged" || o.Source != "supplied" || o.Trust != "unverified" ||
+		o.Scope != "committed range only" || o.Sandbox != "on" || o.Gates != "on" || o.Duration == nil || *o.Duration != 67 {
+		t.Errorf("headline = %+v", o)
+	}
+	if o.Range.Comparison != "same" {
+		t.Errorf("range = %+v", o.Range)
+	}
+	wantFirst := xmlOxRedTest{Name: "TestFoo", Unit: ".", Adapter: "go", Verdict: "NOT_RED", DecidedBy: "fine_revert"}
+	if o.Tests.Total != 2 || o.Tests.Red != 1 || o.Tests.NotRed != 1 || o.Tests.Tests[0] != wantFirst {
+		t.Errorf("tests = %+v", o.Tests)
+	}
+	if c := o.Coverage; !c.Supported || !c.Incomplete || c.Covered == nil || *c.Covered != 3 || *c.Total != 4 {
+		t.Errorf("coverage = %+v", c)
+	}
+	if o.Uncovered.TotalLines != 1 || o.Uncovered.Files[0].Path != "x.go" || o.Uncovered.Files[0].Lines != "70" {
+		t.Errorf("uncovered = %+v", o.Uncovered)
+	}
+	if !slices.Equal(o.Mutants.Locations, []xmlSurvivor{{Path: "x.go", Line: 48}}) {
+		t.Errorf("survivor locations = %v", o.Mutants.Locations)
+	}
+	if o.Mutants.Killed != 6 || o.Mutants.Survived != 1 {
+		t.Errorf("mutants = %+v", o.Mutants)
+	}
+}
+
+func TestHandleReviewDelta_OxRedEquivalence(t *testing.T) {
+	dir := deltaTestGitRepo(t)
+	report := oxredFixture(t, dir)
+	report["line_mutants"] = map[string]int{"generated": 3, "tried": 3, "survived": 3}
+	report["findings"] = []map[string]any{
+		{"detector": "surviving_mutant", "file": "x.go", "line": 4, "equivalence": "candidate", "equivalence_reason": "single_group"},
+		{"detector": "surviving_mutant", "file": "x.go", "line": 6, "equivalence": "equivalent", "equivalence_reason": "LEAK raw data"},
+		{"detector": "surviving_mutant", "file": "x.go", "line": 8, "equivalence": "LEAK", "equivalence_reason": "LEAK"},
+	}
+	text, got := reviewWithOxRed(t, dir, oxredJSON(t, report))
+	want := []xmlSurvivor{
+		{Path: "x.go", Line: 4, Equivalence: "candidate", Reason: "single_group"},
+		{Path: "x.go", Line: 6, Equivalence: "equivalent", Reason: "unrecognized"},
+		{Path: "x.go", Line: 8},
+	}
+	if strings.Contains(text, "LEAK") || got.OxRed == nil || got.OxRed.Mutants == nil || got.OxRed.Mutants.Survived != 3 || !slices.Equal(got.OxRed.Mutants.Locations, want) {
+		t.Fatalf("unexpected survivor evidence: %s", text)
+	}
+}
+
+func TestHandleReviewDelta_OxRedUnavailableKeepsReview(t *testing.T) {
+	dir := deltaTestGitRepo(t)
+	with := func(key string, value any) string {
+		report := oxredFixture(t, dir)
+		report[key] = value
+		return oxredJSON(t, report)
+	}
+	head := deltaGit(t, dir, "rev-parse", "feature")
+	for _, tc := range []struct{ name, report, reason string }{
+		{"path instead of text", filepath.Join(dir, "report.json"), "malformed"},
+		{"other tool", with("tool", "LEAK"), "not an OxRed report"},
+		{"unknown verdict", with("verdict", "LEAK"), "unrecognized verdict"},
+		{"verdict contradicts exit code", with("verdict", "RED"), "disagree"},
+		{"impossible coverage", with("coverage", map[string]any{"supported": true, "covered": 5, "total": 4}), "impossible"},
+		{"impossible mutation totals", with("line_mutants", map[string]any{"generated": 1, "tried": 1, "killed": 1, "survived": 1}), "impossible"},
+		{"too large", strings.Repeat(" ", maxOxRedReportBytes+1), "4 MiB"},
+		{"other repository", with("repo", t.TempDir()), "different repository"},
+		{"relative repository", with("repo", "."), "different repository"},
+		{"stale base", with("base_ref", head), "stale report: base_ref differ"},
+		{"stale merge base", with("merge_base", head), "stale report: merge_base differ"},
+		{"abbreviated head", with("head", head[:12]), "stale report: head differ"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text, got := reviewWithOxRed(t, dir, tc.report)
+			if got.OxRed == nil || got.OxRed.Status != "unavailable" || !strings.Contains(got.OxRed.Reason, tc.reason) {
+				t.Errorf("oxred = %+v, want unavailable: %s", got.OxRed, tc.reason)
+			}
+			if got.OxRed != nil && (got.OxRed.Verdict != "" || got.OxRed.Tests != nil) {
+				t.Errorf("an unavailable report still shows results: %+v", got.OxRed)
+			}
+			if strings.Contains(text, "LEAK") {
+				t.Errorf("report text leaked: %s", text)
+			}
+			if len(got.ChangedFiles) != 1 || len(got.ChangedSymbols) == 0 {
+				t.Errorf("static review lost: %s", text)
+			}
+		})
+	}
+}
+
+func TestAdaptOxRedReport_RejectsRemoteRepo(t *testing.T) {
+	dir := deltaTestGitRepo(t)
+	_, got := adaptOxRedReport(t.Context(),
+		ReviewDeltaInput{Repo: "owner/repo", Base: "main", Head: "feature", OxRedReport: oxredJSON(t, oxredFixture(t, dir))}, dir, nil)
+	if got == nil || got.Status != "unavailable" || !strings.Contains(got.Reason, "local checkout") {
+		t.Errorf("oxred = %+v", got)
+	}
+}
+
+func TestHandleReviewDelta_OxRedDivergentRange(t *testing.T) {
+	dir := deltaTestGitRepo(t)
+	commitDeltaFile(t, dir, "main_only.go", "package main\nfunc MainOnly() {}\n")
+
+	_, got := reviewWithOxRed(t, dir, oxredJSON(t, oxredFixture(t, dir)))
+	o := got.OxRed
+	if o == nil || o.Status != "available" {
+		t.Fatalf("oxred = %+v", o)
+	}
+	if o.Range.Comparison != "different" || o.Range.Note == "" || o.Range.Base == o.Range.MergeBase {
+		t.Errorf("range = %+v", o.Range)
+	}
+}
+
+func TestResolveOxRedRange(t *testing.T) {
+	dir := deltaTestGitRepo(t)
+	fork := deltaGit(t, dir, "rev-parse", "main")
+	commitDeltaFile(t, dir, "main_only.go", "package main\nfunc MainOnly() {}\n")
+	tip := deltaGit(t, dir, "rev-parse", "main")
+	feature := deltaGit(t, dir, "rev-parse", "feature")
+	deltaGit(t, dir, "tag", "-a", "v1", "-m", "v1", "feature")
+
+	for _, tc := range []struct{ name, base, head, wantBase, wantHead string }{
+		{"defaults", "", "", fork, tip},
+		{"divergent, annotated tag peeled", "main", "v1", tip, feature},
+	} {
+		base, head, mergeBase, err := resolveOxRedRange(t.Context(), dir, tc.base, tc.head)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if base != tc.wantBase || head != tc.wantHead || mergeBase != fork {
+			t.Errorf("%s: got %s %s %s", tc.name, base, head, mergeBase)
+		}
+	}
+	for _, bad := range []string{"--all", "-h", "missing", "main..feature", "main:main.go"} {
+		if _, _, _, err := resolveOxRedRange(t.Context(), dir, bad, "main"); err == nil {
+			t.Errorf("base %q must be rejected", bad)
+		}
+		if _, _, _, err := resolveOxRedRange(t.Context(), dir, "main", bad); err == nil {
+			t.Errorf("head %q must be rejected", bad)
+		}
+	}
+}
+
+// TestHandleReviewDelta_OxRedSurvivesCondensation reviews a diff too large to
+// list, with a report too large to list, and expects one valid document that
+// still states both true totals.
+func TestHandleReviewDelta_OxRedSurvivesCondensation(t *testing.T) {
+	const files, tests = 150, 500
+	for _, tc := range []struct {
+		name, testName string
+		wantShown      int
+	}{
+		{"ordinary names", "TestCase%03d", condensedOxRedTests},
+		{"names that expand when escaped", "%03d\n\x1b<&]]>" + strings.Repeat("\"", 200), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := deltaTestGitRepo(t)
+			deltaGit(t, dir, "checkout", "feature")
+			for i := range files {
+				src := fmt.Sprintf("package main\n\nfunc Generated%03d() {}\n", i)
+				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("generated_part_%03d.go", i)), []byte(src), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			commitDeltaFile(t, dir, "last.go", "package main\n")
+			deltaGit(t, dir, "checkout", "main")
+
+			report := oxredFixture(t, dir)
+			var cases, uncovered []map[string]any
+			for i := range tests {
+				name := fmt.Sprintf(tc.testName, i)
+				cases = append(cases, map[string]any{"name": name, "unit": name, "verdict": "NOT_RED", "decided_by": "LEAK free text"})
+				uncovered = append(uncovered, map[string]any{"file": name, "lines": []int{1, 2}})
+			}
+			report["tests"], report["uncovered"] = cases, uncovered
+
+			text, got := reviewWithOxRed(t, dir, oxredJSON(t, report))
+			if len(text) > mcpmeta.DefaultBudget {
+				t.Errorf("response is %d bytes, budget %d", len(text), mcpmeta.DefaultBudget)
+			}
+			if got.Summary == nil || got.Summary.Files != files+2 {
+				t.Errorf("summary = %+v", got.Summary)
+			}
+			o := got.OxRed
+			if o == nil || o.Verdict != "PARTIAL" || o.Tests == nil || o.Uncovered == nil {
+				t.Fatalf("oxred evidence dropped: %s", firstN(text, 600))
+			}
+			if o.Tests.Total != tests || o.Tests.NotRed != tests || !o.Tests.Truncated ||
+				o.Tests.Shown != tc.wantShown || len(o.Tests.Tests) != tc.wantShown {
+				t.Errorf("tests total=%d shown=%d listed=%d", o.Tests.Total, o.Tests.Shown, len(o.Tests.Tests))
+			}
+			if o.Uncovered.TotalFiles != tests || o.Uncovered.TotalLines != 2*tests || !o.Uncovered.Truncated {
+				t.Errorf("uncovered files=%d lines=%d", o.Uncovered.TotalFiles, o.Uncovered.TotalLines)
+			}
+			if strings.Contains(text, "LEAK") {
+				t.Error("free text from decided_by leaked")
+			}
+		})
+	}
+}
+
+func TestOxRedPerTestEvidence(t *testing.T) {
+	dir := deltaTestGitRepo(t)
+	report := oxredFixture(t, dir)
+	coverage := report["coverage"].(map[string]any)
+	coverage["per_test"] = map[string]int{"measured": 2, "eligible": 2}
+	tests := report["tests"].([]map[string]any)
+	lines := []map[string]any{{"file": "feature_only.go", "lines": []int{2}}}
+	tests[0]["executed"], tests[1]["executed"] = lines, lines
+
+	_, got := reviewWithOxRed(t, dir, oxredJSON(t, report))
+	p := got.OxRed.PerTest
+	if p == nil || p.Measured != 2 || p.Eligible != 2 || p.Total != 2 || len(p.Hits) != 2 ||
+		p.Hits[0].Applied || p.Hits[1].Applied || len(got.Untested) != 1 {
+		t.Fatalf("unverified hits: %+v, untested %v", p, got.Untested)
+	}
+	short := trimOxRed(got.OxRed, 1, 1).PerTest
+	if short.Total != 2 || len(short.Hits) != 1 || !short.Truncated || len(p.Hits) != 2 {
+		t.Fatalf("lost totals or mutated the original: %+v", short)
+	}
+	r, err := parseOxRedReport(oxredJSON(t, report))
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := renderOxRedReport(r)
+	local.Source, local.Trust = oxRedSourceLocal, "process"
+	runs := local.executions()["feature_only.go"]
+	if len(runs) != 2 || !runs[0].Resolve || runs[1].Resolve {
+		t.Fatalf("only RED should resolve a missing link: %+v", runs)
+	}
+	local.Sandbox = "off"
+	if local.executions()["feature_only.go"][0].Resolve {
+		t.Fatal("unsandboxed evidence resolved a missing link")
+	}
+	local = renderOxRedReport(r)
+	local.Range.Comparison = "different"
+	if local.executions() != nil || local.PerTest != nil {
+		t.Fatal("combined divergent changes")
+	}
+	for _, bad := range [][]int{{}, {-1}, {2, 2}, {2, 1}} {
+		lines[0]["lines"] = bad
+		if _, err = parseOxRedReport(oxredJSON(t, report)); err == nil {
+			t.Errorf("accepted invalid lines %v", bad)
+		}
+	}
+}
+
+func TestOxRedExecutionKeepsRisk(t *testing.T) {
+	dir := deltaTestGitRepo(t)
+	orig := reviewDeltaBuildFromRepo
+	defer func() { reviewDeltaBuildFromRepo = orig }()
+	reviewDeltaBuildFromRepo = func(context.Context, callgraph.TraceRepoInput) (*callgraph.CallGraph, error) {
+		return &callgraph.CallGraph{Tier: "basic"}, nil
+	}
+	report := oxredFixture(t, dir)
+	report["coverage"].(map[string]any)["per_test"] = map[string]int{"eligible": 2, "measured": 1}
+	report["tests"].([]map[string]any)[0]["executed"] = []map[string]any{{"file": "feature_only.go", "lines": []int{2}}}
+	finding := report["findings"].([]map[string]any)[0]
+	finding["file"], finding["line"] = "feature_only.go", 2
+	for _, status := range []string{"", "candidate", "equivalent"} {
+		finding["equivalence"] = status
+		in := ReviewDeltaInput{Repo: dir, Base: "main", Head: "feature", OxRedReport: oxredJSON(t, report)}
+		res, err := runReviewDelta(t.Context(), in, analyze.Deps{}, nil, "", deltaOxRedCLI)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := parseDelta(t, textContentOf(t, res))
+		warn := status != "equivalent"
+		if len(got.Untested) != 0 || (got.Risk.Level == "medium") != warn ||
+			strings.Contains(strings.Join(got.Risk.Flags, " "), "feature_only.go:2 (FeatureOnly, surviving mutation)") != warn {
+			t.Errorf("equivalence %q, untested=%v risk=%+v", status, got.Untested, got.Risk)
+		}
+	}
+}
+
+func TestOxRedCondensedExecutionLinks(t *testing.T) {
+	resp := buildDeltaXML(&review.DeltaResult{ImpactedSymbols: buildLargeImpacted(300)})
+	const total = condensedOxRedTests + 2
+	p := &xmlPerTest{Total: total}
+	for i := range total {
+		p.Hits = append(p.Hits, xmlExecution{
+			Test: "TestFeature", File: "feature.go", Symbol: fmt.Sprintf("helper%d", i), Lines: "12",
+		})
+	}
+	resp.OxRed = &xmlOxRed{Status: "available", PerTest: p}
+	got := parseDelta(t, renderDelta(resp, ""))
+	if !got.ImpactedSymbols.Truncated || got.OxRed == nil || got.OxRed.PerTest == nil {
+		t.Fatal("expected a condensed review with execution evidence")
+	}
+	links := got.OxRed.PerTest
+	if links.Truncated || links.Total != total || len(links.Hits) != total || links.Hits[total-1] != p.Hits[total-1] {
+		t.Fatalf("execution links lost despite available space: %+v", links)
+	}
 }

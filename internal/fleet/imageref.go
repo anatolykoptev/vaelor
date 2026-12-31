@@ -2,6 +2,8 @@ package fleet
 
 import (
 	"strings"
+
+	"github.com/anatolykoptev/vaelor/internal/strutil"
 )
 
 // ParseImageRef splits a Docker image reference into (image, tag, digest,
@@ -36,7 +38,7 @@ func ParseImageRef(ref string) (image, tag, digest, invalidDigestReason string) 
 	}
 
 	// Parse image:tag using last ":" where suffix has no "/".
-	image, tag = splitImageTagCanonical(ref)
+	image, tag = strutil.SplitImageTag(ref)
 
 	// Apply "latest" default only when no tag AND no digest.
 	if tag == "" && digest == "" {
@@ -44,23 +46,4 @@ func ParseImageRef(ref string) (image, tag, digest, invalidDigestReason string) 
 	}
 
 	return image, tag, digest, invalidDigestReason
-}
-
-// splitImageTagCanonical splits an image reference (without digest) into image
-// and tag.
-//
-// Rule: find the LAST ":". If the substring after it does NOT contain "/",
-// that is the tag. Otherwise the whole string is the image (the colon is part
-// of a registry host:port like "localhost:5000/foo").
-func splitImageTagCanonical(ref string) (image, tag string) {
-	lastColon := strings.LastIndex(ref, ":")
-	if lastColon < 0 {
-		return ref, ""
-	}
-	suffix := ref[lastColon+1:]
-	if strings.Contains(suffix, "/") {
-		// Colon is part of a registry host:port, not a tag separator.
-		return ref, ""
-	}
-	return ref[:lastColon], suffix
 }

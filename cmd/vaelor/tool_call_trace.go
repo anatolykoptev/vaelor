@@ -11,11 +11,9 @@ import (
 	"github.com/anatolykoptev/vaelor/internal/analyze"
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
 	"github.com/anatolykoptev/vaelor/internal/codegraph"
-	"github.com/anatolykoptev/vaelor/internal/compound"
 	"github.com/anatolykoptev/vaelor/internal/ingest"
 	"github.com/anatolykoptev/vaelor/internal/langutil"
 	"github.com/anatolykoptev/vaelor/internal/mcpmeta"
-	"github.com/anatolykoptev/vaelor/internal/parser"
 	"github.com/anatolykoptev/vaelor/internal/prompts"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -184,18 +182,6 @@ func pruneChildrenShallow(nodes []callgraph.CallChainNode) []callgraph.CallChain
 	return result
 }
 
-// marshalTraceXML renders a trace XML response struct as a complete XML
-// document string with the xml.Header prolog. Each rung closure in the
-// ladder uses this so every rendering is a self-consistent, parseable
-// document.
-func marshalTraceXML(v any) string {
-	data, err := xml.Marshal(v)
-	if err != nil {
-		return xmlMarshalErrorFragment(err)
-	}
-	return xml.Header + string(data)
-}
-
 // callTraceTraceFromAGE is the test seam for codegraph.TraceFromAGE. It is a
 // package-level variable so handler-level tests can simulate an AGE miss
 // without requiring a live AGE graph.
@@ -246,6 +232,8 @@ type CallTraceInput struct {
 	Focus     string `json:"focus,omitempty" jsonschema:"Subdirectory path to limit scope (e.g. internal/auth), or space-separated keywords (e.g. 'auth handler')"`
 	Language  string `json:"language,omitempty" jsonschema:"Limit to files of this language (e.g. go, python)"`
 	Compact   bool   `json:"compact,omitempty" jsonschema:"When true, return only the call tree without LLM narrative (faster, fewer tokens)"`
+
+	CompactJSON bool `json:"compact_json,omitempty" jsonschema:"Opt-in token-saving rendering (default: false): ONE JSON document with a nested call tree, each file path spelled once in a files table (node.file is an index into it), no LLM narrative, and no signature/end line/symbol kind. Hierarchy, call lines, caller_kind (when not production), cycles, totals and warnings stay. Implies no narrative like compact; the existing compact=true XML output is unchanged. Same size ladder and spill file; building-status and ambiguity responses are JSON too."`
 
 	FieldAccess bool `json:"field_access,omitempty" jsonschema:"When true, include heuristic argument-reference call sites (struct field accesses, identifier args) as callees even when they don't resolve to a known function — legacy permissive behaviour. Default false: only true call expressions and resolved function references are reported."`
 	Refresh     bool `json:"refresh,omitempty" jsonschema:"When true, bypass the in-memory call graph cache and force a full re-parse with SCIP/go/types enrichment. Use after git checkout or new commits when the cache is stale. Slower but fresh."`
@@ -347,7 +335,10 @@ func handleCallTrace(ctx context.Context, input CallTraceInput, deps analyze.Dep
 				// Root==nil gates below treat ambiguity as a miss and run
 				// the freshness gate + full reparse anyway.) With focus=
 				// the scoped build below may still disambiguate.
-				return callTraceAmbiguousResult(input.Symbol, ageResult.Ambiguous, deps.PathMappings), nil
+				if input.CompactJSON {
+					declareJSONDocument(ctx)
+				}
+				return ambiguousResult(input.Symbol, ageResult.Ambiguous, deps.PathMappings, 0), nil
 			}
 		}
 	}
@@ -357,7 +348,7 @@ func handleCallTrace(ctx context.Context, input CallTraceInput, deps analyze.Dep
 	// Explicit refresh bypasses this gate and forces the synchronous reparse.
 	if (result == nil || result.Root == nil) && store != nil && !input.Refresh {
 		fresh, status := ensureAgeGraphOrStatus(ctx, "call_trace", store, root, codegraph.GraphNameFor(root), ingest.IsRemote(input.Repo), codegraph.IndexConfig{}, func(status, message string) *mcp.CallToolResult {
-			return buildCallTraceStatusResponse(input, status, message)
+			return callTraceStatusResult(ctx, input, status, message)
 		})
 		if !fresh {
 			return status, nil
@@ -387,12 +378,19 @@ func handleCallTrace(ctx context.Context, input CallTraceInput, deps analyze.Dep
 	}
 
 	if len(result.Ambiguous) > 0 {
-		return callTraceAmbiguousResult(input.Symbol, result.Ambiguous, deps.PathMappings), nil
+		if input.CompactJSON {
+			declareJSONDocument(ctx)
+		}
+		return ambiguousResult(input.Symbol, result.Ambiguous, deps.PathMappings, 0), nil
 	}
 
 	if result.Root == nil {
 		msg := fmt.Sprintf("symbol %q not found in repository", input.Symbol)
-		if suggestions := semanticSuggest(ctx, sem, root, input.Symbol, input.Language); suggestions != "" {
+		suggestions := semanticSuggest(ctx, sem, root, input.Symbol, input.Language)
+		if input.CompactJSON {
+			return compactMissingSymbol(ctx, input.Symbol, msg, suggestions), nil
+		}
+		if suggestions != "" {
 			return textResult(formatToolErrorWithSuggestions("call_trace", msg, suggestions)), nil
 		}
 		return errResult(msg), nil
@@ -403,7 +401,14 @@ func handleCallTrace(ctx context.Context, input CallTraceInput, deps analyze.Dep
 		callgraph.ResolveSpeculative(ctx, deps.OxCodes, root, input.Language, result.Tree)
 	}
 
-	output := buildCallTraceOutput(ctx, input.Symbol, direction, result, deps, input.Compact)
+	// compact and compact_json both skip the LLM narrative.
+	output := buildCallTraceOutput(ctx, input.Symbol, direction, result, deps, input.Compact || input.CompactJSON)
+
+	// compact_json=true: one JSON document (tool_call_trace_compact.go) with
+	// its own JSON ladder; the XML ladder below serves the default format.
+	if input.CompactJSON {
+		return callTraceCompactResult(ctx, output, root, deps.PathMappings, outputDir), nil
+	}
 
 	// Progressive result-shortening ladder (#685 part 2): full tree →
 	// depth-1 (direct callers/callees only, states deeper levels dropped) →
@@ -415,11 +420,11 @@ func handleCallTrace(ctx context.Context, input CallTraceInput, deps analyze.Dep
 	// here).
 	//
 	// Laziness: each rung's rendering work (struct construction +
-	// convertTraceNodes + marshalTraceXML) is INSIDE the closure, so an
+	// convertTraceNodes + marshalXMLDocument) is INSIDE the closure, so an
 	// unreached rung is never rendered. The common case (full tree fits
 	// rung 1) does exactly one render, not three.
 	ladder := mcpmeta.Ladder{
-		{Name: "full", Render: func() string {
+		{Name: rungFull, Render: func() string {
 			resp := xmlTraceResponse{
 				Trace: xmlTrace{
 					Symbol:                output.Symbol,
@@ -438,9 +443,9 @@ func handleCallTrace(ctx context.Context, input CallTraceInput, deps analyze.Dep
 			if output.Narrative != "" {
 				resp.Trace.Narrative = &xmlCDATA{Inner: wrapCDATA(output.Narrative)}
 			}
-			return marshalTraceXML(resp)
+			return marshalXMLDocument(resp)
 		}},
-		{Name: "depth-1", Render: func() string {
+		{Name: rungDepthOne, Render: func() string {
 			// Rung 2: depth-1 — direct callers/callees only, deeper levels
 			// dropped. MUST state that deeper levels were dropped and how
 			// many were elided (a silently shallow tree is a wrong answer,
@@ -457,15 +462,15 @@ func handleCallTrace(ctx context.Context, input CallTraceInput, deps analyze.Dep
 					ResolvedRatio:         output.Stats.ResolvedRatio,
 					Tier:                  output.Tier,
 					ProductionCallerCount: output.ProductionCallerCount,
-					Condensed:             "depth-1",
+					Condensed:             rungDepthOne,
 					Elided:                elided,
 					Warming:               warmingAttr(output.Warm, output.WarmCause),
 					Nodes:                 convertTraceNodes(prunedTree),
 				},
 			}
-			return marshalTraceXML(resp)
+			return marshalXMLDocument(resp)
 		}},
-		{Name: "counts", Render: func() string {
+		{Name: rungCounts, Render: func() string {
 			// Rung 3: counts — N callers/callees across M files + immediate list.
 			total, fileCount, immediateNodes := buildTraceCounts(output.CallTree)
 			resp := xmlTraceCountsResponse{
@@ -478,7 +483,7 @@ func handleCallTrace(ctx context.Context, input CallTraceInput, deps analyze.Dep
 					Nodes:     immediateNodes,
 				},
 			}
-			return marshalTraceXML(resp)
+			return marshalXMLDocument(resp)
 		}},
 	}
 	body := renderLadder(ladder, "call_trace", outputDir, mcpmeta.DefaultBudget)
@@ -516,34 +521,6 @@ func productionCallerKey(n callgraph.CallChainNode) string {
 		return "\x00\x00\x00\x00"
 	}
 	return n.Symbol.Name + "\x00" + n.Symbol.File + "\x00" + strconv.Itoa(int(n.Symbol.StartLine)) + "\x00" + n.Symbol.Receiver
-}
-
-// callTraceAmbiguousResult renders the ambiguity response for a bare-name
-// query matching >1 symbol — the same contract understand already exposes
-// (issue #867): no merged tree, candidates listed so the agent can narrow
-// via focus= or a "Receiver.Name" qualified symbol.
-func callTraceAmbiguousResult(name string, symbols []*parser.Symbol, mappings []analyze.PathMapping) *mcp.CallToolResult {
-	refs := make([]*compound.MatchRef, 0, len(symbols))
-	for _, sym := range symbols {
-		refs = append(refs, &compound.MatchRef{
-			Name:     sym.Name,
-			Kind:     string(sym.Kind),
-			File:     reverseToHost(sym.File, mappings),
-			Line:     sym.StartLine,
-			Receiver: sym.Receiver,
-		})
-	}
-
-	resp := struct {
-		Error   string               `json:"error"`
-		Matches []*compound.MatchRef `json:"matches"`
-	}{
-		Error: fmt.Sprintf(
-			"symbol %q is ambiguous (%d matches) — narrow via focus= or a qualified \"Receiver.Name\" symbol (e.g. \"%s.%s\")",
-			name, len(symbols), symbols[0].Receiver, symbols[0].Name),
-		Matches: refs,
-	}
-	return jsonMarshalResult(resp)
 }
 
 // warmingAttr converts the warm state to an XML attribute value: pending →

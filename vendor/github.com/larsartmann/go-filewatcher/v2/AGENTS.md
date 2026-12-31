@@ -1,12 +1,17 @@
 # Agent Guide: go-filewatcher
 
-**Go 1.26.3** | `github.com/larsartmann/go-filewatcher/v2` | **MIT License**
+**Go 1.26.7** | `github.com/larsartmann/go-filewatcher/v2` | **MIT License**
+
+> **Companion docs:** [FEATURES.md](./FEATURES.md) (feature inventory) ·
+> [ROADMAP.md](./ROADMAP.md) (long-term direction) · [TODO_LIST.md](./TODO_LIST.md)
+> (actionable work) · [CHANGELOG.md](./CHANGELOG.md) (release history).
+> This file is for enduring, hard-to-discover-from-code context only.
 
 ---
 
 ## Critical Commands
 
-````bash
+```bash
 # Using Nix flake (recommended)
 nix develop              # Enter development shell with Go and tools
 direnv allow             # Auto-load environment on cd (requires direnv)
@@ -18,14 +23,17 @@ nix run .#lint-fix       # Auto-fix linter issues
 nix run .#test           # Run tests with -race
 nix run .#test-v         # Run tests with -race -v
 nix run .#lint           # Run linter
+nix run .#lint-tests     # Run linter (--tests explicit)
 nix run .#bench          # Run benchmarks
+nix run .#bench-baseline # Capture benchmark baseline (run from repo root)
+nix run .#bench-diff     # Diff benchmarks vs baseline (hermetic benchstat)
 nix run .#coverage       # Generate coverage report
-nix run .#fmt            # Format Go code
-nix run .#tidy           # Run go mod tidy
+nix run .#fmt            # Format Go code (writes — run from repo root)
+nix run .#tidy           # Run go mod tidy (writes — run from repo root)
 nix run .                # Default = check
 
 # Nix quality gates
-nix flake check          # Run all checks (build, test, lint, fmt, vet)
+nix flake check          # Run all checks (build, test, lint, fmt, vet, examples-build)
 nix build .              # Validate reproducible build
 nix fmt                  # Format .nix files
 
@@ -35,59 +43,18 @@ ci          # nix run .#ci
 lint        # nix run .#lint
 lint-fix    # nix run .#lint-fix
 test        # nix run .#test
+```
 
 ## Updating vendorHash
 
-When `go.mod` or `go.sum` changes, `vendorHash` in `flake.nix` must be updated:
-
-```bash
-# 1. Update dependencies
-go get github.com/some/pkg@latest
-# or: go mod tidy
-
-# 2. Update vendorHash (Nix will compute the new hash)
-nix flake update
-
-# 3. Verify everything still works
-nix run .#check
-````
-
-If `nix flake update` fails with a hash mismatch, set a temporary placeholder and rebuild:
-
-```bash
-# In flake.nix, set vendorHash to an empty string temporarily:
-vendorHash = "";  # Will show correct hash in error message
-
-# Then run:
-nix build .  # Error will show correct hash
-
-# Copy the hash from the error and set it properly:
-vendorHash = "sha256-XXXX...";
-```
-
----
+When `go.mod`/`go.sum` change, update `vendorHash` in `flake.nix`: run
+`nix build .` and copy the `got:` hash from the error (placeholder-then-rebuild
+procedure: [docs/nix-vendorhash.md](docs/nix-vendorhash.md).
 
 ## Non-Obvious Conventions
 
-### Error Handling: Standard Library
-
-Uses `errors` and `fmt` from the standard library:
-
-```go
-import (
-    "errors"
-    "fmt"
-)
-
-// Creating sentinel errors
-var ErrPathNotFound = errors.New("path not found")
-
-// Wrapping with context
-return fmt.Errorf("path %q: %w", path, err)
-
-// Checking
-if errors.Is(err, ErrPathNotFound) { ... }
-```
+Uses `errors`/`fmt` only — sentinel errors, `%w` wrapping, `errors.Is`. Full
+sample: [docs/error-handling.md](docs/error-handling.md).
 
 ### Single Package Layout
 
@@ -95,220 +62,118 @@ All code in **root package** (`filewatcher`). No `internal/` or `pkg/` subdirect
 
 ### File Organization
 
-| File                   | Responsibility                                                                              |
-| ---------------------- | ------------------------------------------------------------------------------------------- |
-| `watcher.go`           | Public API: New, Watch, Add, AddRecursive, Remove, Reset, WatchList, Stats                  |
-| `watcher_internal.go`  | Event processing: watchLoop, middleware, emitEvent, debugLog, handleError                   |
-| `watcher_walk.go`      | Directory walking: addPath, walkAndAddPaths, addBatch, symlink resolution, budget detection |
-| `watcher_gitignore.go` | .gitignore loading and matching: gitignoreCache, shouldSkipByGitignore                      |
-| `watcher_selfheal.go`  | Self-healing: selfHealLoop, attemptSelfHeal, failed path tracking                           |
-| `watcher_poll.go`      | Polling mode: pollLoop for NFS/FUSE environments                                            |
-| `filter.go`            | All Filter functions + FilterWithMeta and combinators                                       |
-| `middleware.go`        | All Middleware functions (circuit breaker, error batch, correlation, exponential backoff)   |
-| `metrics.go`           | PrometheusCollector, StatsFunc, CounterMetric, GaugeMetric                                  |
-| `otel.go`              | OTelMiddleware, OTelSpan interface                                                          |
-| `debouncer.go`         | Debouncer + GlobalDebouncer                                                                 |
-| `event.go`             | Op type, Event type, JSON/Text marshaling                                                   |
-| `errors.go`            | Sentinel errors, ErrorCode, ErrorCategory, WatcherError                                     |
-| `options.go`           | Functional options (WithGitignore, WithExcludePaths, WithMaxWatches, etc.)                  |
+All code lives in the root package `filewatcher`; the per-file responsibility
+table (watcher.go, backend.go, filter.go, middleware.go, ...) moved to
+[docs/file-organization.md](docs/file-organization.md).
+
+### Examples (`examples/`)
+
+Separate Go programs demonstrating usage. Each subdirectory is a standalone
+`main` package that imports the library. Shared helpers (including
+`demo.MustWatch`) live in `examples/demo/`. Build with `go run ./examples/<name>`
+or `go build ./examples/...`. Part of the same Go module (no separate go.mod).
+
+### Website (`website/`)
+
+Separate Astro + Starlight site (`filewatcher.lars.software`, Firebase Hosting) with
+its own flake/toolchain — not part of the Go module. Build `cd website && nix run
+.#build`. The `/changelog` page is GENERATED from repo `CHANGELOG.md` by
+`sync-changelog.mjs` on every build — never hand-edit the mdx; update CHANGELOG and
+rebuild. Deploy procedure + quirks:
+[docs/website-deploy-runbook.md](docs/website-deploy-runbook.md).
+
+Website JS/TS is linted by BuildFlow's oxlint step under a NESTED
+`website/.oxlintrc.json` (2026-10-12) carving website conventions out of the
+root BuildFlow config: PascalCase components (filename-case off), intentional
+content/config key order (sort-keys off), one-declaration-per-line (one-var /
+sort-vars off), font-weight/timeout literals (no-magic-numbers off), `window`
+globals (prefer-global-this off), console/process-exit/fs-sync allowed for
+`scripts/**` + `*.config.*`. A nested oxlint config REPLACES the root `rules`
+block (no merge) — carry the root's `oxc/*` exceptions (no-async-await etc.)
+into it or they resurface. oxlint sort-imports orders by first local name,
+case-sensitive (uppercase sorts before lowercase). `astro check` is BROKEN
+here (TS 7.0 unsupported); the working typecheck is `tsc --noEmit` in
+`website/` (what BuildFlow runs), plus `pnpm run build`.
 
 ---
 
-## Critical Gotchas
+## Critical Gotchas (index)
 
-### 1. Middleware Order Is Reversed
+Full detail for every gotcha: [docs/gotchas.md](docs/gotchas.md). The one-liners:
 
-```go
-WithMiddleware(
-    MiddlewareRecovery(),   // Runs LAST (innermost)
-    MiddlewareLogging(nil), // Runs FIRST (outermost)
-)
-```
-
-### 2. Two Debounce Modes (Different Semantics)
-
-```go
-WithDebounce(d)           // Global: ALL events → ONE callback
-WithPerPathDebounce(d)    // Per-path: EACH file → separate callback
-```
-
-### 3. Strict Linter: `exhaustruct`
-
-**All struct fields must be initialized** — no zero values allowed:
-
-```go
-// WRONG — fails lint
-w := &Watcher{fswatcher: fs}
-
-// RIGHT — all fields
-w := &Watcher{
-    fswatcher: fs,
-    paths: paths,
-    recursive: true,
-    // ... every field
-}
-```
-
-### 4. Required: `t.Parallel()` in All Tests
-
-```go
-func TestXxx(t *testing.T) {
-    t.Parallel()  // REQUIRED (enforced by paralleltest linter)
-    // ...
-}
-```
-
-### 5. Event Priority (Multiple Ops)
-
-Create > Write > Remove > Rename — highest wins.
-
-### 6. Chmod Events Ignored
-
-Not mapped to any Op, `convertEvent()` returns `nil`.
-
-### 7. Exported Global with Nolint
-
-```go
-//nolint:gochecknoglobals // Intentionally exported for users
-var DefaultIgnoreDirs = []string{".git", "vendor", ...}
-```
-
-Don't remove the nolint — this is intentional.
-
-### 8. WithDebug is Active (not a stub)
-
-`WithDebug(logger)` wires real debug logging throughout the pipeline. The `debugLog` helper checks `w.debug` and calls `w.debugLogger.Debug()`. Log calls are in `watchLoop`, `processEvent`, `emitEvent`, `handleError`, `handleNewDirectory`, and `pollLoop`.
-
-### 9. WithPolling is Active (not a stub)
-
-`WithPolling(true)` starts a `pollLoop` goroutine in `Watch()` that maintains a filesystem snapshot and detects new/modified/removed files at `pollInterval`. Works alongside fsnotify for NFS/FUSE environments.
-
-### 10. Circuit Breaker States
-
-`MiddlewareCircuitBreaker` uses three states: `CircuitClosed` → `CircuitOpen` → `CircuitHalfOpen`. In half-open, only one event passes through to test recovery.
-
-### 11. Graceful ENOSPC Handling (v2.2.0)
-
-`fswatcher.Add()` errors (including ENOSPC) no longer abort the entire walk. Instead:
-
-- The error is logged via `handleError()`
-- The `watchErrors` atomic counter is incremented
-- Walking continues to add remaining directories
-- `Stats.WatchErrors` tracks how many paths failed to add
-- This allows the watcher to start in degraded mode instead of failing entirely
-
-### 12. Inotify Budget Awareness (v2.2.0)
-
-- `maxWatches` is auto-detected from `/proc/sys/fs/inotify/max_user_watches` on Linux
-- Override with `WithMaxWatches(n)`
-- When budget is exhausted, directories are skipped silently
-- `Stats.WatchLimit` and `Stats.WatchBudgetUsed` track budget usage
-
-### 13. .gitignore-Aware Walking (v2.2.0)
-
-- Enabled by default (`WithGitignore(true)`)
-- Loads `.gitignore` files during directory walking
-- Directories matching gitignore patterns are skipped (not added to inotify)
-- Uses `github.com/sabhiram/go-gitignore` (zero transitive deps)
-- gitignore cache is stored per-directory for hierarchical matching
-
-### 14. Batched Watch Registration (v2.2.0)
-
-- Directories are collected during walk and added in batches of 1000
-- `runtime.Gosched()` is called between batches to yield to event processing
-- Reduces startup latency for large directory trees
-
-### 15. Path-Level Exclusions (v2.2.0)
-
-- `WithExcludePaths(paths...)` excludes absolute paths during walk
-- Prefix matching: excluding `/home/user/forks` skips all subdirectories too
-- Walk-time only: does not affect event filtering
-
-### 16. Remove() Now Cleans Up Subdirectories (v2.2.0)
-
-`Remove(path)` now removes all subdirectory watches under the given path, not just the top-level directory. This prevents watch leaks.
-
-### 17. Reset() Method (v2.2.0)
-
-`Reset()` clears runtime state while preserving configuration (filters, middleware, debounce, options). Allows re-calling `Watch()` after `Close()` without rebuilding from scratch.
-
----
+1. Middleware order is REVERSED — first in `WithMiddleware` runs outermost.
+2. `WithDebounce` = global (all events → one callback); `WithPerPathDebounce` = per-path.
+3. `exhaustruct` linter: every struct field must be initialized.
+4. Every test needs `t.Parallel()` (paralleltest linter).
+5. Multi-op events resolve by priority Create > Write > Remove > Rename.
+6. Chmod events are ignored (`convertEvent` returns nil).
+7. `DefaultIgnoreDirs` is an exported global with `//nolint:gochecknoglobals` — keep the nolint.
+8. `WithDebug` is active: wires slog debug logging through the pipeline.
+9. `WithPolling` is active: starts a pollLoop alongside fsnotify (NFS/FUSE).
+10. Circuit breaker: Closed → Open → HalfOpen; one event probes recovery.
+11. `fswatcher.Add` errors (incl. ENOSPC) degrade instead of aborting the walk; `Stats.WatchErrors` counts them.
+12. `maxWatches` auto-detected on Linux; override with `WithMaxWatches`; over-budget dirs skip silently.
+13. `.gitignore` walking is default-on; trailing-slash patterns (`Build/`) do NOT match the dir itself.
+14. Watch registration is batched (1000/batch, `runtime.Gosched()` between).
+15. `WithExcludePaths`: absolute-path prefix matching, walk-time only.
+16. `Remove()` removes the whole subtree, not just the top-level dir.
+17. `Reset()` clears runtime state, keeps config; enables `Watch()` again after `Close()`.
+18. `pathKey()` = NFC-normalized (+lowercased when case-insensitive); perf contract and bench-diff methodology in docs/gotchas.md #18.
+19. `watchListKeys` map gives O(1) duplicate detection and self-heal checks.
+20. Symlink cycle detection via `symlinkVisited` map (`WithFollowSymlinks`).
+21. Middleware drops tracked via atomic flag → `Stats.EventsDroppedByMiddleware`.
+22. `Add`/`AddRecursive`/`Watch` validate paths (`ErrPathNotFound`/`ErrPathNotDir`); `Remove` does not.
+23. Error classification: permission/not-exist/ENOTDIR permanent (self-heal abandons); ENOSPC transient.
+24. Poll mode applies the same skip/exclusion/gitignore logic as the initial walk.
+25. `EventChannelDropOnFull`: non-blocking send, drops counted; default is blocking backpressure.
+26. Watch-budget safety fraction applies ONLY to auto-detected limits; explicit `WithMaxWatches` wins, incl. through `Reset()`.
+27. Windows/macOS CI legs: budget enforcement is inotify-only; `failedPaths` lookups MUST go through `pathKey()` (raw paths only work on Linux); POSIX-shape tests skip via `skipOnWindows(t)`.
+28. Breaker state is only observable via `NewCircuitBreaker` + `WithCircuitBreaker` (the anonymous `MiddlewareCircuitBreaker` closure is invisible — health reports `CircuitNone`); `Healthy(ctx)` (go-health `CheckFunc`-compatible) treats HalfOpen and drop counters as healthy; `Reset()` does NOT clear `failedPaths`.
 
 ## Key Patterns
 
-| Pattern            | Where                                          |
-| ------------------ | ---------------------------------------------- |
-| Functional Options | `options.go` — `type Option func(*Watcher)`    |
-| Middleware Chain   | `middleware.go` — applied in **reverse** order |
-| Filter Composition | `filter.go` — `FilterAnd()`, `FilterOr()`      |
+Pattern→location table (13 rows) moved to [docs/patterns.md](docs/patterns.md).
 
----
-
-## Linter Cheat Sheet
-
-50+ linters enabled. Key ones that bite:
-
-| Linter             | Rule                                  |
-| ------------------ | ------------------------------------- |
-| `exhaustruct`      | All struct fields must be initialized |
-| `wrapcheck`        | All errors must be wrapped            |
-| `paralleltest`     | All tests must use `t.Parallel()`     |
-| `gochecknoglobals` | No globals unless `//nolint`          |
-| `gci`              | Import order matters                  |
-
-Run `nix run .#lint-fix` — it auto-fixes many issues.
-
----
+Default-guard convention + middleware resource-cleanup patterns (worked
+examples): [docs/patterns.md](docs/patterns.md).
 
 ## Dependencies
 
 ```
-github.com/fsnotify/fsnotify         # Core file watching
-github.com/LarsArtmann/gogenfilter  # Generated code detection (v3, local replace)
-github.com/sabhiram/go-gitignore    # .gitignore pattern matching (zero transitive deps)
-golang.org/x/time/rate              # rate.Limiter for rate limiting middleware
+github.com/fsnotify/fsnotify          # Core file watching (v1.10.1)
+github.com/LarsArtmann/gogenfilter/v3 # Generated code detection (v3.6.1, published — NO local replace)
+github.com/sabhiram/go-gitignore      # .gitignore pattern matching (zero transitive deps)
+golang.org/x/text/unicode/norm        # NFC Unicode normalization in pathKey (v0.42.0)
+golang.org/x/time/rate                # rate.Limiter for MiddlewareThrottle
 ```
 
-### gogenfilter v3 API
-
-**Breaking changes from v3:**
-
-- `NewFilter` returns `(*Filter, error)` — must handle error
-- `WithFilterOptions` returns `(FilterConfig, error)` — must handle error
-- `Enabled()` / `Disabled()` removed — auto-enables when configured
-- `ShouldFilter` renamed to `Filter` — `f.Filter(path)` returns `(bool, error)`
-- New generators: `FilterOapi`, `FilterDeepcopy`, `FilterWire`, `FilterMoq`
+gogenfilter v3 API notes (v3.6.1 migration semantics, sqlc detection):
+[docs/gogenfilter-v3-notes.md](docs/gogenfilter-v3-notes.md).
 
 ## Named Types (phantom types)
 
-Plain `type X string` named types for compile-time type safety on path-like strings:
+`type X string` types for compile-time safety on path-like strings:
+`EventPath`, `RootPath`, `DebounceKey`, `LogSubstring`, `TempDir`, `OpString`.
+Constructors like `NewEventPath()`; full table + domain methods
+(`.Base()/.Dir()/.Ext()/.Join()`): [docs/phantom-types.md](docs/phantom-types.md).
 
-| Type           | Purpose                             |
-| -------------- | ----------------------------------- |
-| `EventPath`    | Event file/directory paths          |
-| `RootPath`     | Root directory paths during walking |
-| `DebounceKey`  | Debouncer keys                      |
-| `LogSubstring` | Log substring assertions (tests)    |
-| `TempDir`      | Temp directory paths (tests)        |
-| `OpString`     | Operation names                     |
+## Release / CI Gotchas (index)
 
-**Usage:** Use constructor functions (e.g., `NewEventPath()`, `NewRootPath()`).
+Full detail, fix commands, and incident history:
+[docs/release-ci-gotchas.md](docs/release-ci-gotchas.md).
 
-**EventPath has domain methods:** `.Base()`, `.Dir()`, `.Ext()`, `.Join()` for path operations.
-
----
-
-## Known Issues
-
-### Flaky Tests
-
-These tests are timing-sensitive and may fail intermittently:
-
-| Test                               | Reason                                                                                     |
-| ---------------------------------- | ------------------------------------------------------------------------------------------ |
-| `TestWatcher_Stats_Metrics`        | Counts `EventsProcessed` but filesystem write coalescing may produce 2 events instead of 1 |
-| `TestWatcher_Watch_WithMiddleware` | Similar timing issue with middleware call counting                                         |
-
-### Pre-existing Linter Warning
-
-`watcher_coverage_test.go:1` has an unused `modernize` nolint directive — do not fix (unrelated to current work).
+| Gotcha                    | One-liner                                                                                                                                                                                    |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| release-please permission | Needs the repo's "can approve pull request" permission or the release PR fails. It cuts tag + GitHub Release on merge; `release.yml` only fires for manual `v*` tags.                        |
+| release-please path-scope | `exclude-paths: ["website", "docs", ".github"]` — non-module commits use `chore/docs/build(website)` scopes, never `fix(website)`/`feat(website)`.                                           |
+| golangci-lint version     | Pin one version across flake (`pkgs.golangci-lint`), `ci.yml`, and `release.yml`; `.golangci.yml` needs the `exhaustruct_v5` key (v2.13+).                                                   |
+| Release-PR CI "workflow"  | Release-please PRs report failure with ZERO jobs (GitHub quirk). Judge releases by master CI on the merge commit.                                                                            |
+| Publishing doc URLs       | GitHub strips dots from heading slugs (`v2.3-to-v2.4` → `v23-to-v24`); check `ls dist/guides/` before `gh release edit`.                                                                     |
+| Auto-commit daemon        | It commits/resets local master while you work. `git fetch` + check `git log HEAD..origin/master` before pushing; never assume your commit is HEAD.                                           |
+| Git Town `git sync`       | Merges master into EVERY local branch; one stale merged-PR branch conflict-pauses the whole run. Verify branch content with `git cherry master <branch>` before `git branch -D`.             |
+| Branch protection         | REMOVED 2026-10-12 (direct pushes work). Restore with `docs/branch-protection-backup-2026-10-12.json`.                                                                                       |
+| Windows/macOS CI legs     | POSIX-shape tests skip via `skipOnWindows(t)`; coverage steps need `shell: bash`. Probe legs only.                                                                                           |
+| ubuntu-latest → 26.04     | Rollout completes 2026-11-19. Jobs are pinned to ubuntu-24.04 except the dual-OS test matrix, until 24.04 brownouts.                                                                         |
+| go.mod language floor     | `go 1.26.7` is enforced by the `go-directive` nix check AND a blocking CI job. Three BuildFlow tools fight it — never fix a bump by editing the guards alone.                                |
+| Nix sandbox / BuildFlow   | GOEXPERIMENT, nix-hash-fix, and pnpm-audit cache replay each need a specific workaround: see the doc before improvising.                                                                     |
+| Accepted BuildFlow noise  | `file-size-check`, `cue-vet`, `go-auto-upgrade`, `nix-checker`, `dependabot`, `art-dupl`, `vulnix` findings are baselined or documented non-fixes. Read the doc's table before "fixing" one. |

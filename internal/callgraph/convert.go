@@ -34,6 +34,21 @@ func ConvertToCallGraph(typedEdges []goanalysis.TypedEdge, tsSymbols []*parser.S
 	}
 }
 
+// externalMethodSymbols maps method declarations to their symbols by exact site.
+func externalMethodSymbols(decls []goanalysis.MethodDecl, symbols []*parser.Symbol) []*parser.Symbol {
+	if len(decls) == 0 {
+		return nil
+	}
+	idx := buildConvertIndexes(symbols)
+	var out []*parser.Symbol
+	for _, d := range decls {
+		if sym := idx.resolve(d.Name, d.File, d.Line); sym != nil && sym.Kind == parser.KindMethod && d.Line >= sym.StartLine && d.Line <= sym.EndLine {
+			out = append(out, sym)
+		}
+	}
+	return out
+}
+
 // MergeCallGraphs merges a tree-sitter call graph with a typed call graph.
 // Typed edges take priority; unmatched tree-sitter edges are appended.
 //
@@ -218,20 +233,20 @@ func edgeKey(e CallEdge) string {
 	return caller + "->" + e.CalleeName
 }
 
-// mergeSymbols merges two symbol slices, deduplicating by "name:file".
+// mergeSymbols merges two symbol slices, preserving distinct declarations of the same name.
 func mergeSymbols(primary, secondary []*parser.Symbol) []*parser.Symbol {
-	seen := make(map[string]struct{}, len(primary)+len(secondary))
+	seen := make(map[symbolKey]struct{}, len(primary))
 	result := make([]*parser.Symbol, 0, len(primary)+len(secondary))
 
 	for _, sym := range primary {
-		key := sym.Name + ":" + sym.File
+		key := makeSymbolKey(sym)
 		if _, exists := seen[key]; !exists {
 			seen[key] = struct{}{}
 			result = append(result, sym)
 		}
 	}
 	for _, sym := range secondary {
-		key := sym.Name + ":" + sym.File
+		key := makeSymbolKey(sym)
 		if _, exists := seen[key]; !exists {
 			seen[key] = struct{}{}
 			result = append(result, sym)

@@ -12,7 +12,7 @@ import (
 
 // TestSetRepoInfoGauge_RegistersAndSetsOne asserts that SetRepoInfoGauge:
 //  1. Is callable without panic (gauge is registered).
-//  2. Emits gocode_repo_info{repo, path} = 1.0 for the given pair.
+//  2. Emits vaelor_repo_info{repo, path} = 1.0 for the given pair.
 //
 // RED guarantee: if SetRepoInfoGauge is deleted or the gauge declaration is
 // removed, Gather finds no series with the target labels and the value
@@ -32,7 +32,7 @@ func TestSetRepoInfoGauge_RegistersAndSetsOne(t *testing.T) {
 
 	var found *dto.Metric
 	for _, mf := range mfs {
-		if mf.GetName() != "gocode_repo_info" {
+		if mf.GetName() != "vaelor_repo_info" {
 			continue
 		}
 		for _, m := range mf.GetMetric() {
@@ -44,7 +44,7 @@ func TestSetRepoInfoGauge_RegistersAndSetsOne(t *testing.T) {
 	}
 
 	require.NotNil(t, found,
-		"gocode_repo_info{repo=%q, path=%q} must exist after SetRepoInfoGauge", repo, path)
+		"vaelor_repo_info{repo=%q, path=%q} must exist after SetRepoInfoGauge", repo, path)
 	assert.Equal(t, 1.0, found.GetGauge().GetValue(),
-		"gocode_repo_info gauge value must be 1.0 (info-style)")
+		"vaelor_repo_info gauge value must be 1.0 (info-style)")
 }

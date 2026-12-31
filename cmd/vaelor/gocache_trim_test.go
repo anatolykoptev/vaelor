@@ -317,3 +317,48 @@ func TestStartGoCacheTrimLoop_StopsOnContextCancel(t *testing.T) {
 		t.Fatal("trim loop did not stop on context cancel")
 	}
 }
+
+// With HOME unset, os.UserHomeDir errors and the home guard must fail closed:
+// validation refuses rather than letting the README check alone backstop it.
+func TestValidateGoCacheRootRefusesWhenHomeUnset(t *testing.T) {
+	t.Setenv("HOME", "")
+	dir := t.TempDir()
+	writeGoCacheReadme(t, dir)
+	if err := validateGoCacheRoot(dir); err == nil {
+		t.Fatal("unset HOME must be refused")
+	}
+}
+
+// A skipped root bumps the counter on EVERY trim run, even though the WARN
+// is deduped to once per dir per process. A valid cache dir never bumps it.
+//
+// Mutations that must turn it RED: drop goCacheTrimSkippedRootsTotal.Inc()
+// in trimGoCacheDir; or move the Inc into warnGoCacheSkippedOnce after the
+// dedup return (delta would be 1, not 2).
+func TestTrimGoCacheDir_SkippedRootBumpsCounterEveryRun(t *testing.T) {
+	dir := t.TempDir()
+	writeCacheEntry(t, filepath.Join(dir, "ab", entryName('a', "-a")), 100, fakeCacheOldAge)
+
+	before := testutil.ToFloat64(goCacheTrimSkippedRootsTotal)
+
+	st := trimGoCacheDir(context.Background(), dir, 48*time.Hour, time.Now())
+	if st.files != 0 || st.bytes != 0 {
+		t.Fatalf("dir without README must be skipped, got %+v", st)
+	}
+	st = trimGoCacheDir(context.Background(), dir, 48*time.Hour, time.Now())
+	if st.files != 0 || st.bytes != 0 {
+		t.Fatalf("dir without README must be skipped, got %+v", st)
+	}
+
+	after := testutil.ToFloat64(goCacheTrimSkippedRootsTotal)
+	if delta := after - before; delta != 2 {
+		t.Fatalf("skipped-root counter must grow by exactly 2 over two runs (WARN is deduped, the counter is not), got delta %v", delta)
+	}
+
+	valid, _ := fakeGoCache(t)
+	validBefore := testutil.ToFloat64(goCacheTrimSkippedRootsTotal)
+	trimGoCacheDir(context.Background(), valid, 48*time.Hour, time.Now())
+	if delta := testutil.ToFloat64(goCacheTrimSkippedRootsTotal) - validBefore; delta != 0 {
+		t.Fatalf("a valid cache dir must not bump the skipped-root counter, got delta %v", delta)
+	}
+}

@@ -58,7 +58,7 @@ func exploreMatchLabels(m *dto.Metric, want map[string]string) bool {
 	return true
 }
 
-const metricFilesChangedMethod = "gocode_explore_files_changed_method_total"
+const metricFilesChangedMethod = "vaelor_explore_files_changed_method_total"
 
 // TestCountDiffTreeFilesMetric_DiffTree checks that a normal commit increments
 // the diff_tree method counter.

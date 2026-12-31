@@ -15,7 +15,7 @@ import (
 )
 
 // TestPublishCodeGraphAgeGauge_SeedsFromStoredMeta is the end-to-end
-// regression guard for the gocode_code_graph_age_seconds boot-warm fix
+// regression guard for the vaelor_code_graph_age_seconds boot-warm fix
 // (2026-07-01 metrics audit): on a fresh process start, no build cycle has
 // run yet, so the ONLY source of truth for a repo's last-build age is the
 // persisted code_graph_meta row. publishCodeGraphAgeGauge must read that row

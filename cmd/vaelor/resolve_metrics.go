@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -26,8 +27,9 @@ const (
 // catch. Cardinality: 5 series.
 var repoResolveTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_repo_resolve_total",
-		Help: "resolveRoot invocations by dispatch outcome (hit_absolute, hit_bare_root, hit_remote, hit_wp, miss).",
+		Namespace: metricsns.Namespace,
+		Name:      "repo_resolve_total",
+		Help:      "resolveRoot invocations by dispatch outcome (hit_absolute, hit_bare_root, hit_remote, hit_wp, miss).",
 	},
 	[]string{"outcome"},
 )

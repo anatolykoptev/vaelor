@@ -6,6 +6,7 @@ import (
 	"go/types"
 	"strings"
 
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"golang.org/x/tools/go/packages"
@@ -90,8 +91,9 @@ func (ix *implIndex) implementers(iface *types.Interface) []*types.Named {
 // unification plan (2026-07-02), ADR risk "func-value-alias shape
 // over-resolves a multi-assigned var".
 var funcValueAliasEdgesTotal = promauto.NewCounter(prometheus.CounterOpts{
-	Name: "gocode_goanalysis_func_value_alias_edges_total",
-	Help: "Count of CALLS edges resolved via the func-value-alias shape-class (var-func-binding / method-value dispatch through a package-level var's single static initializer).",
+	Namespace: metricsns.Namespace,
+	Name:      "goanalysis_func_value_alias_edges_total",
+	Help:      "Count of CALLS edges resolved via the func-value-alias shape-class (var-func-binding / method-value dispatch through a package-level var's single static initializer).",
 })
 
 // Resolve walks loaded packages and extracts type-aware call edges.

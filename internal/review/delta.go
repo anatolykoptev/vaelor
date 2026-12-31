@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -15,6 +16,9 @@ import (
 
 // DeltaInput configures a delta review.
 type DeltaInput struct {
+	// Executions are keyed by the exact repository-relative head path.
+	Executions      map[string][]TestExecution
+	ExecutionGaps   map[string][]ExecutionGap
 	Root            string // repo root (absolute path)
 	Base            string // base ref (default "HEAD~1")
 	Head            string // head ref (default "HEAD"; PR reviews pass "FETCH_HEAD")
@@ -31,22 +35,34 @@ type DeltaInput struct {
 	// CreatePRWorktree flow.
 	AnalysisRoot string
 
+	// TempAnalysisRoot marks AnalysisRoot as a per-call worktree that is removed
+	// when the handler returns. The warm graph is never kept for it, so a
+	// warming note would promise a retry that cannot reach this tree.
+	TempAnalysisRoot bool
+
 	// PathRewrite, when non-nil, is applied to gitdir paths extracted from
 	// worktree .git pointer files. Use this when git commands run inside a
 	// container where filesystem paths differ from host paths embedded in
 	// .git files (e.g. PATH_MAPPINGS=/home/user:/host remaps /home/user→/host).
 	PathRewrite func(string) string
+
+	// BuildCallGraph is an optional seam for the repo call-graph builder.
+	// nil uses callgraph.BuildFromRepo. Tool handlers inject their own seam so
+	// tests can drive the real handler without a cold go/types load.
+	BuildCallGraph func(context.Context, callgraph.TraceRepoInput) (*callgraph.CallGraph, error)
 }
 
 // DeltaResult is the output of a delta review.
 type DeltaResult struct {
-	ChangedFiles    []FileDiff       `json:"changed_files"`
-	ChangedSymbols  []ChangedSymbol  `json:"changed_symbols"`
-	ImpactedSymbols []ImpactedSymbol `json:"impacted_symbols"`
-	UntestedSymbols []string         `json:"untested_symbols,omitempty"`
-	Snippets        []Snippet        `json:"snippets,omitempty"`
-	Risk            RiskGuidance     `json:"risk"`
-	Tier            string           `json:"tier"`
+	ExecutionMatches []ExecutionMatch `json:"-"`
+	ChangedFiles     []FileDiff       `json:"changed_files"`
+	ChangedSymbols   []ChangedSymbol  `json:"changed_symbols"`
+	ImpactedSymbols  []ImpactedSymbol `json:"impacted_symbols"`
+	UntestedSymbols  []string         `json:"untested_symbols,omitempty"`
+	Snippets         []Snippet        `json:"snippets,omitempty"`
+	Risk             RiskGuidance     `json:"risk"`
+	Tier             string           `json:"tier"`
+	Warnings         []string         `json:"warnings,omitempty"`
 }
 
 // ImpactedSymbol is a downstream symbol affected by a change.
@@ -60,24 +76,53 @@ type ImpactedSymbol struct {
 
 const defaultDeltaDepth = 2
 
-// DeltaReview runs the full delta review pipeline.
-func DeltaReview(ctx context.Context, input DeltaInput) (*DeltaResult, error) {
+// withDefaults fills unset options and pins both refs to object IDs.
+func (input DeltaInput) withDefaults(ctx context.Context) (DeltaInput, error) {
 	if input.Base == "" {
 		input.Base = "HEAD~1"
+	}
+	if input.Head == "" {
+		input.Head = "HEAD"
 	}
 	if input.Depth <= 0 {
 		input.Depth = defaultDeltaDepth
 	}
-
-	// The base..head DIFF resolves git refs against Root. The tree-walking
-	// stages (call graph, impact, snippets) parse the working tree on disk,
-	// so they run against analysisRoot — which callers may set to a worktree
-	// checked out at Head (#583). When empty, analysisRoot defaults to Root
-	// (the pre-#583 fast path, unchanged).
-	analysisRoot := input.AnalysisRoot
-	if analysisRoot == "" {
-		analysisRoot = input.Root
+	for _, ref := range []*string{&input.Base, &input.Head} {
+		sha, err := resolveRevision(ctx, input, *ref)
+		if err != nil {
+			return input, err
+		}
+		*ref = sha
 	}
+	if input.AnalysisRoot == "" {
+		input.AnalysisRoot = input.Root
+	}
+	return input, nil
+}
+
+// graphWarnings adds the call graph's degradation note, if any, to warnings.
+func graphWarnings(warnings []string, cg *callgraph.CallGraph, tempRoot bool) []string {
+	if tempRoot && cg.Warm != callgraph.WarmNone {
+		return append(warnings, "type-aware enrichment is unavailable for this head's temporary worktree (the warm graph is not kept for it), so the type-aware tier is not available for this call")
+	}
+	if note := callgraph.WarmNote(cg.Warm, cg.WarmCause); note != "" {
+		return append(warnings, note)
+	}
+	return warnings
+}
+
+// DeltaReview runs the full delta review pipeline.
+func DeltaReview(ctx context.Context, input DeltaInput) (*DeltaResult, error) {
+	input, err := input.withDefaults(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	// The base..head comparison resolves git objects against Root. The
+	// tree-walking stages (call graph, impact, snippets) parse the working tree
+	// on disk, so they run against analysisRoot — which callers may set to a
+	// worktree checked out at Head (#583). When empty, it defaults to Root.
+	analysisRoot := input.AnalysisRoot
 
 	// Step 1: Git diff — always against Root (refs, not files).
 	diffs, err := ChangedFilesRewrite(ctx, input.Root, input.PathRewrite, input.Base, input.Head)
@@ -90,7 +135,11 @@ func DeltaReview(ctx context.Context, input DeltaInput) (*DeltaResult, error) {
 
 	// Step 2: Build call graph for the analysis tree (Head's tree when a
 	// worktree was supplied, else the live checkout).
-	cg, err := callgraph.BuildFromRepo(ctx, callgraph.TraceRepoInput{
+	buildFromRepo := input.BuildCallGraph
+	if buildFromRepo == nil {
+		buildFromRepo = callgraph.BuildFromRepo
+	}
+	cg, err := buildFromRepo(ctx, callgraph.TraceRepoInput{
 		Root:     analysisRoot,
 		Language: input.Language,
 	})
@@ -98,40 +147,16 @@ func DeltaReview(ctx context.Context, input DeltaInput) (*DeltaResult, error) {
 		return nil, fmt.Errorf("build call graph: %w", err)
 	}
 
-	// Step 3: Intersect diffs with symbols. Symbols carry absolute File paths
-	// rooted at analysisRoot, so relPath must strip analysisRoot (not Root) to
-	// match the diff's repo-relative paths.
-	changed := ChangedSymbols(cg.Symbols, diffs, analysisRoot)
-
-	// Step 4: Impact analysis per changed symbol.
-	impactResults := make(map[string]*impact.Result)
-	var allImpacted []ImpactedSymbol
-	for _, cs := range changed {
-		ir := impact.Analyze(ctx, cg, cs.Symbol.Name, impact.Options{
-			MaxDepth: input.Depth,
-			OxCodes:  input.OxCodes,
-			Root:     analysisRoot,
-			Language: input.Language,
-		})
-		if ir.Found {
-			impactResults[cs.Symbol.Name] = ir
-			for _, a := range ir.DirectCallers {
-				allImpacted = append(allImpacted, ImpactedSymbol{
-					Name: a.Name, File: a.File, Distance: a.Distance,
-					Confidence: a.Confidence, ChangedBy: cs.Symbol.Name,
-				})
-			}
-			for _, a := range ir.TransitiveCallers {
-				allImpacted = append(allImpacted, ImpactedSymbol{
-					Name: a.Name, File: a.File, Distance: a.Distance,
-					Confidence: a.Confidence, ChangedBy: cs.Symbol.Name,
-				})
-			}
-		}
+	// Step 3: Compare the declarations of the changed files at both revisions.
+	// The call graph only knows one tree, so it cannot tell added from modified
+	// and never sees what was removed.
+	changed, warnings, err := compareRevisions(ctx, input, analysisRoot, diffs)
+	if err != nil {
+		return nil, fmt.Errorf("compare revisions: %w", err)
 	}
 
-	// Step 5: Deduplicate impacted symbols.
-	allImpacted = dedup(allImpacted)
+	// Steps 4-5: Impact analysis per changed symbol, deduplicated.
+	impactResults, allImpacted := changedImpact(ctx, cg, input, analysisRoot, changed)
 
 	// Step 6: TESTED_BY detection — find changed symbols lacking tests.
 	// First pass: naming convention (TestXxx → Xxx).
@@ -141,7 +166,7 @@ func DeltaReview(ctx context.Context, input DeltaInput) (*DeltaResult, error) {
 	if input.OxCodes != nil {
 		enrichTestedSetViaOxCodes(ctx, input.OxCodes, analysisRoot, changed, testedSet)
 	}
-	untestedSymbols := computeUntestedSymbols(changed, testedSet)
+	untestedSymbols, matches := computeUntestedSymbols(changed, testedSet, input.Executions)
 
 	// Step 7: Source snippets (optional). Symbols' File paths are rooted at
 	// analysisRoot, so snippets must read from there too.
@@ -152,37 +177,95 @@ func DeltaReview(ctx context.Context, input DeltaInput) (*DeltaResult, error) {
 
 	// Step 8: Risk guidance.
 	risk := GenerateRiskGuidance(RiskInput{
+		ExecutionGaps:   matchedGaps(matches, input.ExecutionGaps),
 		ChangedSymbols:  changed,
 		ImpactResults:   impactResults,
 		UntestedSymbols: untestedSymbols,
 	})
 
 	return &DeltaResult{
-		ChangedFiles:    diffs,
-		ChangedSymbols:  changed,
-		ImpactedSymbols: allImpacted,
-		UntestedSymbols: untestedSymbols,
-		Snippets:        snippets,
-		Risk:            risk,
-		Tier:            cg.Tier,
+		ChangedFiles:     diffs,
+		ExecutionMatches: matches,
+		ChangedSymbols:   changed,
+		ImpactedSymbols:  allImpacted,
+		UntestedSymbols:  untestedSymbols,
+		Snippets:         snippets,
+		Risk:             risk,
+		Tier:             cg.Tier,
+		Warnings:         graphWarnings(warnings, cg, input.TempAnalysisRoot),
 	}, nil
+}
+
+// changedImpact runs impact analysis for every changed declaration still present
+// at head. Each one is matched to its own graph node, so same-named methods of
+// other receivers do not lend it their callers. Removed declarations have no
+// node: a lookup by name could only hit an unrelated symbol.
+func changedImpact(ctx context.Context, cg *callgraph.CallGraph, input DeltaInput, analysisRoot string, changed []ChangedSymbol) (map[string]*impact.Result, []ImpactedSymbol) {
+	byFile := make(map[string][]*parser.Symbol)
+	for _, s := range cg.Symbols {
+		rel := relPath(s.File, analysisRoot)
+		byFile[rel] = append(byFile[rel], s)
+	}
+	results := make(map[string]*impact.Result)
+	var impacted []ImpactedSymbol
+	for _, cs := range changed {
+		if cs.ChangeType == ChangeRemoved {
+			continue
+		}
+		target := graphDeclaration(byFile[cs.FileDiff.Path], cs.Symbol)
+		if target == nil {
+			continue
+		}
+		// The review uses graph edges only. Skip text searches for each
+		// declaration here. Test evidence is collected separately below.
+		ir := impact.Analyze(ctx, cg, cs.Symbol.Name, impact.Options{
+			MaxDepth: input.Depth,
+			Target:   target,
+		})
+		results[cs.FileDiff.Path+":"+cs.Symbol.Receiver+"."+cs.Symbol.Name] = ir
+		for _, a := range append(slices.Clone(ir.DirectCallers), ir.TransitiveCallers...) {
+			impacted = append(impacted, ImpactedSymbol{
+				Name: a.Name, File: a.File, Distance: a.Distance,
+				Confidence: a.Confidence, ChangedBy: cs.Symbol.Name,
+			})
+		}
+	}
+	return results, dedup(impacted)
+}
+
+// Go selects test files by suffix. A test_ prefix or a tests directory
+// does not exclude a declaration from the regular build.
+func isReviewTestFile(file string) bool {
+	if strings.HasSuffix(file, ".go") {
+		return strings.HasSuffix(file, "_test.go")
+	}
+	return langutil.IsTestFile(file)
 }
 
 // computeUntestedSymbols returns the names of changed PRODUCTION symbols that
 // have no detected test. Symbols defined in test files are excluded: a test
 // function or a test-only helper is not "untested production code", and
-// flagging it as such is noise that erodes trust in the review output.
-func computeUntestedSymbols(changed []ChangedSymbol, testedSet map[string]bool) []string {
+// flagging it as such is noise that erodes trust in the review output. Removed
+// symbols need no test.
+func computeUntestedSymbols(changed []ChangedSymbol, testedSet map[string]bool, runs map[string][]TestExecution) ([]string, []ExecutionMatch) {
+	var matches []ExecutionMatch
 	var out []string
 	for _, cs := range changed {
-		if langutil.IsTestFile(cs.Symbol.File) {
+		if cs.ChangeType == ChangeRemoved || isReviewTestFile(cs.Symbol.File) {
 			continue
 		}
-		if !testedSet[cs.Symbol.Name] {
+		// Evidence belongs to this declaration only. Never mutate the shared
+		// name-based set, since receivers and packages can share a name.
+		found := testedSet[cs.Symbol.Name]
+		for _, m := range matchExecutions(cs, runs[cs.FileDiff.Path], found) {
+			matches = append(matches, m)
+			found = found || m.Applied
+		}
+		if !found {
 			out = append(out, cs.Symbol.Name)
 		}
 	}
-	return out
+	return out, matches
 }
 
 // lowerFirstRune returns s with its first rune lower-cased. Used to match a
@@ -207,7 +290,7 @@ func buildTestedSet(symbols []*parser.Symbol) map[string]bool {
 			// Only *_test.go symbols are test markers. A production symbol that
 			// merely starts with "Test"/"Example" (e.g. an ExampleConfig type)
 			// must not mark another symbol as tested.
-			if !langutil.IsTestFile(s.File) {
+			if !isReviewTestFile(s.File) {
 				break
 			}
 			for _, prefix := range []string{"Test_", "Test", "Benchmark", "Fuzz", "Example"} {
@@ -265,7 +348,7 @@ func buildTestedSet(symbols []*parser.Symbol) map[string]bool {
 // that reference changed symbols inside their bodies.
 func enrichTestedSetViaOxCodes(ctx context.Context, oc *oxcodes.Client, root string, changed []ChangedSymbol, testedSet map[string]bool) {
 	for _, cs := range changed {
-		if testedSet[cs.Symbol.Name] {
+		if cs.ChangeType == ChangeRemoved || testedSet[cs.Symbol.Name] {
 			continue
 		}
 		resp, err := oc.SearchScoped(ctx, oxcodes.ScopedSearchInput{
@@ -279,7 +362,7 @@ func enrichTestedSetViaOxCodes(ctx context.Context, oc *oxcodes.Client, root str
 			continue
 		}
 		for _, m := range resp.Matches {
-			if langutil.IsTestFile(m.File) {
+			if isReviewTestFile(m.File) {
 				testedSet[cs.Symbol.Name] = true
 				break
 			}

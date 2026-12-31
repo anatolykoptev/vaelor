@@ -29,6 +29,7 @@ func parseAllFiles(ctx context.Context, files []*ingest.File) (*parseResults, er
 			Language:       f.Language,
 			IncludeBody:    false,
 			IncludeImports: true,
+			Ctx:            ctx,
 		}
 
 		// Single parse for symbols+calls instead of ParseFile + ExtractCalls (issue #400).

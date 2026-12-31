@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"os"
@@ -352,5 +353,99 @@ func TestSemanticSearch_Rung1Fits_RendersExactlyOne(t *testing.T) {
 
 	if count != 1 {
 		t.Fatalf("rung-1-fits case must render EXACTLY ONE rung, got %d (eager-render regression)", count)
+	}
+}
+
+func TestSemanticCompactRankedHead(t *testing.T) {
+	root := t.TempDir()
+	hits := buildSemanticCandidates(10, 3)
+	for i := range hits {
+		hits[i].FilePath = root + "/" + hits[i].FilePath
+	}
+	run := func(compact bool, budget int) string {
+		ctx := seedProvenanceSlot(t.Context())
+		input := SemanticSearchInput{Repo: root, Query: "handle", Compact: compact, MaxBytes: budget}
+		res, err := finalResult(ctx, input, semanticLadderDeps(), "repo", root, hits, nil, len(hits), 0, t.TempDir(), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := semanticResultText(t, res)
+		if compact && (!jsonDocumentDeclared(ctx) || !json.Valid([]byte(body)) || len(body) > budget) {
+			t.Fatalf("invalid compact document (%d bytes): %.120s", len(body), body)
+		}
+		return body
+	}
+	full := run(false, 8192)
+	var baseline semanticRespXML
+	if err := xml.Unmarshal([]byte(full), &baseline); err != nil {
+		t.Fatal(err)
+	}
+	for _, budget := range []int{8192, 512} {
+		body := run(true, budget)
+		var doc struct {
+			Files          []string
+			Total, Omitted int
+			Hits           []struct {
+				Name, Kind string
+				File, Line int
+				Distance   float64
+			}
+		}
+		if err := json.Unmarshal([]byte(body), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if doc.Total != len(hits) || len(doc.Hits)+doc.Omitted != len(hits) || len(doc.Hits) == 0 || strings.Contains(body, root) {
+			t.Fatal(body)
+		}
+		for i, h := range doc.Hits {
+			r := baseline.Results.Results[i]
+			if doc.Files[h.File] != strings.TrimPrefix(r.File, root+"/") || h.Name != r.Symbol.Value || h.Kind != r.Symbol.Kind || h.Line != r.Line || fmt.Sprintf("%.4f", h.Distance) != r.Distance {
+				t.Fatalf("rank %d changed: %+v", i, h)
+			}
+		}
+		if budget == 8192 && (len(doc.Files) != 3 || doc.Omitted != 0 || len(body) >= len(full)) {
+			t.Fatal(body)
+		}
+		t.Logf("budget %d: XML %d bytes, JSON %d bytes, hits %d", budget, len(full), len(body), len(doc.Hits))
+	}
+}
+
+func TestSemanticCompactOverWire(t *testing.T) {
+	t.Run("above default budget", func(t *testing.T) {
+		results := buildSemanticCandidates(1, 1)
+		results[0].SymbolName = strings.Repeat("x", mcpmeta.DefaultBudget)
+		res := callToolOverWire(t, "semantic_search", func(ctx context.Context, in SemanticSearchInput) (*mcp.CallToolResult, error) {
+			return compactSemanticResult(ctx, in, results, "", nil, ""), nil
+		}, map[string]any{"repo": t.TempDir(), "query": "handle", "compact": true, "max_bytes": mcpmeta.MaxBudget})
+		body := semanticResultText(t, res)
+		if !json.Valid([]byte(body)) || len(body) <= mcpmeta.DefaultBudget || len(body) > mcpmeta.MaxBudget {
+			t.Fatalf("expected complete JSON above default budget, got %d bytes", len(body))
+		}
+	})
+
+	root, sha := noResultGitRepo(t)
+	out := t.TempDir()
+	for _, n := range []int{0, 10} {
+		inv := &pipelineInvalidatorSpy{activeModel: "model"}
+		deps := staleTestDeps(&modelCheckerSpy{storedModel: "model"}, inv, buildSemanticCandidates(n, 3))
+		deps.indexedStateSeam = &indexedStateSpy{storedSHA: sha, storedModel: "model", embCount: 100}
+		res := callToolOverWire(t, "semantic_search", func(ctx context.Context, in SemanticSearchInput) (*mcp.CallToolResult, error) {
+			return handleSemanticSearch(ctx, in, deps, out)
+		}, map[string]any{"repo": root, "query": "handle", "compact": true, "max_bytes": 512})
+		body := semanticResultText(t, res)
+		var doc struct {
+			Status         string
+			Total, Omitted int
+			Hits           []semanticHit
+		}
+		if err := json.Unmarshal([]byte(body), &doc); err != nil || len(body) > 512 || inv.indexAsyncCalled {
+			t.Fatalf("wire result: %v %s", err, body)
+		}
+		if n == 0 && doc.Status != "no_match" {
+			t.Fatal(body)
+		}
+		if n > 0 && (len(doc.Hits) == 0 || doc.Total != n || doc.Omitted+len(doc.Hits) != n || res.Meta["full_result"] == nil) {
+			t.Fatalf("incomplete page: %s", body)
+		}
 	}
 }

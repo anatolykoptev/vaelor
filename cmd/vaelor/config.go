@@ -145,6 +145,11 @@ type Config struct {
 	// Empty means web search is disabled in repo_search.
 	GoSearchURL string
 
+	// GoSearchToken is the go-search consumer bearer key sent on every
+	// GoSearchURL call (required once go-search runs MCP_AUTH_MODE=enforce).
+	// Empty = no Authorization header. Env: GO_SEARCH_TOKEN. Never logged.
+	GoSearchToken string
+
 	// GitLabToken is the optional GitLab API token (PRIVATE-TOKEN).
 	GitLabToken string
 
@@ -476,7 +481,7 @@ const (
 	defaultLLMCacheTTL   = 60 // minutes
 
 	// defaultEmbedHTTPTimeout: generous default for the shared external embed host
-	// (code-rank-embed on embed.krolik.tools). Boot-time load (48 repos indexing in
+	// (code-rank-embed on the shared embed host). Boot-time load (48 repos indexing in
 	// parallel) causes p99 > 30s on a 32-text sub-batch. 120s gives ≈4× headroom
 	// over the observed 30s timeout tail while still bounding a stuck goroutine.
 	// Override via EMBED_HTTP_TIMEOUT env (Go duration syntax, e.g. "90s", "2m").
@@ -683,6 +688,7 @@ func loadConfig() (Config, error) {
 		AutoIndexMaxFilesPerRepo: autoIndexMaxFiles,
 		OxBrowserURL:             env.Str("OX_BROWSER_URL", ""),
 		GoSearchURL:              env.Str("GO_SEARCH_URL", ""),
+		GoSearchToken:            env.Str("GO_SEARCH_TOKEN", ""),
 		GitLabToken:              env.Str("GITLAB_TOKEN", ""),
 		GitLabURL:                env.Str("GITLAB_URL", ""),
 		SourcegraphURL:           env.Str("SOURCEGRAPH_URL", ""),

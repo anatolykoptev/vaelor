@@ -12,11 +12,15 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
-// Refusal reasons: a bounded label set for gocode_repo_file_refused_total.
+// LiveWorktree reports whether this process works on saved editor changes.
+func LiveWorktree() bool { return os.Getenv("VAELOR_LIVE_WORKTREE") == "1" }
+
+// Refusal reasons: a bounded label set for vaelor_repo_file_refused_total.
 const (
 	ReasonNotRegular = "not_regular"
 	ReasonTooLarge   = "too_large"
@@ -25,8 +29,9 @@ const (
 )
 
 var refusedTotal = promauto.NewCounterVec(prometheus.CounterOpts{
-	Name: "gocode_repo_file_refused_total",
-	Help: "Repo file reads refused by fsutil (symlink, special file, oversize, escape), by call site and reason.",
+	Namespace: metricsns.Namespace,
+	Name:      "repo_file_refused_total",
+	Help:      "Repo file reads refused by fsutil (symlink, special file, oversize, escape), by call site and reason.",
 }, []string{"site", "reason"})
 
 var (
@@ -114,7 +119,7 @@ func readBounded(root, rel string, limit int64) ([]byte, error) {
 }
 
 // ReportRefusal records a refused or failed repo-file read: it bumps
-// gocode_repo_file_refused_total{site,reason} and logs a warning. A missing
+// vaelor_repo_file_refused_total{site,reason} and logs a warning. A missing
 // file is the normal case for optional files and stays silent. component must
 // be a fixed string per call site (it is a metric label); the log carries the
 // error text only, never file contents.

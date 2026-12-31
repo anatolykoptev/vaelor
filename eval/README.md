@@ -117,7 +117,7 @@ Use the harness to decide whether to flip `RRF_WEIGHT_SPARSE` from 0.
 ### Prerequisites
 
 1. **P5 backfill complete**: `sparse_embedding` column must be populated
-   for the target repos (check `gocode_sparse_backfill_remaining` gauge in
+   for the target repos (check `vaelor_sparse_backfill_remaining` gauge in
    Prometheus — should be 0 or near 0).
 2. **`SPARSE_EMBED_URL` set** on the Vaelor server: enables sparse embed
    and retrieval. Without it the sparse arm is a no-op.

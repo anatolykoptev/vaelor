@@ -384,7 +384,7 @@ func counterValue(c prometheus.Counter) float64 {
 }
 
 // TestSparseWriteFailure_BumpsWriteCounter verifies that a sparse UPDATE failure
-// via the per-row legacy path bumps gocode_sparse_embed_failures_total{stage="write"}.
+// via the per-row legacy path bumps vaelor_sparse_embed_failures_total{stage="write"}.
 // NOTE: production now uses the batch path (withWriteSparsesBatchFn); this test
 // exercises the per-row writeSparse field which is kept for backward compat but is
 // no longer the production path. See TestSparseBatchWrite_FailureBumpsCounterByBatchSize.

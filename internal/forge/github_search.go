@@ -615,7 +615,6 @@ func (g *GitHubForge) SearchRepos(ctx context.Context, query, sort string) (_ []
 			Stars       int      `json:"stargazers_count"`
 			Language    string   `json:"language"`
 			Topics      []string `json:"topics"`
-			PushedAt    string   `json:"pushed_at"`
 			Archived    bool     `json:"archived"`
 			HTMLURL     string   `json:"html_url"`
 		} `json:"items"`
@@ -632,7 +631,6 @@ func (g *GitHubForge) SearchRepos(ctx context.Context, query, sort string) (_ []
 			Stars:       item.Stars,
 			Language:    item.Language,
 			Topics:      item.Topics,
-			LastPush:    item.PushedAt,
 			Archived:    item.Archived,
 			HTMLURL:     item.HTMLURL,
 		})

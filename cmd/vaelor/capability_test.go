@@ -13,7 +13,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// capabilityGaugeValue reads the value of gocode_capability_enabled for the
+// capabilityGaugeValue reads the value of vaelor_capability_enabled for the
 // given capability label from the default Prometheus registry. Returns false
 // and ok=false when the labelled series does not exist (so tests can assert
 // the pre-touch guarantee: every known capability has a series from boot).
@@ -24,7 +24,7 @@ func capabilityGaugeValue(t *testing.T, capability string) (val float64, ok bool
 		t.Fatalf("gather metrics: %v", err)
 	}
 	for _, mf := range mfs {
-		if mf.GetName() != "gocode_capability_enabled" {
+		if mf.GetName() != "vaelor_capability_enabled" {
 			continue
 		}
 		for _, m := range mf.GetMetric() {
@@ -40,6 +40,16 @@ func capabilityGaugeValue(t *testing.T, capability string) (val float64, ok bool
 		}
 	}
 	return 0, false
+}
+
+// seedCapabilityEnabled sets the capability series to 1 (the sentinel) and
+// registers a cleanup that returns it to 0. Called at the top of a "disabled"
+// test so the final 0 can only come from the disable path itself — a test that
+// never seeds would pass trivially against the init() pre-touch default.
+func seedCapabilityEnabled(t *testing.T, name string) {
+	t.Helper()
+	capabilityGauge.WithLabelValues(name).Set(1)
+	t.Cleanup(func() { capabilityGauge.WithLabelValues(name).Set(0) })
 }
 
 // --- Pre-touch: every known capability series exists from a cold start ------
@@ -65,10 +75,10 @@ func TestCapabilityGauge_PreTouchAllSeriesExist(t *testing.T) {
 		t.Run(c, func(t *testing.T) {
 			val, ok := capabilityGaugeValue(t, c)
 			if !ok {
-				t.Fatalf("gocode_capability_enabled{capability=%q} series missing — pre-touch failed", c)
+				t.Fatalf("vaelor_capability_enabled{capability=%q} series missing — pre-touch failed", c)
 			}
 			if val != 0 {
-				t.Errorf("gocode_capability_enabled{capability=%q} = %v, want 0 (pre-touched default)", c, val)
+				t.Errorf("vaelor_capability_enabled{capability=%q} = %v, want 0 (pre-touched default)", c, val)
 			}
 		})
 	}
@@ -91,11 +101,14 @@ func TestCapabilityGauge_SparseRetrievalEnabled(t *testing.T) {
 		t.Fatal("sparse_retrieval series missing")
 	}
 	if val != 1 {
-		t.Errorf("gocode_capability_enabled{capability=\"sparse_retrieval\"} = %v, want 1 (enabled)", val)
+		t.Errorf("vaelor_capability_enabled{capability=\"sparse_retrieval\"} = %v, want 1 (enabled)", val)
 	}
 }
 
+// Mutation: observability_metrics.go wireSparse, delete the setCapability("sparse_retrieval", false) call(s) -> this test fails.
 func TestCapabilityGauge_SparseRetrievalDisabled(t *testing.T) {
+	// seeded to 1 first: only the disable path can turn it back to 0
+	seedCapabilityEnabled(t, "sparse_retrieval")
 	cfg := Config{SparseEmbedURL: "", SparseEmbedModel: "splade-v3-distilbert", SparseEmbedMaxArray: 32}
 	sc, _ := wireSparse(cfg, zeroRRFWeights())
 	if sc != nil {
@@ -106,7 +119,7 @@ func TestCapabilityGauge_SparseRetrievalDisabled(t *testing.T) {
 		t.Fatal("sparse_retrieval series missing")
 	}
 	if val != 0 {
-		t.Errorf("gocode_capability_enabled{capability=\"sparse_retrieval\"} = %v, want 0 (disabled)", val)
+		t.Errorf("vaelor_capability_enabled{capability=\"sparse_retrieval\"} = %v, want 0 (disabled)", val)
 	}
 }
 
@@ -134,11 +147,14 @@ func TestCapabilityGauge_GitHubAppAuthEnabled(t *testing.T) {
 		t.Fatal("github_app_auth series missing")
 	}
 	if val != 1 {
-		t.Errorf("gocode_capability_enabled{capability=\"github_app_auth\"} = %v, want 1 (enabled)", val)
+		t.Errorf("vaelor_capability_enabled{capability=\"github_app_auth\"} = %v, want 1 (enabled)", val)
 	}
 }
 
+// Mutation: config.go loadGithubAppConfig, delete the setCapability("github_app_auth", false) call(s) -> this test fails.
 func TestCapabilityGauge_GitHubAppAuthDisabledPartial(t *testing.T) {
+	// seeded to 1 first: only the disable path can turn it back to 0
+	seedCapabilityEnabled(t, "github_app_auth")
 	// Partial config (APP_ID set, INSTALLATION_ID missing) → disabled, gauge 0.
 	t.Setenv("VAELOR_GITHUB_APP_ID", "123")
 	t.Setenv("VAELOR_GITHUB_APP_INSTALLATION_ID", "")
@@ -153,7 +169,7 @@ func TestCapabilityGauge_GitHubAppAuthDisabledPartial(t *testing.T) {
 		t.Fatal("github_app_auth series missing")
 	}
 	if val != 0 {
-		t.Errorf("gocode_capability_enabled{capability=\"github_app_auth\"} = %v, want 0 (disabled)", val)
+		t.Errorf("vaelor_capability_enabled{capability=\"github_app_auth\"} = %v, want 0 (disabled)", val)
 	}
 }
 
@@ -163,7 +179,10 @@ func TestCapabilityGauge_GitHubAppAuthDisabledPartial(t *testing.T) {
 // pre-touch default (0); the WARN is the falsifiable disabled-signal (asserted
 // here alongside the gauge so the contract is one test).
 
+// Mutation: register.go buildLearningsStore, delete the setCapability("learnings_store", false) call(s) -> this test fails.
 func TestCapabilityGauge_LearningsStoreDisabled(t *testing.T) {
+	// seeded to 1 first: only the disable path can turn it back to 0
+	seedCapabilityEnabled(t, "learnings_store")
 	th, restore := captureSlog(t)
 	defer restore()
 
@@ -177,7 +196,7 @@ func TestCapabilityGauge_LearningsStoreDisabled(t *testing.T) {
 		t.Fatal("learnings_store series missing")
 	}
 	if val != 0 {
-		t.Errorf("gocode_capability_enabled{capability=\"learnings_store\"} = %v, want 0 (disabled)", val)
+		t.Errorf("vaelor_capability_enabled{capability=\"learnings_store\"} = %v, want 0 (disabled)", val)
 	}
 	if !warnContainsAttr(th.records, "learnings", "env_var", "LEARNINGS_DATABASE_URL") {
 		t.Error("expected WARN about LEARNINGS_DATABASE_URL unset, got none")
@@ -190,7 +209,10 @@ func TestCapabilityGauge_LearningsStoreDisabled(t *testing.T) {
 // call-time honesty (the tool response carries a disabled marker naming the
 // env var, not an empty result that reads as "nothing found").
 
+// Mutation: semantic_deps.go newSemanticDeps, delete the setCapability("semantic_search", false) call(s) -> this test fails.
 func TestCapabilityGauge_SemanticSearchDisabled(t *testing.T) {
+	// seeded to 1 first: only the disable path can turn it back to 0
+	seedCapabilityEnabled(t, "semantic_search")
 	th, restore := captureSlog(t)
 	defer restore()
 
@@ -204,7 +226,7 @@ func TestCapabilityGauge_SemanticSearchDisabled(t *testing.T) {
 		t.Fatal("semantic_search series missing")
 	}
 	if val != 0 {
-		t.Errorf("gocode_capability_enabled{capability=\"semantic_search\"} = %v, want 0 (disabled)", val)
+		t.Errorf("vaelor_capability_enabled{capability=\"semantic_search\"} = %v, want 0 (disabled)", val)
 	}
 	if !warnContainsAttr(th.records, "semantic_search", "env_var", "EMBED_URL") {
 		t.Error("expected WARN about EMBED_URL unset, got none")

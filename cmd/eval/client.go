@@ -168,21 +168,29 @@ func (c *MCPClient) Search(ctx context.Context, repo, query, language string, to
 	if language != "" {
 		args["language"] = language
 	}
+	data, err := c.callTool(ctx, restToolPath, args)
+	if err != nil {
+		return nil, err
+	}
+	return parseSemanticXML(data)
+}
+
+func (c *MCPClient) callTool(ctx context.Context, path string, args map[string]any) (string, error) {
 	body, err := json.Marshal(args)
 	if err != nil {
-		return nil, fmt.Errorf("marshal args: %w", err)
+		return "", fmt.Errorf("marshal args: %w", err)
 	}
 
-	url := c.BaseURL + restToolPath
+	url := c.BaseURL + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return nil, fmt.Errorf("build request: %w", err)
+		return "", fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("do request: %w", err)
+		return "", fmt.Errorf("do request: %w", err)
 	}
 	defer func() {
 		_, _ = io.Copy(io.Discard, resp.Body)
@@ -190,17 +198,18 @@ func (c *MCPClient) Search(ctx context.Context, repo, query, language string, to
 	}()
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusUnprocessableEntity {
-		return nil, fmt.Errorf("unexpected status %d", resp.StatusCode)
+		return "", fmt.Errorf("unexpected status %d", resp.StatusCode)
 	}
 
 	var parsed restCallToolResp
 	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
-		return nil, fmt.Errorf("decode response: %w", err)
+		return "", fmt.Errorf("decode response: %w", err)
 	}
+	data := joinContent(parsed.Content)
 	if parsed.IsError {
-		return nil, fmt.Errorf("tool returned error: %s", joinContent(parsed.Content))
+		return "", fmt.Errorf("tool returned error: %s", data)
 	}
-	return parseSemanticXML(joinContent(parsed.Content))
+	return data, nil
 }
 
 // joinContent concatenates all text content blocks (semantic_search emits one).
@@ -301,39 +310,11 @@ func (c *MCPClient) RepoAnalyze(ctx context.Context, repo, query, language strin
 	if language != "" {
 		args["language"] = language
 	}
-	body, err := json.Marshal(args)
+	data, err := c.callTool(ctx, restRepoAnalyzePath, args)
 	if err != nil {
-		return nil, fmt.Errorf("marshal args: %w", err)
+		return nil, err
 	}
-
-	url := c.BaseURL + restRepoAnalyzePath
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("build request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.HTTP.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("do request: %w", err)
-	}
-	defer func() {
-		_, _ = io.Copy(io.Discard, resp.Body)
-		_ = resp.Body.Close()
-	}()
-
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusUnprocessableEntity {
-		return nil, fmt.Errorf("unexpected status %d", resp.StatusCode)
-	}
-
-	var parsed restCallToolResp
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
-		return nil, fmt.Errorf("decode response: %w", err)
-	}
-	if parsed.IsError {
-		return nil, fmt.Errorf("tool returned error: %s", joinContent(parsed.Content))
-	}
-	return parseRepoAnalyzeXML(joinContent(parsed.Content))
+	return parseRepoAnalyzeXML(data)
 }
 
 // repoAnalyzeXML mirrors the repo_analyze tool's XML envelope. Only the

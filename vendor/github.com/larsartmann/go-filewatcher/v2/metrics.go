@@ -1,24 +1,16 @@
 package filewatcher
 
-// PrometheusCollector is a Prometheus metrics collector for the watcher.
-// It implements the prometheus.Collector interface:
+// PrometheusCollector exposes the watcher's Stats as dependency-free
+// metric descriptors. It does NOT implement the prometheus.Collector
+// interface (no Describe/Collect methods); instead, iterate
+// Counters() and Gauges() and adapt to your metrics system of choice
+// (Prometheus, OpenTelemetry, Datadog, etc.) without adding a
+// dependency to this library.
 //
-//	type Collector interface {
-//	    Describe(chan<- *Desc)
-//	    Collect(chan<- Metric)
-//	}
-//
-// Users register it with their prometheus.Registry:
-//
-//	import "github.com/prometheus/client_golang/prometheus"
-//
-//	collector := filewatcher.NewPrometheusCollector(watcher.Stats)
-//	prometheus.MustRegister(collector)
-//
-// The collector does not depend on prometheus/client_golang — it is a
-// standalone type that can be adapted by users to any metrics system
-// (Prometheus, OpenTelemetry, Datadog, etc.) without adding a dependency
-// to this library.
+// For prometheus/client_golang, wrap it in a small adapter that
+// implements Collector by delegating to Counters()/Gauges() — a
+// complete working adapter is in the "Prometheus" section of
+// README.md. Register the adapter (not this type) with your registry.
 //
 // The StatsFunc is called on each Collect invocation to retrieve the
 // current Stats snapshot. This allows the collector to be reused across
@@ -39,16 +31,24 @@ func NewPrometheusCollector(stats StatsFunc) *PrometheusCollector {
 	if stats == nil {
 		stats = func() Stats {
 			return Stats{
-				WatchCount:        0,
-				IsWatching:        false,
-				IsClosed:          false,
-				EventsProcessed:   0,
-				EventsFilteredOut: 0,
-				ErrorsEncountered: 0,
-				WatchErrors:       0,
-				Uptime:            0,
-				WatchLimit:        0,
-				WatchBudgetUsed:   0,
+				WatchCount:                  0,
+				IsWatching:                  false,
+				IsClosed:                    false,
+				EventsProcessed:             0,
+				EventsFilteredOut:           0,
+				EventsDroppedByMiddleware:   0,
+				EventsDroppedByBackpressure: 0,
+				ErrorsEncountered:           0,
+				ErrorsDropped:               0,
+				WatchErrors:                 0,
+				Uptime:                      0,
+				WatchLimit:                  0,
+				WatchBudgetCap:              0,
+				WatchBudgetUsed:             0,
+				FailedPaths:                 0,
+				CircuitBreakerState:         CircuitNone,
+				CaseSensitivity:             "",
+				CaseSensitivityMode:         CaseSensitivityAuto,
 			}
 		}
 	}
@@ -56,9 +56,12 @@ func NewPrometheusCollector(stats StatsFunc) *PrometheusCollector {
 	return &PrometheusCollector{
 		stats: stats,
 		describe: []string{
-			"Total events that passed all filters",
+			"Total events that reached the event channel",
 			"Events filtered out (dropped by filters)",
+			"Events dropped by middleware (rate limit, dedup, circuit breaker, etc.)",
+			"Events dropped because the event channel was full (DropOnFull mode)",
 			"Errors encountered during processing",
+			"Errors dropped because the error channel was full",
 			"Watch add failures (ENOSPC, permission denied, etc.)",
 		},
 	}
@@ -85,16 +88,21 @@ type GaugeMetric struct {
 // Metric name constants — used by Counters() and Gauges() to avoid goconst
 // violations when emitting the same metric name across calls.
 const (
-	metricEventsProcessed   = "filewatcher_events_processed_total"
-	metricEventsFilteredOut = "filewatcher_events_filtered_out_total"
-	metricErrorsEncountered = "filewatcher_errors_encountered_total"
-	metricWatchErrors       = "filewatcher_watch_errors_total"
-	metricWatchCount        = "filewatcher_watch_count"
-	metricIsWatching        = "filewatcher_is_watching"
-	metricIsClosed          = "filewatcher_is_closed"
-	metricUptimeSeconds     = "filewatcher_uptime_seconds"
-	metricWatchLimit        = "filewatcher_watch_limit"
-	metricWatchBudgetUsed   = "filewatcher_watch_budget_used_ratio"
+	metricEventsProcessed             = "filewatcher_events_processed_total"
+	metricEventsFilteredOut           = "filewatcher_events_filtered_out_total"
+	metricEventsDroppedByMiddleware   = "filewatcher_events_dropped_by_middleware_total"
+	metricEventsDroppedByBackpressure = "filewatcher_events_dropped_by_backpressure_total"
+	metricErrorsEncountered           = "filewatcher_errors_encountered_total"
+	metricErrorsDropped               = "filewatcher_errors_dropped_total"
+	metricWatchErrors                 = "filewatcher_watch_errors_total"
+	metricWatchCount                  = "filewatcher_watch_count"
+	metricIsWatching                  = "filewatcher_is_watching"
+	metricIsClosed                    = "filewatcher_is_closed"
+	metricUptimeSeconds               = "filewatcher_uptime_seconds"
+	metricWatchLimit                  = "filewatcher_watch_limit"
+	metricWatchBudgetCap              = "filewatcher_watch_budget_cap"
+	metricWatchBudgetUsed             = "filewatcher_watch_budget_used_ratio"
+	metricCaseSensitivity             = "filewatcher_case_sensitivity"
 )
 
 // Counters returns the current counter values from the watcher stats.
@@ -114,13 +122,28 @@ func (c *PrometheusCollector) Counters() []CounterMetric {
 			Value: stats.EventsFilteredOut,
 		},
 		{
-			Name:  metricErrorsEncountered,
+			Name:  metricEventsDroppedByMiddleware,
 			Help:  c.describe[2],
+			Value: stats.EventsDroppedByMiddleware,
+		},
+		{
+			Name:  metricEventsDroppedByBackpressure,
+			Help:  c.describe[3],
+			Value: stats.EventsDroppedByBackpressure,
+		},
+		{
+			Name:  metricErrorsEncountered,
+			Help:  c.describe[4],
 			Value: stats.ErrorsEncountered,
 		},
 		{
+			Name:  metricErrorsDropped,
+			Help:  c.describe[5],
+			Value: stats.ErrorsDropped,
+		},
+		{
 			Name:  metricWatchErrors,
-			Help:  c.describe[3],
+			Help:  c.describe[6],
 			Value: stats.WatchErrors,
 		},
 	}
@@ -153,13 +176,23 @@ func (c *PrometheusCollector) Gauges() []GaugeMetric {
 		},
 		{
 			Name:  metricWatchLimit,
-			Help:  "System inotify watch limit (0 if unknown)",
+			Help:  "System inotify watch limit before safety fraction (0 if unknown)",
 			Value: float64(stats.WatchLimit),
+		},
+		{
+			Name:  metricWatchBudgetCap,
+			Help:  "Effective watch budget cap after safety fraction",
+			Value: float64(stats.WatchBudgetCap),
 		},
 		{
 			Name:  metricWatchBudgetUsed,
 			Help:  "Percentage of inotify budget used (0.0-1.0)",
 			Value: stats.WatchBudgetUsed,
+		},
+		{
+			Name:  metricCaseSensitivity,
+			Help:  "Resolved case-sensitivity mode (0=case-sensitive, 1=case-insensitive, 2=auto)",
+			Value: stats.CaseSensitivityMode.GaugeValue(),
 		},
 	}
 }

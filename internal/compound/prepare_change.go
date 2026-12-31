@@ -2,20 +2,33 @@ package compound
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"slices"
+	"time"
 
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
 	"github.com/anatolykoptev/vaelor/internal/deadcode"
 	"github.com/anatolykoptev/vaelor/internal/graphx"
 	"github.com/anatolykoptev/vaelor/internal/impact"
+	"github.com/anatolykoptev/vaelor/internal/oxcodes"
+	"github.com/anatolykoptev/vaelor/internal/parser"
 )
 
 const (
+	// defaultPrepareDepth is the traversal depth when MaxDepth is not set.
+	defaultPrepareDepth = 5
+
 	// topPageRankSampleSize is the number of top-ranked symbols fetched to
 	// compute the repo-level decile threshold.
 	topPageRankSampleSize = 20
 	// decileDivisor is used to split the sample into deciles (top-10%).
 	decileDivisor = 10
+
+	// stringRefTimeout bounds the single ox-codes string-reference lookup.
+	stringRefTimeout = 8 * time.Second
+
+	deadWarning = "symbol appears to have no callers — consider removing instead of changing"
 )
 
 // PrepareChangeOpts configures pre-change analysis.
@@ -33,6 +46,22 @@ type PrepareChangeOpts struct {
 	// graph. When set, takes precedence over Repo for graph lookups because
 	// the graph is indexed under the resolved path, not the user-facing one.
 	Root string
+
+	// OxCodes optionally verifies that a statically dead target is not
+	// referenced by name inside function bodies (callbacks, reflection,
+	// globals()["x"]() dispatch). Needs Root. Nil keeps the static verdict.
+	OxCodes *oxcodes.Client
+
+	// Language overrides the resolved declaration language for scoped search.
+	Language string
+
+	// Target is the exact declaration from cg.Symbols to assess. Nil resolves
+	// the symbol name to its first match.
+	Target *parser.Symbol
+
+	// TestCoverage is optional caller-supplied per-test execution evidence. It needs
+	// Root to map profile paths to files.
+	TestCoverage []TestCoverage
 }
 
 // PrepareChangeResult is the output of pre-change risk assessment.
@@ -54,14 +83,20 @@ type PrepareChangeResult struct {
 	// top decile (top 10% by TopPageRank). Nil when Graph is cold or no
 	// caller qualifies — omitted from JSON output in that case.
 	HighPRCallers []string `json:"high_pagerank_callers,omitempty"`
+
+	// TestSelection lists tests to run for Go and Python production targets; nil otherwise.
+	TestSelection *TestSelection `json:"test_selection,omitempty"`
 }
 
 // PrepareChange runs pre-change risk assessment for a named symbol.
 // It aggregates impact analysis (blast radius) and dead code detection.
 func PrepareChange(ctx context.Context, cg *callgraph.CallGraph, symbolName string, opts PrepareChangeOpts) *PrepareChangeResult {
 	result := &PrepareChangeResult{Tier: cg.Tier}
+	if opts.MaxDepth <= 0 {
+		opts.MaxDepth = defaultPrepareDepth
+	}
 
-	impactResult := impact.Analyze(ctx, cg, symbolName, impact.Options{MaxDepth: opts.MaxDepth})
+	impactResult := impact.Analyze(ctx, cg, symbolName, impact.Options{MaxDepth: opts.MaxDepth, Target: opts.Target})
 	result.Impact = impactResult
 	result.Found = impactResult.Found
 
@@ -69,24 +104,29 @@ func PrepareChange(ctx context.Context, cg *callgraph.CallGraph, symbolName stri
 		return result
 	}
 
-	// Populate symbol info from the call graph.
-	for _, sym := range cg.Symbols {
-		if sym.Name == symbolName {
-			result.Symbol = SymbolInfo{
-				Name:       sym.Name,
-				Kind:       string(sym.Kind),
-				File:       sym.File,
-				StartLine:  sym.StartLine,
-				EndLine:    sym.EndLine,
-				Signature:  sym.Signature,
-				Complexity: sym.Complexity,
-				Receiver:   sym.Receiver,
-			}
-			break
+	// Take the target impact used (opts.Target, qualified "Receiver.Name" or
+	// first bare-name match) and use that one symbol's identity below.
+	target := impactResult.Target
+	if target != nil {
+		if opts.Language == "" {
+			opts.Language = target.Language
 		}
+		result.Symbol = SymbolInfo{
+			Name:       target.Name,
+			Kind:       string(target.Kind),
+			File:       target.File,
+			StartLine:  target.StartLine,
+			EndLine:    target.EndLine,
+			Signature:  target.Signature,
+			Complexity: target.Complexity,
+			Receiver:   target.Receiver,
+		}
+		result.TestSelection = selectTests(cg, impactResult, opts)
 	}
 
-	// Run dead code analysis with exported symbols included so we can check our target.
+	// Run dead code analysis with exported symbols included so we can check our
+	// target. The string-reference pass is deliberately not enabled here: it is
+	// repo-wide and capped, while only the target matters (see verifyDead).
 	dcResult := deadcode.Analyze(cg, deadcode.Options{
 		IncludeExported: true,
 		HookCallbacks:   cg.HookCallbacks,
@@ -94,20 +134,95 @@ func PrepareChange(ctx context.Context, cg *callgraph.CallGraph, symbolName stri
 	})
 	result.DeadCode = dcResult
 
-	for _, ds := range dcResult.DeadSymbols {
-		if ds.Name == symbolName {
-			result.IsDead = true
-			break
+	if target != nil {
+		if slices.Contains(cg.ExternalMethods, target) {
+			result.Warnings = append(result.Warnings, "possible callback through an external Go interface, even without a direct caller in this repository")
 		}
-	}
-
-	if result.IsDead {
-		result.Warnings = append(result.Warnings, "symbol appears to have no callers — consider removing instead of changing")
+		unresolved := unresolvedNamesakeCalls(cg, target)
+		if unresolved > 0 {
+			result.Warnings = append(result.Warnings, fmt.Sprintf(
+				"%d call site(s) use this name but could not be tied to one of its declarations; callers may be incomplete", unresolved))
+		}
+		for i, ds := range dcResult.DeadSymbols {
+			if ds.Name == target.Name && ds.File == target.File && ds.StartLine == int(target.StartLine) {
+				switch {
+				case result.TestSelection != nil && result.TestSelection.Reached > 0:
+					result.Warnings = append(result.Warnings, "Supplied test evidence reports execution despite missing static callers. Verify the profile revision.")
+					clearDead(result, i)
+				case target.Language == "go" && target.Kind == parser.KindMethod && cg.Warm != callgraph.WarmNone:
+					result.Warnings = append(result.Warnings, "Go type analysis is incomplete. Check interface registrations before removing this method.")
+					clearDead(result, i)
+				case unresolved > 0:
+					clearDead(result, i)
+				default:
+					result.IsDead = true
+					verifyDead(ctx, opts, result, i)
+				}
+				break
+			}
+		}
 	}
 
 	result.CommunitiesCrossed, result.HighPRCallers = enrichWithGraph(ctx, opts, result.Symbol, impactResult.DirectCallers)
 
 	return result
+}
+
+// verifyDead settles a statically dead target (DeadSymbols[idx]) with one
+// ox-codes string-reference lookup for that name only, mirroring dead_code's
+// second pass for callbacks, reflection and globals()["name"]() dispatch.
+//   - no OxCodes configured: the static verdict stands (previous behaviour);
+//   - referenced: not dead, and removed from the dead summary;
+//   - lookup failed: the verdict is unknown, so is_dead is cleared and the
+//     warning does not recommend removal.
+func verifyDead(ctx context.Context, opts PrepareChangeOpts, result *PrepareChangeResult, idx int) {
+	if opts.OxCodes == nil || opts.Root == "" {
+		result.Warnings = append(result.Warnings,
+			"no static callers found; check dynamic references before treating this symbol as unused")
+		return
+	}
+	sctx, cancel := context.WithTimeout(ctx, stringRefTimeout)
+	defer cancel()
+	found, err := deadcode.HasStringRef(sctx, opts.OxCodes, opts.Root, opts.Language, result.Symbol.Name)
+	if err == nil && !found {
+		result.Warnings = append(result.Warnings, deadWarning)
+		return
+	}
+	if err != nil {
+		slog.Debug("prepare_change: string-reference check failed", "symbol", result.Symbol.Name, "err", err)
+		result.Warnings = append(result.Warnings,
+			"symbol has no static callers, but the string-reference check failed — do not remove it without verifying dynamic use")
+	}
+
+	clearDead(result, idx)
+}
+
+// unresolvedNamesakeCalls counts same-language calls to target's name that the
+// graph left unbound because several declarations share it (resolveCall binds
+// a call across directories only when the name is unique). Any of them may be a
+// caller of target. Zero when the name is unique.
+func unresolvedNamesakeCalls(cg *callgraph.CallGraph, target *parser.Symbol) int {
+	if len(callgraph.FindSymbols(cg.Symbols, target.Name)) < 2 {
+		return 0
+	}
+	n := 0
+	for _, e := range cg.Edges {
+		if e.Callee == nil && e.CalleeName == target.Name && (e.Caller == nil || e.Caller.Language == target.Language) {
+			n++
+		}
+	}
+	return n
+}
+
+// clearDead removes DeadSymbols[idx], a referenced or unverified target, from
+// the reported dead set. The matched entry guarantees at least one function in
+// the denominator.
+func clearDead(result *PrepareChangeResult, idx int) {
+	result.IsDead = false
+	dc := result.DeadCode
+	dc.DeadSymbols = slices.Delete(dc.DeadSymbols, idx, idx+1)
+	dc.DeadCount = len(dc.DeadSymbols)
+	dc.DeadRatio = float64(dc.DeadCount) / float64(dc.TotalFunctions)
 }
 
 // enrichWithGraph resolves community spread and high-pagerank callers using the

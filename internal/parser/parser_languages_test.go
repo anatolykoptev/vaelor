@@ -1318,7 +1318,7 @@ func TestParseSwiftFile_relationshipsConformance(t *testing.T) {
 // TestParseSwiftFile_genericFunction guards against the generic type parameter
 // being captured as the function name for "func swap<T>(...)".
 // The Swift grammar emits: function_declaration > simple_identifier["swap"] > type_parameters.
-// swiftNameNode scans children left-to-right and must find "swap" before type_parameters.
+// firstChildOfType scans children left-to-right and must find "swap" before type_parameters.
 // Anti-tautology: asserts against parser.ParseFile return value.
 func TestParseSwiftFile_genericFunction(t *testing.T) {
 	t.Parallel()

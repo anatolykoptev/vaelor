@@ -1,9 +1,33 @@
 package main
 
 import (
+	"context"
 	"reflect"
 	"testing"
+
+	"github.com/anatolykoptev/vaelor/internal/forge"
 )
+
+// TestHandleIssuesMode_DoesNotUseSearchReposDefault proves GITHUB_SEARCH_REPOS
+// is scoped to quick code search only: issue/PR search without an explicit repo
+// must remain a caller error even when that env default is configured.
+// Falsification: pass deps.GithubSearchRepos back into resolveQuickRepos in
+// handleIssuesMode → the search proceeds instead of returning IsError.
+func TestHandleIssuesMode_DoesNotUseSearchReposDefault(t *testing.T) {
+	deps := depsWithForges(&fakeForge{kind: forge.GitHub})
+	deps.GithubSearchRepos = []string{"owner/default"}
+
+	res, err := handleIssuesMode(context.Background(), RepoAnalyzeInput{
+		Type:  "issue",
+		Query: "regression",
+	}, deps)
+	if err != nil {
+		t.Fatalf("handleIssuesMode returned transport error: %v", err)
+	}
+	if res == nil || !res.IsError {
+		t.Fatalf("handleIssuesMode with no explicit repo and configured code-search default: got %+v, want tool error", res)
+	}
+}
 
 // TestResolveQuickRepos_DefaultsFallback proves the GithubSearchRepos config
 // field (GITHUB_SEARCH_REPOS env var) is honored: when the caller supplies

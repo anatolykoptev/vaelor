@@ -2,12 +2,108 @@ package goanalysis_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/anatolykoptev/vaelor/internal/goanalysis"
 )
+
+// Each case is one local type with the same two methods, in its own file. Only a
+// type whose value becomes an ext.Extender may report Extend, and none may
+// report Extra: a matching method set alone is not evidence of use.
+//
+// Mutation that must turn it RED: in LoadPackages run collectExternalMethods
+// after releaseUnreadTypeInfo.
+func TestLoadPackages_ExternalMethods(t *testing.T) {
+	live := map[string]string{
+		"Appended":  `func appended(in []ext.Extender) []ext.Extender { return append(in, &Appended{}) }`,
+		"Asserted":  `var _ ext.Extender = (*Asserted)(nil)`,
+		"Assigned":  `func assigned() { var e ext.Extender; e = &Assigned{}; _ = e }`,
+		"Converted": `var converted = ext.Extender(&Converted{})`,
+		"Element":   `var element = []ext.Extender{&Element{}}`,
+		"Field":     `var field = ext.Options{Main: &Field{}}`,
+		"Returned":  `func NewReturned() ext.Extender { return &Returned{} }`,
+		"Sent":      `func sent(c chan<- ext.Extender) { c <- &Sent{} }`,
+		"Tuple": `func mkTuple() (*Tuple, error) { return nil, nil }
+
+func tuple() { ext.RegisterPair(mkTuple()) }`,
+		"Wrapped":  `func wrapped() { ext.WithExtenders(ext.Box(&Wrapped{})) }`,
+		"Variadic": `func variadic() { ext.Register(nil, &Variadic{}) }`,
+	}
+	dead := map[string]string{
+		"NotRegistered": `func notRegistered() { _ = ext.Box(&NotRegistered{}) }`,
+		"JustLogged":    `func justLogged() { ext.Any(ext.Box(&JustLogged{})) }`,
+		"OtherOption":   `func otherOption() { ext.WithOtherOptions(ext.Box(&OtherOption{})) }`,
+		"Boxed":         `func boxed() { ext.Any(&Boxed{}) }`,
+		"Concrete":      `func concrete(*Concrete) { concrete(&Concrete{}) }`,
+		"LocalIface":    "type local interface{ Extend() }\n\nvar localIface local = &LocalIface{}",
+		"Structural":    ``,
+	}
+
+	files := map[string]string{
+		"ext/go.mod": "module example.com/ext\n\ngo 1.22\n",
+		"ext/ext.go": `package ext
+
+type Extender interface{ Extend() }
+
+type Options struct{ Main Extender }
+
+func Register(...Extender) {}
+
+func RegisterPair(Extender, error) {}
+
+func Any(any) {}
+
+type Option struct { Value any }
+func Box(v any) Option { return Option{v} }
+func WithExtenders(...Option) {}
+func WithOtherOptions(...Option) {}
+`,
+		"repo/go.mod": "module example.com/repo\n\ngo 1.22\n\nrequire example.com/ext v0.0.0\n\nreplace example.com/ext => ../ext\n",
+	}
+	var want []string
+	for _, cases := range []map[string]string{live, dead} {
+		for name, use := range cases {
+			files["repo/"+name+".go"] = fmt.Sprintf(`package repo
+
+import "example.com/ext"
+
+var _ ext.Options
+
+type %[1]s struct{}
+
+func (*%[1]s) Extend() {}
+
+func (*%[1]s) Extra() {}
+
+%[2]s
+`, name, use)
+		}
+	}
+	for name := range live {
+		want = append(want, name+".go:Extend")
+	}
+
+	lr, err := goanalysis.LoadPackages(context.Background(), filepath.Join(writeFixture(t, files), "repo"), goanalysis.LoadOpts{Tests: true})
+	if err != nil {
+		t.Fatalf("LoadPackages: %v", err)
+	}
+	if len(lr.Errors) > 0 {
+		t.Fatalf("fixture must type-check: %v", lr.Errors)
+	}
+	var got []string
+	for _, m := range lr.ExternalMethods {
+		got = append(got, filepath.Base(m.File)+":"+m.Name)
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("ExternalMethods = %v\nwant %v", got, want)
+	}
+}
 
 // loadSats loads a temp module from src and returns its computed satisfactions.
 func loadSats(t *testing.T, src string) []goanalysis.Satisfaction {

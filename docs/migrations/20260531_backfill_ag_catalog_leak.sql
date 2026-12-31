@@ -15,8 +15,8 @@
 --
 -- Pre-conditions (VERIFY ALL before running):
 --   1. SR-A (DISCARD ALL AfterRelease hook, PR #173) is DEPLOYED and running.
---   2. gocode_schema_drift_total is NO LONGER climbing
---      (rate(gocode_schema_drift_total[5m]) == 0 for >10 min on :9897/metrics).
+--   2. vaelor_schema_drift_total is NO LONGER climbing
+--      (rate(vaelor_schema_drift_total[5m]) == 0 for >10 min on :9897/metrics).
 --      If it is still rising, new rows are still leaking — fix SR-A deploy first.
 --   3. No active indexing jobs (check go-code logs / :9897/metrics).
 --   4. public.* are the authoritative tables after SR-A — have a backup.
@@ -127,7 +127,7 @@ END $$;
 
 -- #############################################################################
 -- ##  PART B — DROP ORPHANS   (DESTRUCTIVE — run as -U memos, OWNER)          ##
--- ##  Run ONLY after PART A verified AND gocode_schema_drift_total flat >10m.  ##
+-- ##  Run ONLY after PART A verified AND vaelor_schema_drift_total flat >10m.  ##
 -- ##  ag_catalog.code_{repo_state,health_cache} are owned by `memos`; DROP     ##
 -- ##  IF EXISTS does not bypass ownership → must run as memos.                 ##
 -- ##                                                                           ##
@@ -149,7 +149,7 @@ END $$;
 
 -- =============================================================================
 -- Post-run checklist:
---   [ ] gocode_schema_drift_total flat (==0 rate) for all 3 tables >10 min
+--   [ ] vaelor_schema_drift_total flat (==0 rate) for all 3 tables >10 min
 --   [ ] semantic_search returns results for 2-3 formerly ag-only repos
 --   [ ] public.code_repo_state count matches pre-migration + ag-only delta
 --   [ ] No new "schema_drift" ERRORs in go-code logs

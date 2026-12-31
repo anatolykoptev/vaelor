@@ -3,8 +3,11 @@ package callgraph
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/gob"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
@@ -23,7 +26,9 @@ const (
 
 // cgL2KeyVersion is embedded in the Redis key prefix so a wire-format or
 // struct-shape change can invalidate stale L2 entries by bumping it.
-const cgL2KeyVersion = "v1"
+//
+//	v2: CallGraph.ExternalMethods
+const cgL2KeyVersion = "v2"
 
 // ResolverVersion identifies the call-edge semantics of this binary. Bump it in
 // any change that alters which edges BuildCallGraph / the typed pass produce
@@ -33,7 +38,11 @@ const cgL2KeyVersion = "v1"
 //
 //	1: bare-name resolution for every language
 //	2: Go call sites resolved under Go's scoping rules (graph_go.go)
-const ResolverVersion = 2
+//	3: Go `h.field.Method()` resolved through the field's declared type (graph_go_field.go)
+//	4: Go methods promoted from an embedded interface field dispatch to its implementers (goanalysis/resolver_dispatch.go)
+//	5: Merged graphs preserve distinct same-file method declarations.
+//	6: Python qualified calls account for module and class receivers.
+const ResolverVersion = 6
 
 // cgL2Prefix carries the resolver version so entries cached by an older resolver
 // are never read back.
@@ -65,6 +74,10 @@ var cgCache = &callGraphCache{
 	lru: cache.NewLRU[string, cgCacheEntry](cgCacheMaxSize),
 }
 
+// repoContentHashFn is the repo-freshness hash used to stamp and validate L2
+// entries. A variable so tests can count the full-tree walks it costs.
+var repoContentHashFn = ingest.RepoContentHash
+
 // SetL2 wires the process-level callgraph cache to Redis. Passing an empty
 // redisURL disables L2. Called once from cmd/go-code/register.go at startup.
 func SetL2(redisURL string) {
@@ -91,6 +104,7 @@ func SetL2(redisURL string) {
 // cannot mutate the LRU entry through it.
 func (c *callGraphCache) getWithAt(key, root string) (*CallGraph, time.Time, bool) {
 	c.mu.Lock()
+	l2 := c.l2
 	e, ok := c.lru.Get(key)
 	if ok {
 		if time.Since(e.at) <= cgCacheTTL {
@@ -102,11 +116,11 @@ func (c *callGraphCache) getWithAt(key, root string) (*CallGraph, time.Time, boo
 	}
 	c.mu.Unlock()
 
-	if c.l2 == nil {
+	if l2 == nil {
 		return nil, time.Time{}, false
 	}
 
-	data, err := c.l2.Get(context.Background(), key)
+	data, err := l2.Get(context.Background(), key)
 	if err != nil {
 		return nil, time.Time{}, false
 	}
@@ -117,9 +131,13 @@ func (c *callGraphCache) getWithAt(key, root string) (*CallGraph, time.Time, boo
 	}
 
 	// Validate content hash before trusting a cross-process L2 entry.
-	if ingest.RepoContentHash(root) != entry.ContentHash {
-		// Stale L2 entry; delete it to avoid serving it again.
-		_ = c.l2.Del(context.Background(), key)
+	if repoContentHashFn(root) != entry.ContentHash {
+		// Stale L2 entry; delete it to avoid serving it again. A concurrent
+		// set may write a fresh entry between the hash check and this Del, so
+		// the delete can discard that fresh entry. That costs one rebuild but
+		// can never serve stale data, which is acceptable for this best-effort
+		// cache with a TTL backstop.
+		_ = l2.Del(context.Background(), key)
 		return nil, time.Time{}, false
 	}
 
@@ -139,7 +157,6 @@ func (c *callGraphCache) get(key, root string) (*CallGraph, bool) {
 }
 
 func (c *callGraphCache) set(key string, cg *CallGraph, root string) {
-	hash := ingest.RepoContentHash(root)
 	at := time.Now()
 
 	c.mu.Lock()
@@ -148,10 +165,37 @@ func (c *callGraphCache) set(key string, cg *CallGraph, root string) {
 	c.mu.Unlock()
 
 	if l2 != nil {
+		// The content hash walks the whole repo and is read only by the L2
+		// wire entry; an L1-only process must not pay for it.
+		hash := repoContentHashFn(root)
 		if data, err := encodeCGEntry(cg, at, hash); err == nil {
 			_ = l2.Set(context.Background(), key, data, cgCacheTTL)
 		}
 	}
+}
+
+// liveCacheKey takes the stamp before parsing so a concurrent save cannot
+// label an old graph with the next revision. Include the entire source tree
+// because typed dispatch can cross the requested language or focus.
+func liveCacheKey(ctx context.Context, input TraceRepoInput) (string, error) {
+	key := cgCacheKey(input)
+	if !ingest.LiveWorktree() {
+		return key, nil
+	}
+	tree, err := ingest.IngestRepo(ctx, ingest.IngestOpts{Root: input.Root})
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	for _, file := range tree.Files {
+		fmt.Fprintf(h, "%q:%d:%d\n", file.RelPath, file.Size, file.ModTime.UnixNano())
+	}
+	for _, name := range []string{"go.mod", "go.sum", "go.work", "go.work.sum"} {
+		if info, err := os.Lstat(filepath.Join(input.Root, name)); err == nil {
+			fmt.Fprintf(h, "%q:%d:%d\n", name, info.Size(), info.ModTime().UnixNano())
+		}
+	}
+	return fmt.Sprintf("%s::live=%x", key, h.Sum(nil)), nil
 }
 
 // cgCacheKey produces a stable cache key from TraceRepoInput fields
@@ -215,8 +259,8 @@ func makeSymbolKey(s *parser.Symbol) symbolKey {
 	}
 }
 
-// relinkCallGraphSymbols rewrites every Edge.Caller and Edge.Callee to point
-// at the matching *parser.Symbol from cg.Symbols. gob decodes each pointer
+// relinkCallGraphSymbols rewrites every Edge.Caller, Edge.Callee and
+// ExternalMethods entry to point at the matching *parser.Symbol from cg.Symbols. gob decodes each pointer
 // separately, so without this step map[ *parser.Symbol ] consumers see the
 // cached graph as childless / everything-dead.
 func relinkCallGraphSymbols(cg *CallGraph) {
@@ -232,6 +276,11 @@ func relinkCallGraphSymbols(cg *CallGraph) {
 		}
 	}
 
+	for i, m := range cg.ExternalMethods {
+		if sym, ok := idx[makeSymbolKey(m)]; ok {
+			cg.ExternalMethods[i] = sym
+		}
+	}
 	for i := range cg.Edges {
 		e := &cg.Edges[i]
 		if e.Caller != nil {

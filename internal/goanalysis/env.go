@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/anatolykoptev/vaelor/internal/fsutil"
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -23,8 +25,9 @@ import (
 // | trust_unset (no predicate installed: every root is untrusted, a wiring bug
 // in production).
 var untrustedEnvTotal = promauto.NewCounterVec(prometheus.CounterOpts{
-	Name: "vaelor_goanalysis_untrusted_env_total",
-	Help: "go commands run with the hardened env (allowlisted vars, CGO_ENABLED=0, GOPROXY without direct) because the repo root is not trusted, by reason (untrusted_root, trust_unset).",
+	Namespace: metricsns.Namespace,
+	Name:      "goanalysis_untrusted_env_total",
+	Help:      "go commands run with the hardened env (allowlisted vars, CGO_ENABLED=0, GOPROXY without direct) because the repo root is not trusted, by reason (untrusted_root, trust_unset).",
 }, []string{"reason"})
 
 // Reasons for untrustedEnvTotal.
@@ -69,11 +72,22 @@ const (
 	goPathDir  = "/tmp/gopath"
 )
 
-// GoCacheDir returns the build cache GoEnv pins every analysis go command to
-// (appended after os.Environ, so it wins for trusted and untrusted roots
-// alike). The background gocache trimmer reads it so it bounds the cache the
-// server actually fills, even when the ambient GOCACHE points elsewhere.
-func GoCacheDir() string { return goCacheDir }
+// GoCacheDir lets editors share an existing cache. A missing external drive
+// must not cause Go to recreate the mount path on the internal disk.
+func GoCacheDir() string {
+	if fsutil.LiveWorktree() {
+		if dir := os.Getenv("GOCACHE"); filepath.IsAbs(dir) {
+			if st, err := os.Stat(dir); err == nil && st.IsDir() {
+				return dir
+			}
+		}
+	}
+	return goCacheDir
+}
+
+// scrubHomeDirMode is the mode for the scrub HOME directory: the scrub HOME is
+// private to the uid, so other users cannot read or write it.
+const scrubHomeDirMode os.FileMode = 0o700
 
 var (
 	scrubHomeOnce sync.Once
@@ -89,7 +103,7 @@ var (
 func scrubHome() string {
 	scrubHomeOnce.Do(func() {
 		d := filepath.Join(os.TempDir(), fmt.Sprintf("vaelor-gohome-%d", os.Getuid()))
-		if err := os.MkdirAll(d, 0o700); err != nil {
+		if err := os.MkdirAll(d, scrubHomeDirMode); err != nil {
 			slog.Warn("goanalysis: cannot create scrub HOME; using a non-existent one", "dir", d, "err", err)
 			d = "/nonexistent-vaelor-home"
 		}
@@ -152,7 +166,7 @@ func untrustedGoEnv(dir, reason string) []string {
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + scrubHome(),
 		"GOENV=off",
-		"GOCACHE=" + goCacheDir,
+		"GOCACHE=" + GoCacheDir(),
 		"GOPATH=" + goPathDir,
 		fmt.Sprintf("GOFLAGS=%s -p=%d -trimpath -buildvcs=false", ModFlag(dir), buildParallelism()),
 		"GOPROXY=" + proxyWithoutDirect(os.Getenv("GOPROXY")),

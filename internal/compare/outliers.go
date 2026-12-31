@@ -48,7 +48,7 @@ func CollectOutliers(snap *RepoSnapshot) Outliers {
 			out.MaxCognitive = OutlierFunc{Name: sym.Name, File: rel, Line: line, Value: cog}
 		}
 
-		fl := funcLines(sym)
+		fl := sym.LineCount()
 		if fl > out.MaxFuncLines.Value {
 			out.MaxFuncLines = OutlierFunc{Name: sym.Name, File: rel, Line: line, Value: fl}
 		}

@@ -54,8 +54,11 @@ func TestApplyBudgetAndTook_OverBudgetRetainsProvenanceFooter_F1(t *testing.T) {
 		t.Fatalf("the checkout_lag signal must survive shaping, got tail:\n%s",
 			truncForLog(got, 400))
 	}
-	if !strings.Contains(got, "took_ms=") {
-		t.Fatal("took_ms footer must still be present")
+	if strings.Contains(got, "took_ms") {
+		t.Fatal("took_ms must not enter the text")
+	}
+	if ms := tookMS(t, res); ms != 5 {
+		t.Fatalf("_meta.took_ms = %d, want 5", ms)
 	}
 }
 
@@ -129,8 +132,11 @@ func TestApplyBudgetAndTook_NothingToReport_NoFooter_F2(t *testing.T) {
 		t.Fatalf("a response with nothing to report must NOT carry a provenance "+
 			"footer, got:\n%s", got)
 	}
-	if !strings.Contains(got, "took_ms=") {
-		t.Fatal("took_ms footer must still be present on the quiet path")
+	if got != body {
+		t.Fatalf("a quiet response must equal the handler output byte for byte, got:\n%s", got)
+	}
+	if ms := tookMS(t, res); ms != 5 {
+		t.Fatalf("_meta.took_ms = %d, want 5 on the quiet path", ms)
 	}
 }
 

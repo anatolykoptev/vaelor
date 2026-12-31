@@ -303,7 +303,7 @@ func main() {
 				wantFrom, wantTo, callsEdgeSummary(edges))
 		}
 		if after-before != 1 {
-			t.Errorf("expected gocode_agegraph_typed_enrich_total{result=applied} to increment by 1 "+
+			t.Errorf("expected vaelor_agegraph_typed_enrich_total{result=applied} to increment by 1 "+
 				"when the go/types typed pass lands; before=%v after=%v", before, after)
 		}
 	})
@@ -436,7 +436,7 @@ func main() {
 				wantFrom, wantTo, callsEdgeSummary(edges))
 		}
 		if after-before != 1 {
-			t.Errorf("expected gocode_agegraph_typed_enrich_total{result=applied} to increment by 1 "+
+			t.Errorf("expected vaelor_agegraph_typed_enrich_total{result=applied} to increment by 1 "+
 				"when the go/types typed pass lands; before=%v after=%v", before, after)
 		}
 	})

@@ -52,7 +52,9 @@ func (h *typescriptHandler) Parse(path string, src []byte, opts ParseOpts) (*Par
 	if err != nil {
 		return nil, err
 	}
-	h.finalizeSymbols(result, path, src, opts)
+	if err := h.finalizeSymbols(result, path, src, opts); err != nil {
+		return nil, err
+	}
 	return result, nil
 }
 
@@ -65,7 +67,9 @@ func (h *typescriptHandler) ParseWithCalls(path string, src []byte, opts ParseOp
 	if err != nil || !shared {
 		return result, calls, shared, err
 	}
-	h.finalizeSymbols(result, path, src, opts)
+	if err := h.finalizeSymbols(result, path, src, opts); err != nil {
+		return nil, nil, true, err
+	}
 	return result, calls, true, nil
 }
 
@@ -76,11 +80,16 @@ func (h *typescriptHandler) ParseWithCalls(path string, src []byte, opts ParseOp
 // override-first for backfill hash reproduction. The rune append runs first so
 // ordinary + rune symbols are relabeled uniformly. Kept in one place so the two
 // entry points can never diverge.
-func (h *typescriptHandler) finalizeSymbols(result *ParseResult, path string, src []byte, opts ParseOpts) {
+func (h *typescriptHandler) finalizeSymbols(result *ParseResult, path string, src []byte, opts ParseOpts) error {
 	if strings.HasSuffix(path, ".svelte.ts") || strings.HasSuffix(path, ".svelte.js") {
-		result.Symbols = append(result.Symbols, collectRuneSymbols(src, path, opts.Parser)...)
+		runeSyms, err := collectRuneSymbols(opts.Ctx, src, path, opts.Parser)
+		if err != nil {
+			return err
+		}
+		result.Symbols = append(result.Symbols, runeSyms...)
 	}
 	applyDetectedSymbolLanguage(result, path, opts)
+	return nil
 }
 
 // MapCapture converts a tree-sitter capture to a Symbol for TypeScript/JavaScript.

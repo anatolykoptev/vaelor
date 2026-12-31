@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -69,7 +71,11 @@ func appendMetaFooter(body string, env mcpmeta.Envelope) string {
 	if err != nil {
 		return body
 	}
-	return body + "\n\n<!-- meta: " + string(js) + " -->"
+	// XML forbids "--" inside a comment. In marshaled JSON adjacent hyphens occur
+	// only within strings (a number never has two in a row), so escaping the
+	// second one keeps the decoded values identical.
+	safe := strings.ReplaceAll(string(js), "--", `-\u002d`)
+	return body + "\n\n<!-- meta: " + safe + " -->"
 }
 
 // spillFetchHint renders the retrieval instructions appended to every spill
@@ -99,6 +105,10 @@ func largeTextResult(text, toolName, outputDir string) *mcp.CallToolResult {
 	return textResult(summary)
 }
 
+// outputEntryTTL bounds how long spill files remain in outputDir. The pointer
+// is consumed within one agent turn, so an hour is generous.
+const outputEntryTTL = time.Hour
+
 // saveToFile writes content to a timestamped file in outputDir.
 // Returns the file path and true on success, or empty string and false on error.
 func saveToFile(content, toolName, outputDir string) (string, bool) {
@@ -113,8 +123,91 @@ func saveToFile(content, toolName, outputDir string) (string, bool) {
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil { //nolint:mnd,gosec
 		return "", false
 	}
+	reapOutputDir(outputDir, time.Now())
 
 	return path, true
+}
+
+// spillNameRe matches the names our writers give spill files:
+// <tool>_<UnixNano>.<ext> from saveToFile (.txt) and saveAnalysisFile
+// (.xml, .json, .txt). Anything else in outputDir is not ours to delete.
+var spillNameRe = regexp.MustCompile(`^[a-z][a-z0-9_]*_[0-9]{15,20}\.(?:txt|xml|json)$`)
+
+// reapBatch caps how many of our own regular spill files one reap pass
+// examines. The directory is listed by name and filtered by spillNameRe before
+// any stat, and only regular files count against the cap, so unrelated entries
+// and spill-shaped directories or symlinks never starve the pass; the fresh
+// spill files that can fill the cap expire within outputEntryTTL.
+const reapBatch = 256
+
+// reapInterval is the least time between two reap passes over one directory.
+// A pass lists the whole directory, so a spill pays that cost at most once per
+// interval however many spills a minute the server writes.
+const reapInterval = time.Minute
+
+// reapLast records when each directory was last reaped (dir -> time.Time).
+var reapLast sync.Map
+
+// reapDue reports whether dir may be reaped at now, and claims the slot when
+// it may, so concurrent spills run at most one pass per interval.
+func reapDue(dir string, now time.Time) bool {
+	for {
+		prev, loaded := reapLast.Load(dir)
+		if !loaded {
+			if _, raced := reapLast.LoadOrStore(dir, now); !raced {
+				return true
+			}
+			continue
+		}
+		if now.Sub(prev.(time.Time)) < reapInterval { //nolint:forcetypeassert // only reapDue stores here
+			return false
+		}
+		if reapLast.CompareAndSwap(dir, prev, now) {
+			return true
+		}
+	}
+}
+
+// reapOutputDir deletes our own spill files in outputDir that are older than
+// outputEntryTTL: regular files (never a symlink or directory) whose name
+// matches spillNameRe. outputDir is the dedicated spill directory (read_output
+// serves it), so an aged file with a spill name in it is ours. At most one
+// pass per reapInterval per directory. Cleanup is best-effort: a missing
+// directory, unreadable entry, or concurrent delete must never fail the save
+// that triggered it.
+func reapOutputDir(outputDir string, now time.Time) {
+	if reapDue(outputDir, now) {
+		reapOutputDirBatch(outputDir, now, reapBatch)
+	}
+}
+
+// reapOutputDirBatch is one unthrottled reap pass with the batch cap as a
+// parameter.
+func reapOutputDirBatch(outputDir string, now time.Time, batch int) {
+	dir, err := os.Open(outputDir) //nolint:gosec // operator-configured spill directory
+	if err != nil {
+		return
+	}
+	names, _ := dir.Readdirnames(-1) // a partial listing still reaps what it got
+	_ = dir.Close()
+	cutoff := now.Add(-outputEntryTTL)
+	examined := 0
+	for _, name := range names {
+		if !spillNameRe.MatchString(name) {
+			continue
+		}
+		path := filepath.Join(outputDir, name)
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if examined++; examined > batch {
+			return
+		}
+		if info.ModTime().Before(cutoff) {
+			_ = os.Remove(path)
+		}
+	}
 }
 
 // xmlMarshalFileResult marshals v as compact XML and always saves to file.
@@ -155,6 +248,16 @@ func xmlMarshalResult(v any, toolName, outputDir string) *mcp.CallToolResult {
 // class this migration removes.
 func xmlMarshalErrorFragment(err error) string {
 	return fmt.Sprintf("<error>%s</error>", escapeXML(err.Error()))
+}
+
+// marshalXMLDocument renders a complete XML document for response ladders.
+// If encoding fails, keep the standard error fragment without a prolog.
+func marshalXMLDocument(v any) string {
+	data, err := xml.Marshal(v)
+	if err != nil {
+		return xmlMarshalErrorFragment(err)
+	}
+	return xml.Header + string(data)
 }
 
 // xmlMarshalFragment marshals v as a bare XML fragment (no xml.Header prolog),

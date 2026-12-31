@@ -61,11 +61,14 @@ func spawnHealthBuild(repoKey string, cleanup func(), compute func(ctx context.C
 // without sleeping.
 var healthBuildDone = func(string) {}
 
+const healthFormatSARIF = "sarif"
+
 // CodeHealthInput is the input schema for the code_health tool.
 type CodeHealthInput struct {
+	Offset   int    `json:"offset,omitempty" jsonschema:"For focus=priorities, families, duplicates, similar and similar_all only. Pass next_offset to continue from the previous page."`
 	Repo     string `json:"repo" jsonschema:"Repository: GitHub slug (owner/repo), full GitHub URL, or absolute local host path (e.g. /home/user/src/project)"`
 	Language string `json:"language,omitempty" jsonschema:"Limit analysis to files of this language (e.g. go, python, rust)"`
-	Focus    string `json:"focus,omitempty" jsonschema:"Subdirectory path to limit scope (e.g. internal/auth, pkg/api), space-separated keywords (e.g. 'auth handler'), or 'magic_numbers' for detailed magic number report"`
+	Focus    string `json:"focus,omitempty" jsonschema:"Directory, space-separated keywords, magic_numbers, or a comparison mode. Start with families for similar Go functions, or priorities to rank those families by estimated savings and risk. Use similar for pairs, similar_all to include templates, duplicates for exact copies. Append :<path> to any mode, e.g. families:internal/auth."`
 	Format   string `json:"format,omitempty" jsonschema:"Output format: 'xml' (default) or 'sarif' (SARIF v2.1.0 JSON for GitHub Code Scanning)"`
 }
 
@@ -80,7 +83,15 @@ func registerCodeHealth(server *mcp.Server, cfg Config, deps analyze.Deps, semDe
 			"(complexity, test coverage, docs, error handling, " +
 			"dependency freshness, vulnerability security via OSV), " +
 			"maintenance hotspots, type relationships, and prioritized " +
-			"recommendations with estimated score impact. No LLM — " +
+			"recommendations with estimated score impact. " +
+			"focus=duplicates instead lists functions with identical source text " +
+			"(renamed copies included), without a database or embeddings; " +
+			"narrow it with focus=duplicates:<path> or language. " +
+			"For similar Go functions start with focus=families (or families:<path>). Each function is listed once with its links and scores. " +
+			"To choose what to merge use focus=priorities (or priorities:<path>): one summary per family, ranked by estimated lines saved " +
+			"and refactoring risk, with the families offset for details. " +
+			"focus=similar lists the same links pair by pair. focus=similar_all includes repetitive templates. " +
+			"For per-file granularity, use get_file_health. No LLM — " +
 			"fast, static analysis with registry version and CVE checks.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input CodeHealthInput) (*mcp.CallToolResult, error) {
 		if input.Repo == "" {
@@ -104,9 +115,13 @@ func registerCodeHealth(server *mcp.Server, cfg Config, deps analyze.Deps, semDe
 			}
 		}()
 
+		if res := dupFocusResult(ctx, root, input); res != nil {
+			return res, nil
+		}
+
 		// Cache-first: large repos take 30-90s and exceed the 60s MCP timeout.
 		// Skip cache for sarif format (different output structure) and special focus modes.
-		if graphStore != nil && input.Format != "sarif" && input.Focus == "" {
+		if graphStore != nil && input.Format != healthFormatSARIF && input.Focus == "" {
 			repoKey := codegraph.GraphNameFor(root)
 			_ = graphStore.EnsureHealthCacheTable(ctx)
 			if cached := graphStore.LoadHealthCache(ctx, repoKey); cached != nil {
@@ -243,7 +258,7 @@ func computeCodeHealth(
 		metrics.Grade = compare.ComputeGrade(metrics)
 	}
 
-	if input.Format == "sarif" {
+	if input.Format == healthFormatSARIF {
 		sarifReport := compare.BuildSARIF(sr.snap.Name, metrics, nil, nil, hotspots, outliers)
 		data, err := json.Marshal(sarifReport)
 		if err != nil {

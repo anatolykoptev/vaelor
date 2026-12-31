@@ -108,6 +108,7 @@ func (h *pythonHandler) mapMethod(node *sitter.Node, source []byte) *Symbol {
 		StartLine:  node.StartPoint().Row + 1,
 		EndLine:    node.EndPoint().Row + 1,
 		Signature:  extractSignature(node, source),
+		Receiver:   enclosingPythonClass(node, source),
 		IsPublic:   isPythonPublic(name),
 		Attributes: extractPythonDecorators(node, source),
 	}
@@ -133,6 +134,30 @@ func (h *pythonHandler) mapVariable(node *sitter.Node, source []byte) *Symbol {
 		Signature: extractSignature(node, source),
 		IsPublic:  isPythonPublic(name),
 	}
+}
+
+// enclosingPythonClass returns the name of the class whose body directly holds
+// the method node (through an optional decorated_definition), or "" when the
+// node is not a direct class member. Recording it as Symbol.Receiver is what
+// lets a qualified "Class.method" query match a Python method, the way
+// "Type.Method" matches a Go one.
+func enclosingPythonClass(node *sitter.Node, source []byte) string {
+	parent := node.Parent()
+	if parent != nil && parent.Type() == "decorated_definition" {
+		parent = parent.Parent()
+	}
+	if parent == nil || parent.Type() != "block" {
+		return ""
+	}
+	class := parent.Parent()
+	if class == nil || class.Type() != "class_definition" {
+		return ""
+	}
+	nameNode := class.ChildByFieldName("name")
+	if nameNode == nil {
+		return ""
+	}
+	return nameNode.Content(source)
 }
 
 // extractPythonDecorators extracts decorator names from a decorated_definition parent node.
@@ -177,4 +202,85 @@ func isAllCaps(name string) bool {
 		}
 	}
 	return hasLetter
+}
+
+// pythonModuleAliases handles module-scope "import pkg.mod as m" and
+// "from pkg import mod as m". Local imports have a narrower scope.
+func pythonModuleAliases(root *sitter.Node, source []byte) map[string]string {
+	var aliases map[string]string
+	for i := 0; i < int(root.NamedChildCount()); i++ {
+		stmt := root.NamedChild(i)
+		if stmt.Type() != "import_statement" && stmt.Type() != "import_from_statement" {
+			continue
+		}
+		for j := 0; j < int(stmt.NamedChildCount()); j++ {
+			child := stmt.NamedChild(j)
+			if child.Type() != "aliased_import" {
+				continue
+			}
+			name, alias := child.ChildByFieldName("name"), child.ChildByFieldName("alias")
+			if name == nil || alias == nil {
+				continue
+			}
+			if aliases == nil {
+				aliases = make(map[string]string)
+			}
+			path := name.Content(source)
+			aliases[alias.Content(source)] = path[strings.LastIndexByte(path, '.')+1:]
+		}
+	}
+	return aliases
+}
+
+// pythonReceiverModule only infers a local variable from an immediately
+// preceding literal assignment in the same block. Crossing intervening
+// statements would require tracking reassignments and control flow.
+func pythonReceiverModule(method *sitter.Node, src []byte, aliases map[string]string) string {
+	attr := method.Parent()
+	if attr == nil {
+		return ""
+	}
+	obj := attr.ChildByFieldName("object")
+	if obj == nil {
+		return ""
+	}
+	if obj.Type() != nodeIdentifier {
+		return pythonLiteralModule(obj)
+	}
+	name := obj.Content(src)
+	if value := previousPythonValue(attr.Parent(), name, src); value != nil {
+		return pythonLiteralModule(value)
+	}
+	return aliases[name]
+}
+
+func pythonLiteralModule(value *sitter.Node) string {
+	switch value.Type() {
+	case "list", "dictionary", "set", "tuple", "string":
+		return "builtins"
+	}
+	return ""
+}
+
+func previousPythonValue(call *sitter.Node, name string, src []byte) *sitter.Node {
+	const expression = "expression_statement"
+	if call == nil || call.Type() != "call" {
+		return nil
+	}
+	stmt := call.Parent()
+	if stmt == nil || stmt.Type() != expression {
+		return nil
+	}
+	prev := stmt.PrevNamedSibling()
+	if prev == nil || prev.Type() != expression {
+		return nil
+	}
+	assign := prev.NamedChild(0)
+	if assign == nil || assign.Type() != "assignment" {
+		return nil
+	}
+	if left := assign.ChildByFieldName("left"); left == nil || left.Content(src) != name {
+		return nil
+	}
+	return assign.ChildByFieldName("right")
 }

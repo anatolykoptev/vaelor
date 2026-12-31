@@ -62,15 +62,30 @@ func reviewPRPost(
 	// Persist a review outcome per changed symbol so future reviews on the same
 	// repo/symbol can surface prior findings. Best-effort: Upsert failures
 	// are logged but never fail the tool.
-	if deps.Learnings != nil {
-		persistChangedSymbols(
-			ctx, deps.Learnings,
-			input.Repo, url,
-			outcomeFromEvent(event),
-			root, result.ChangedSymbols, findings,
-		)
-	}
+	persistPostLearnings(
+		ctx, deps.Learnings,
+		forge.RepoKey(input.Repo), url,
+		outcomeFromEvent(event),
+		root, result.ChangedSymbols, findings,
+	)
 	return textResult("posted: " + url), nil
+}
+
+// persistPostLearnings is the persistence seam for the successful post path.
+// It is a package-level variable so tests can observe the repository key handed
+// to the store without a live database. A nil store is a no-op, matching the
+// disabled-learnings behaviour.
+var persistPostLearnings = func(
+	ctx context.Context,
+	store *learnings.Store,
+	repo, prURL, outcome, root string,
+	symbols []review.ChangedSymbol,
+	findings []policy.Finding,
+) {
+	if store == nil {
+		return
+	}
+	persistChangedSymbols(ctx, store, repo, prURL, outcome, root, symbols, findings)
 }
 
 // outcomeFromEvent maps a GitHub review event to a canonical review-outcome
@@ -157,6 +172,13 @@ func deriveFlagNote(cs review.ChangedSymbol, findings []policy.Finding, root str
 func renderReview(r *review.DeltaResult, findings []policy.Finding) (body string, comments []forge.InlineComment) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "## go-code review\n\n**Risk:** %s (score %.2f)\n\n", r.Risk.RiskLevel, r.Risk.RiskScore)
+	if len(r.Warnings) > 0 {
+		b.WriteString("### Analysis warnings\n")
+		for _, w := range r.Warnings {
+			fmt.Fprintf(&b, "- %s\n", w)
+		}
+		b.WriteString("\n")
+	}
 	if len(r.Risk.Flags) > 0 {
 		b.WriteString("### Flags\n")
 		for _, f := range r.Risk.Flags {

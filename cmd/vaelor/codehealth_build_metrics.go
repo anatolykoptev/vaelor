@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -24,8 +25,9 @@ const (
 // Pre-touched at 0 so /metrics always exports both series from a cold start.
 var healthBuildFailures = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_codehealth_build_failures_total",
-		Help: "Background code_health computations that failed, by reason (ctx_timeout, compute_error).",
+		Namespace: metricsns.Namespace,
+		Name:      "codehealth_build_failures_total",
+		Help:      "Background code_health computations that failed, by reason (ctx_timeout, compute_error).",
 	},
 	[]string{"reason"},
 )

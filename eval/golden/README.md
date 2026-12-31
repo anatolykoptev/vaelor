@@ -68,7 +68,7 @@ collisions can falsely inflate scores. Use form 1 or 3 for ambiguous symbols.
 
 For each new query you want to add:
 
-1. **Pick the query** — sample from production traces (`gocode_semantic_search_total`
+1. **Pick the query** — sample from production traces (`vaelor_semantic_search_total`
    in Prometheus) or compose a representative one. Aim for a 50/50 split between
    identifier-style queries (`MergeRRF`, `prioritizeFilesWithScores`) and
    natural-language queries ("function that validates JWT tokens").

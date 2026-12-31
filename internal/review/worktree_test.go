@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -68,5 +69,21 @@ func TestCreatePRWorktree_Cleanup(t *testing.T) {
 	wt.Cleanup()
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("cleanup did not remove %s", path)
+	}
+}
+
+func TestCreatePRWorktreeCancelledCleanup(t *testing.T) {
+	dir := setupGitRepo(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	wt, err := CreatePRWorktree(ctx, dir, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	wt.Cleanup()
+	list, err := GitExec(t.Context(), dir, "worktree", "list", "--porcelain")
+	if err != nil || strings.Count(list, "worktree ") != 1 {
+		t.Fatalf("worktree registration left after cancellation: %s %v", list, err)
 	}
 }

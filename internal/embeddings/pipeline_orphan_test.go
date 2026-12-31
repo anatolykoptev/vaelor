@@ -577,7 +577,7 @@ func TestDeleteExplicitOrphans_ShrinkGuardViaPipeline(t *testing.T) {
 // -- Coverage gauge wiring tests --
 
 // TestIndexRepo_CoverageGaugeSetAfterFullIndex is the falsifiable guard for the
-// gocode_index_embeddings_coverage_rows gauge wiring: run IndexRepo on a
+// vaelor_index_embeddings_coverage_rows gauge wiring: run IndexRepo on a
 // source with 2 known symbols and assert the gauge is set to that count.
 //
 // Falsifiable: removing the SetEmbeddingsCoverageRows call from indexRepoWithTool
@@ -602,7 +602,7 @@ func TestIndexRepo_CoverageGaugeSetAfterFullIndex(t *testing.T) {
 
 	// Expect exactly 2 rows (FuncAlpha + FuncBeta).
 	assert.InDelta(t, 2.0, got, 0.0,
-		"gocode_index_embeddings_coverage_rows must equal 2 after indexing 2 symbols; "+
+		"vaelor_index_embeddings_coverage_rows must equal 2 after indexing 2 symbols; "+
 			"removing SetEmbeddingsCoverageRows call makes this fail")
 }
 

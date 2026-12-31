@@ -130,7 +130,7 @@ func registerTools(ctx context.Context, server *mcp.Server, cfg Config, reg *kit
 			HalfOpenProbes: 1,                // one probe request before closing
 		}),
 		llm.WithPerAttemptTimeout(cfg.LLMPerAttemptTimeout), // 0 = disabled; per-attempt cap on WithEndpoints chains
-		llm.WithMiddleware(newLLMObs(reg).middleware),       // records gocode_llm_calls_total / gocode_llm_request_seconds
+		llm.WithMiddleware(newLLMObs(reg).middleware),       // records vaelor_llm_calls_total / vaelor_llm_request_seconds
 	}
 	if len(modelChain) > 0 {
 		// Each model in the chain is already a retry layer; cap per-endpoint retries
@@ -216,7 +216,7 @@ func registerTools(ctx context.Context, server *mcp.Server, cfg Config, reg *kit
 				os.Exit(1)
 			}
 			// SR-OBS: boot-time drift guard — detect any table that leaked into
-			// ag_catalog and bump gocode_schema_drift_total so alerts fire immediately.
+			// ag_catalog and bump vaelor_schema_drift_total so alerts fire immediately.
 			graphStore.AssertSchemaDrift(context.Background())
 		}
 	}
@@ -269,38 +269,6 @@ func registerTools(ctx context.Context, server *mcp.Server, cfg Config, reg *kit
 		}
 	}
 
-	registerRepoAnalyze(server, cfg, deps)
-	registerFileParse(server, cfg, deps)
-	registerCodeCompare(server, cfg, deps, &semDeps, graphStore)
-	registerDepGraph(server, cfg, deps)
-	registerSymbolSearch(server, cfg, deps, &semDeps)
-	registerCallTrace(server, cfg, deps, &semDeps, graphStore)
-	registerImpact(server, cfg, deps, &semDeps)
-	registerDeadCode(server, cfg, deps, graphStore)
-	registerExplore(server, cfg, deps)
-	registerCodeHealth(server, cfg, deps, &semDeps, graphStore)
-	registerCodeGraph(server, cfg, deps, graphStore)
-	registerRememberGraphInsights(server, cfg, deps, graphStore)
-	registerRepoSearch(server, cfg, deps)
-	registerGithubCodeSearch(server, cfg, deps)
-	registerCodeSearch(server, cfg, deps, &semDeps)
-	registerWPPluginSearch(server, cfg, deps)
-	registerSemanticSearch(server, cfg, semDeps)
-	registerSparseBackfill(server, cfg, semDeps)
-	registerOrphanSweep(server, semDeps)
-	registerReconcilePaths(server, semDeps)
-	registerListFlows(server, graphStore, semDeps)
-	registerFindDuplicates(server, semDeps)
-	registerCodeResearch(server, cfg, deps, &semDeps)
-	registerSiteAnalyze(server, cfg)
-	registerSiteCrawl(server, cfg)
-	registerReadOutput(server, cfg)
-	registerUnderstand(server, cfg, deps, &semDeps, graphStore)
-	registerPrepareChange(server, cfg, deps, &semDeps)
-	registerReviewDelta(server, cfg, deps, graphStore)
-	registerReviewPR(server, cfg, deps, graphStore)
-	registerRewrite(server, cfg, deps)
-	registerDataflow(server, cfg, deps)
 	// Design search deps (optional — needs DESIGN_EMBED_URL + DATABASE_URL).
 	var designDeps DesignDeps
 	if cfg.DesignEmbedURL != "" && dataPool != nil {
@@ -314,18 +282,13 @@ func registerTools(ctx context.Context, server *mcp.Server, cfg Config, reg *kit
 			}
 		}
 	}
-	registerDesignSearch(server, cfg, designDeps)
-	registerDebugInvestigate(server, cfg, deps)
-	registerFleetVersions(server, cfg, deps)
+
+	registerToolSet(server, cfg, deps, &semDeps, graphStore, designDeps)
 
 	// Register ox-codes cache stats Prometheus collector (if ox-codes is configured).
 	if deps.OxCodes != nil {
 		prometheus.MustRegister(newOxCodesCollector(deps.OxCodes))
 	}
-	registerResolveFrame(server, cfg)
-	registerFileHealth(server, cfg, deps)
-	registerSuggestReviewers(server, cfg, deps)
-	registerFederatedCoChange(server, cfg, deps)
 
 	// Publish the unified capability gauge for every subsystem whose
 	// enable/disable state is resolved here in registerTools (the subsystem
@@ -346,7 +309,7 @@ func registerTools(ctx context.Context, server *mcp.Server, cfg Config, reg *kit
 	// re-sync loop (see startAutoIndex).
 	startAutoIndex(ctx, cfg, semDeps.Pipeline, defaultAutoIndexRunners)
 
-	// Orphan gauge — boot + periodic ticker so gocode_orphan_repo_keys reflects
+	// Orphan gauge — boot + periodic ticker so vaelor_orphan_repo_keys reflects
 	// reality continuously rather than only after an operator-run orphan_sweep.
 	// The gauge previously read 0 while Postgres had 17 orphan repo_keys; the fix
 	// exposes the true count within 5 min of boot (2026-06-13 observability gap).
@@ -374,6 +337,52 @@ func registerTools(ctx context.Context, server *mcp.Server, cfg Config, reg *kit
 	startZeroEmbeddingsCounterWarm(semDeps.Store)
 
 	return deps, semDeps.Pipeline, graphStore
+}
+
+// registerToolSet is the single registration surface for every MCP tool.
+// Dependency construction and lifecycle warmers stay in registerTools; keeping
+// registration separate lets tests exercise the same registerXxx calls with
+// non-nil stub stores instead of maintaining a parallel list of DB-gated tools.
+func registerToolSet(server *mcp.Server, cfg Config, deps analyze.Deps, semDeps *SemanticDeps, graphStore *codegraph.Store, designDeps DesignDeps) {
+	registerRepoAnalyze(server, cfg, deps)
+	registerFileParse(server, cfg, deps)
+	registerCodeCompare(server, cfg, deps, semDeps, graphStore)
+	registerDepGraph(server, cfg, deps)
+	registerSymbolSearch(server, cfg, deps, semDeps)
+	registerCallTrace(server, cfg, deps, semDeps, graphStore)
+	registerImpact(server, cfg, deps, semDeps)
+	registerDeadCode(server, cfg, deps, graphStore)
+	registerExplore(server, cfg, deps)
+	registerCodeHealth(server, cfg, deps, semDeps, graphStore)
+	registerCodeGraph(server, cfg, deps, graphStore)
+	registerRememberGraphInsights(server, cfg, deps, graphStore)
+	registerRepoSearch(server, cfg, deps)
+	registerGithubCodeSearch(server, cfg, deps)
+	registerCodeSearch(server, cfg, deps, semDeps)
+	registerWPPluginSearch(server, cfg, deps)
+	registerSemanticSearch(server, cfg, *semDeps)
+	registerSparseBackfill(server, cfg, *semDeps)
+	registerOrphanSweep(server, *semDeps)
+	registerReconcilePaths(server, *semDeps)
+	registerListFlows(server, graphStore, *semDeps)
+	registerFindDuplicates(server, *semDeps)
+	registerCodeResearch(server, cfg, deps, semDeps)
+	registerSiteAnalyze(server, cfg)
+	registerSiteCrawl(server, cfg)
+	registerReadOutput(server, cfg)
+	registerUnderstand(server, cfg, deps, semDeps, graphStore)
+	registerPrepareChange(server, cfg, deps, semDeps)
+	registerReviewDelta(server, cfg, deps, graphStore)
+	registerReviewPR(server, cfg, deps, graphStore)
+	registerRewrite(server, cfg, deps)
+	registerDataflow(server, cfg, deps)
+	registerDesignSearch(server, cfg, designDeps)
+	registerDebugInvestigate(server, cfg, deps)
+	registerFleetVersions(server, cfg, deps)
+	registerResolveFrame(server, cfg)
+	registerFileHealth(server, cfg, deps)
+	registerSuggestReviewers(server, cfg, deps)
+	registerFederatedCoChange(server, cfg, deps)
 }
 
 // gaugeTickerInterval is the publication cadence for both background gauge
@@ -410,7 +419,7 @@ func runGaugeTicker(ctx context.Context, interval time.Duration, fn func()) <-ch
 }
 
 // startOrphanGaugeWarm launches the boot + periodic-ticker goroutine that
-// keeps gocode_orphan_repo_keys populated from the real orphan-repo-key count.
+// keeps vaelor_orphan_repo_keys populated from the real orphan-repo-key count.
 // No-ops (returns a pre-closed done channel) when store is nil — EMBED_URL /
 // DATABASE_URL unset, semantic_search already disabled in that case.
 //
@@ -427,7 +436,7 @@ func startOrphanGaugeWarm(ctx context.Context, store *embeddings.Store) <-chan s
 
 // startCodeGraphAgeGaugeWarm launches the boot + periodic-ticker goroutine
 // (same 5-min cadence as the orphan gauge above) that keeps
-// gocode_code_graph_age_seconds populated from the real code_graph_meta
+// vaelor_code_graph_age_seconds populated from the real code_graph_meta
 // snapshot. Without this the series vanished on every restart until the
 // next successful build completed — defeating GocodeCodeGraphStale exactly
 // when a repo's graph was ALREADY stale (confirmed live on the v1.22.1
@@ -457,7 +466,7 @@ func startCodeGraphAgeGaugeWarm(ctx context.Context, graphStore *codegraph.Store
 const zeroEmbeddingsWarmTimeout = 30 * time.Second
 
 // startZeroEmbeddingsCounterWarm pre-touches
-// gocode_repo_state_advanced_with_zero_embeddings_total{repo} at boot for
+// vaelor_repo_state_advanced_with_zero_embeddings_total{repo} at boot for
 // every repo already known via code_repo_state. Prometheus increase() over
 // a series that has just come into existence has nothing to subtract from
 // and reads 0, so a repo's FIRST desync in a fresh process would be
@@ -486,7 +495,7 @@ func startZeroEmbeddingsCounterWarm(store *embeddings.Store) {
 }
 
 // publishOrphanGauge queries PG for orphan repo_keys and updates the gauge.
-// Called at boot and on a ticker so gocode_orphan_repo_keys is continuously
+// Called at boot and on a ticker so vaelor_orphan_repo_keys is continuously
 // truthful rather than only updated by operator-initiated orphan_sweep calls.
 func publishOrphanGauge(store *embeddings.Store) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -504,7 +513,7 @@ func buildWebSearchClient(cfg Config) *websearch.Client {
 	if cfg.GoSearchURL == "" {
 		return nil
 	}
-	return websearch.NewClient(cfg.GoSearchURL)
+	return websearch.NewClient(cfg.GoSearchURL, websearch.WithToken(cfg.GoSearchToken))
 }
 
 // buildOxCodesClient creates an ox-codes client if configured.
@@ -608,7 +617,7 @@ const (
 //
 // WithTimeout overrides the go-kit default (30s) when cfg.EmbedHTTPTimeout > 0.
 // The default 30s causes background index aborts under boot-time load on the shared
-// external embed host (embed.krolik.tools), where 32-text sub-batches exceed 30s
+// external embed host (the shared embed host), where 32-text sub-batches exceed 30s
 // p14 — triggering 3× retry (~90s total) then goroutine exit before SHA advance.
 func newCodeEmbedder(cfg Config) (*embed.Client, error) {
 	opts := []embed.Opt{

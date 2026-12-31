@@ -8,6 +8,7 @@ import (
 
 	"github.com/anatolykoptev/go-kit/env"
 	"github.com/anatolykoptev/vaelor/internal/codegraph"
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"golang.org/x/sync/singleflight"
@@ -44,7 +45,7 @@ const defaultGraphRefreshDebounce = 45 * time.Second
 // background build budget.
 const graphRefreshTimeout = 30 * time.Minute
 
-// graphRefreshOutcome* are the label values for gocode_graph_refresh_total.
+// graphRefreshOutcome* are the label values for vaelor_graph_refresh_total.
 const (
 	graphRefreshOutcomeStarted   = "started"   // a refresh began executing (single-flight leader)
 	graphRefreshOutcomeCoalesced = "coalesced" // a trigger absorbed by the debounce window
@@ -59,8 +60,9 @@ const (
 // coalescing is doing its job (many edits, few rebuilds).
 var graphRefreshTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_graph_refresh_total",
-		Help: "Background AGE-graph refreshes triggered by the file watcher, by outcome (started, coalesced, success, failed, skipped).",
+		Namespace: metricsns.Namespace,
+		Name:      "graph_refresh_total",
+		Help:      "Background AGE-graph refreshes triggered by the file watcher, by outcome (started, coalesced, success, failed, skipped).",
 	},
 	[]string{"outcome"},
 )

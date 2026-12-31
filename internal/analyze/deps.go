@@ -43,10 +43,11 @@ type Deps struct {
 	MaxRepoBytes int64
 
 	// GithubSearchRepos are default repos for quick-mode code search
-	// (repo_analyze mode=quick/raw and type=pr/issue). When a caller supplies
-	// neither Repo nor Repos, these are used as the search scope. Wired from
-	// the GITHUB_SEARCH_REPOS env var. Empty = no default (caller must supply
-	// a repo, preserving prior behavior).
+	// (repo_analyze mode=quick/raw only). When a caller supplies neither Repo
+	// nor Repos, these are used as the search scope. Wired from the
+	// GITHUB_SEARCH_REPOS env var. Empty = no default (caller must supply
+	// a repo, preserving prior behavior). Issue/PR search intentionally does
+	// not use this code-search scope.
 	GithubSearchRepos []string
 
 	// GithubToken is the optional GitHub token for cloning private repos.

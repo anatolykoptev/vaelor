@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/prometheus/client_golang/prometheus"
@@ -21,11 +22,12 @@ import (
 // silently freeze until ownership is normalized. Alert on any increase so the
 // freeze is never silent (issue #520).
 //
-//	gocode_table_ownership_transfer_failed_total{table="code_graph_meta"} 3
+//	vaelor_table_ownership_transfer_failed_total{table="code_graph_meta"} 3
 var ownershipTransferFailedTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_table_ownership_transfer_failed_total",
-		Help: "Failed ALTER TABLE OWNER TO CURRENT_USER attempts by table; nonzero means the app role does not own its tables and metadata updates (e.g. the index staleness marker) will freeze.",
+		Namespace: metricsns.Namespace,
+		Name:      "table_ownership_transfer_failed_total",
+		Help:      "Failed ALTER TABLE OWNER TO CURRENT_USER attempts by table; nonzero means the app role does not own its tables and metadata updates (e.g. the index staleness marker) will freeze.",
 	},
 	[]string{"table"},
 )
@@ -50,7 +52,7 @@ type QueryExecer interface {
 // (success, no log); a non-superuser gets SQLSTATE 42501
 // (insufficient_privilege), which is logged at DEBUG (not WARN — it recurs on
 // every rebuild until an operator heals ownership, so a WARN would spam) and
-// bumps gocode_table_ownership_transfer_failed_total so the persistent
+// bumps vaelor_table_ownership_transfer_failed_total so the persistent
 // mismatch (which silently freezes the index marker) stays alertable without
 // flooding logs. All other errors are logged at WARN and swallowed —
 // ownership transfer is advisory; callers must rely on explicit DML grants as

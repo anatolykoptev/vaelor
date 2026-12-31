@@ -127,7 +127,7 @@ func TestLLMObs_ErrorOutcomeLabeled(t *testing.T) {
 // TestLLMObs_HistogramVisibleInDefaultGatherer verifies that after a middleware
 // call the latency histogram appears in prometheus.DefaultGatherer under the
 // family name "<ns>_llm_request_seconds".  This pins the metric-name invariant
-// that Prometheus alerts depend on (gocode_llm_request_seconds_bucket{...}).
+// that Prometheus alerts depend on (vaelor_llm_request_seconds_bucket{...}).
 //
 // Uses a unique namespace ("gocodetest") so the registration does not collide
 // with other tests that run in the same go test binary against DefaultRegisterer.

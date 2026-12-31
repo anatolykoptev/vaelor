@@ -3,11 +3,12 @@ package main
 import (
 	"runtime/debug"
 
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
-// buildInfoGitSHA is the git SHA reported by gocode_build_info. Populated once
+// buildInfoGitSHA is the git SHA reported by vaelor_build_info. Populated once
 // in init() from resolveBuildSHAFrom so it is set before any test or main
 // startup.
 var buildInfoGitSHA string
@@ -30,19 +31,20 @@ func init() {
 		}
 	}
 	buildInfoGitSHA = resolveBuildSHAFrom(buildSHA, vcsRevision, version)
-	// gocode_build_info exposes the running binary's git SHA as a Prometheus
+	// vaelor_build_info exposes the running binary's git SHA as a Prometheus
 	// gauge (value always 1). Labelled by git_sha for deploy provenance:
 	// Grafana / alertmanager rules can correlate metric gaps with specific SHAs
 	// without parsing dozor logs.
 	//
 	// Set once at startup; never changes during the process lifetime.
 	promauto.NewGaugeVec(prometheus.GaugeOpts{
-		Name: "gocode_build_info",
-		Help: "Always 1. Labels carry build provenance (git_sha). Set once at startup.",
+		Namespace: metricsns.Namespace,
+		Name:      "build_info",
+		Help:      "Always 1. Labels carry build provenance (git_sha). Set once at startup.",
 	}, []string{"git_sha"}).WithLabelValues(buildInfoGitSHA).Set(1)
 }
 
-// resolveBuildSHAFrom picks the git SHA to report in gocode_build_info.
+// resolveBuildSHAFrom picks the git SHA to report in vaelor_build_info.
 //
 // Order: ldflags-injected SHA (Docker path) → vcs.revision (local go
 // build/test) → release version var → "unknown".

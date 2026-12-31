@@ -11,7 +11,7 @@ import (
 )
 
 // TestListMeta_ReturnsAllRows is the regression guard for the
-// gocode_code_graph_age_seconds boot-warm fix (2026-07-01 metrics audit):
+// vaelor_code_graph_age_seconds boot-warm fix (2026-07-01 metrics audit):
 // GocodeCodeGraphStale went dark on every restart because the gauge only
 // existed for repos with a build cycle that completed AFTER the process
 // started. publishCodeGraphAgeGauge (cmd/go-code) seeds the gauge from

@@ -53,3 +53,18 @@ func TestNormalizeMinMax(t *testing.T) {
 		t.Errorf("bad normalization: %v", n)
 	}
 }
+
+func TestFusionRankWithBreakdown(t *testing.T) {
+	signals := []Signal{
+		{Name: "one", Weight: 0.5, Scores: map[string]float64{"a": 2, "b": 4, "c": 10}},
+		{Name: "two", Weight: 0.25, Scores: map[string]float64{"b": 6, "c": 0}},
+		{Name: "flat", Weight: 1, Scores: map[string]float64{"d": 1}},
+	}
+	scores, parts := FusionRankWithBreakdown(signals)
+	if len(scores) != 4 || scores["b"] != 0.375 || scores["c"] != 0.5 || scores["d"] != 0 {
+		t.Fatalf("scores: %v", scores)
+	}
+	if len(parts) != 3 || parts[0]["b"] != 0.25 || parts[1]["b"] != 1 || len(parts[2]) != 0 {
+		t.Fatalf("normalized signals: %v", parts)
+	}
+}

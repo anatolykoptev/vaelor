@@ -60,7 +60,7 @@ func getMeta(ctx context.Context, store *Store, repoKey string) (*GraphMeta, err
 
 // ListMeta returns every stored GraphMeta row — one per repo that has ever
 // completed a successful build. Used at boot to seed
-// gocode_code_graph_age_seconds with the REAL age of each repo's last build
+// vaelor_code_graph_age_seconds with the REAL age of each repo's last build
 // (see cmd/go-code's publishCodeGraphAgeGauge) instead of leaving the series
 // absent — and therefore invisible to GocodeCodeGraphStale — until the next
 // build cycle completes.
@@ -278,6 +278,11 @@ func ResetGraphAgeMemo() {
 	graphAgeMemo.entries = nil
 }
 
+// graphAgeGetMetaFn is the unit-test seam over the DB read. Production uses
+// getMeta; tests inject a deterministic meta row so GraphAge's freshness and
+// cache-expiry decisions are exercised without a live PostgreSQL+AGE instance.
+var graphAgeGetMetaFn = getMeta
+
 // GraphAge returns the age of the cached graph for root and whether it is
 // temporally fresh (BuiltAt within TTLSeconds). Uses a short-TTL in-memory
 // cache (graphAgeCacheTTL = 5s) so a burst of retrieval-path queries doesn't
@@ -295,7 +300,7 @@ func GraphAge(ctx context.Context, store *Store, root string) (age time.Duration
 		}
 		return time.Since(meta.BuiltAt), isFresh(meta.BuiltAt, meta.TTLSeconds), nil
 	}
-	meta, err := getMeta(ctx, store, key)
+	meta, err := graphAgeGetMetaFn(ctx, store, key)
 	if err != nil {
 		return 0, false, err
 	}

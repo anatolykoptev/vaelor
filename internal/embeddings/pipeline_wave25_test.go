@@ -59,7 +59,7 @@ func TestIncrementalSyncMetrics_PreTouched(t *testing.T) {
 	type labelSet struct{ mode, outcome string }
 	found := make(map[labelSet]bool)
 	for _, mf := range mfs {
-		if mf.GetName() != "embed_incremental_sync_total" {
+		if mf.GetName() != "vaelor_embed_incremental_sync_total" {
 			continue
 		}
 		for _, m := range mf.GetMetric() {
@@ -89,7 +89,7 @@ func TestIncrementalSyncMetrics_PreTouched(t *testing.T) {
 		for _, outcome := range outcomes {
 			ls := labelSet{string(mode), outcome}
 			assert.True(t, found[ls],
-				"embed_incremental_sync_total must be pre-touched for mode=%q outcome=%q (no-data on fresh deploy guard)",
+				"vaelor_embed_incremental_sync_total must be pre-touched for mode=%q outcome=%q (no-data on fresh deploy guard)",
 				mode, outcome)
 		}
 	}
@@ -117,7 +117,7 @@ func TestIncrementalSyncMetrics_ModeEnum(t *testing.T) {
 }
 
 // TestIncrementalSyncMetrics_CounterIncremented: running IncrementalSync must
-// increment embed_incremental_sync_total for the correct mode+outcome labels.
+// increment vaelor_embed_incremental_sync_total for the correct mode+outcome labels.
 //
 // Guards Item 5: counter is actually wired, not just declared.
 func TestIncrementalSyncMetrics_CounterIncremented(t *testing.T) {
@@ -132,7 +132,7 @@ func TestIncrementalSyncMetrics_CounterIncremented(t *testing.T) {
 		mfs, err := prometheus.DefaultGatherer.Gather()
 		require.NoError(t, err)
 		for _, mf := range mfs {
-			if mf.GetName() != "embed_incremental_sync_total" {
+			if mf.GetName() != "vaelor_embed_incremental_sync_total" {
 				continue
 			}
 			for _, m := range mf.GetMetric() {
@@ -167,7 +167,7 @@ func TestIncrementalSyncMetrics_CounterIncremented(t *testing.T) {
 
 	afterBootstrap := readCounter(IncrementalSyncFullFallbackBootstrap, "success")
 	assert.Equal(t, beforeBootstrap+1, afterBootstrap,
-		"embed_incremental_sync_total{mode=full-fallback-bootstrap,outcome=success} must increment by 1")
+		"vaelor_embed_incremental_sync_total{mode=full-fallback-bootstrap,outcome=success} must increment by 1")
 
 	// Snapshot before same-SHA.
 	beforeSkip := readCounter(IncrementalSyncSkipSHAMatch, "success")
@@ -179,5 +179,5 @@ func TestIncrementalSyncMetrics_CounterIncremented(t *testing.T) {
 
 	afterSkip := readCounter(IncrementalSyncSkipSHAMatch, "success")
 	assert.Equal(t, beforeSkip+1, afterSkip,
-		"embed_incremental_sync_total{mode=skip-sha-match,outcome=success} must increment by 1")
+		"vaelor_embed_incremental_sync_total{mode=skip-sha-match,outcome=success} must increment by 1")
 }

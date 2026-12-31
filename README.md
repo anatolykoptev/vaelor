@@ -6,7 +6,7 @@
   <img src="docs/hero-demo.gif" width="820" alt="Vaelor impact on ParseFile: before an agent edits a hot function it sees the real blast radius — HIGH risk, 133 symbols across five packages, the transitive callers, the string references the call graph misses, and the four tests that guard it. Known before the edit, not after CI.">
 </p>
 
-Vaelor is the open-source engine behind [Krolik](https://krolik.tools): a self-hosted [MCP](https://modelcontextprotocol.io/) server that parses, graphs, and watches a codebase so an AI agent doesn't have to re-discover it every session. Tree-sitter AST parsing across 16 languages feeds a call graph with type-aware Go resolution (`go/types`), a persistent Apache AGE knowledge graph, and hybrid semantic search. `review_pr` remembers what broke last time a symbol was reviewed. `debug_investigate` correlates a Prometheus alert and a Jaeger trace back to the function that caused it.
+Vaelor is an open-source, self-hosted [MCP](https://modelcontextprotocol.io/) server that parses, graphs, and watches a codebase so an AI agent doesn't have to re-discover it every session. Tree-sitter AST parsing across 16 languages feeds a call graph with type-aware Go resolution (`go/types`), a persistent Apache AGE knowledge graph, and hybrid semantic search. `review_pr` remembers what broke last time a symbol was reviewed. `debug_investigate` correlates a Prometheus alert and a Jaeger trace back to the function that caused it.
 
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE) [![Go](https://img.shields.io/badge/go-1.24%2B-00ADD8.svg)](go.mod)
 
@@ -74,14 +74,60 @@ No `LLM_API_KEY` yet? Most tools still run: they skip only the narrative and ran
 ### Understand a codebase
 `explore`: fast, no-clone overview for remote repos. `understand`: symbol deep-dive covering callers, callees, complexity, dead-code score, and any prior review verdicts on that symbol. `code_research`: BM25F plus embeddings plus graph expansion for 10k+ file monorepos.
 
+### Check for existing implementations before writing code
+
+Call `code_research` with `find_reuse=true` and a description or identifier. Add `from_file` to see how the candidates relate to a file you plan to edit.
+
+```json
+{"repo":"/path/to/checkout","query":"parse retry policy","find_reuse":true,"from_file":"client/request.go"}
+```
+
+The shortlist includes direct matches, shared helpers and sample static call sites. It uses parsed source and the call graph without embeddings. Import hints approximate dependency direction. Check package boundaries before moving code. A `compare_with` link marks identical text after name masking or strong Go token overlap among the candidates. Review behavior before consolidating. An empty result can mean that the vocabulary or file scope was too narrow.
+
 ### Know what a change will break
 `impact_analysis`: configurable blast-radius depth (default 5), hotspots reordered by churn, direct callers paged via `max_callers`+`offset` (default 100) with optional `include_snippets` call-site lines. `prepare_change`: impact analysis and dead-code check in one call. `call_trace`: bidirectional call chains with cycle detection and an LLM narrative.
+
+### Which tests reach the code?
+
+For Go and Python, `prepare_change` ranks top-level Go tests and pytest functions by the shortest known call path. A static candidate has `execution: "unknown"`. With `test_coverage`, runs that reached the target come first. The tool never executes tests. Treat execution and detection of a regression as separate questions.
+
+Supply one entry per isolated run against the same source revision. Use exact repository-relative test paths. For Go, pass the text of a coverprofile with its header and all records for the target. Use the owning module path or a repository-relative path. If a different package owns the test, instrument the target package with `-coverpkg`. Setup code can contribute hits.
+
+```json
+{"test":"TestParse","file":"pkg/parser_test.go","profile":"mode: set\npkg/parser.go:9.20,11.2 1 1\n"}
+```
+
+For Python, trace line events in the target's code object during the individual test. Pass the declaration line from the resolved symbol and distinct executed lines. An explicit empty array means a complete trace observed no execution. Omit the entry if instrumentation was missing.
+
+```json
+{"test":"test_parse","file":"tests/test_parser.py","target_file":"pkg/parser.py","target_start":9,"executed_lines":[10,11]}
+```
+
+Use `dataflow_analyze` with `focus="variables"` to inspect reads across files in a Go package or through explicit Python imports. Each example gives a file and line. Check `restricted`, `truncated` and `nextOffset` before drawing conclusions. An unobserved binding can still have external or dynamic consumers.
 
 ### Search by meaning, not keyword
 `semantic_search`: pgvector plus hybrid RRF plus 1-hop graph expansion. `symbol_search`, `code_search`, `github_code_search` (no clone required).
 
 ### Review and remember
 `review_pr` / `review_delta`: differential blast radius between git refs, posting to GitHub and persisting a per-symbol learning on approval or rejection. `code_compare`: structural diff between two repos covering architecture, API design, quality. `rewrite`: structural AST search-replace across 16 languages, dry-run first.
+
+### Check a local change with OxRed
+
+Run an isolated check only when you want test evidence. The CLI uses the `oxred` executable on PATH with its default sandbox settings. This invocation does not write OxRed history. Use a trusted local Git checkout. The report covers commits and excludes uncommitted changes.
+
+```sh
+vaelor review-delta --repo . --base HEAD~1 --head HEAD --oxred
+```
+
+To reuse a run, add `--save-oxred /path/to/new-report.json`. Choose a new file outside the source tree. Raw reports may contain test output. The CLI creates the file with owner-only permissions and refuses to overwrite it. Pass `--oxred-report /path/to/new-report.json` instead of `--oxred` to read it later. Both flags operate on the specified local checkout. Without either flag the CLI performs only the static review.
+
+The read-only MCP tool `review_delta` accepts the contents of a report as the optional string `oxred_report` (up to 4 MiB). It never starts OxRed or opens a report path. Supply a local repository path and the same base and head. Supplied evidence is unverified. The tool checks the checkout, both commit IDs and merge base. A stale or malformed report is marked unavailable. When branches diverge, use the merge base as the static base for a like-for-like comparison.
+
+For Go, `--oxred` requests individual coverage for up to eight tests. The `<per_test>` section counts eligible and measured tests. Each `<hit>` links a test and its package to the changed lines it executed in a function or method. The `static` attribute records whether static analysis already found a test for that symbol. A local sandboxed RED test with gates enabled can supply a missing link before Vaelor computes risk (`applied="true"`). An imported report can show the same hits but cannot lower risk. The report and review must cover the same commit range.
+
+Execution does not prove that the test asserted the function's behavior. When a hit supplies a missing link, Vaelor retains risk guidance for uncovered lines and unresolved surviving mutations in the same declaration. Only a proven equivalent mutation is excluded from this guidance. Missing measurements and older reports leave static guidance unchanged.
+
+A completed CLI review can have a `PARTIAL`, `NOT_RED` or inconclusive verdict. Check `reason_class` for environment and build failures. Inspect individual test outcomes, the deciding variant, uncovered lines and surviving mutant locations. A survivor marked `candidate` needs review. The `equivalent` label records a static equivalence check by OxRed. Both remain in the raw survivor count. Coverage and line mutation totals apply to the range. They do not establish which test asserted a specific behavior. A cold MCP request can return `building`. Retry with the same report.
 
 ### Debug what's actually running, not just what's in the diff
 `debug_investigate`: 7-phase incident root cause, from metric spikes and failed traces through symbol resolution, callgraph walks, LLM fusion, and runtime binary drift, ranked to a `file:function`. `fleet_versions`: diffs the image tags pinned in source against what's actually deployed. `dataflow`: taint tracking, dead stores, SQL/command-injection sinks. `dead_code` and `code_health`: an A-F grade covering complexity, test coverage, dependency freshness, OSV vulnerabilities.
@@ -111,12 +157,12 @@ The stable, documented set. The server exposes a few more; `tools/list` on a run
 | `semantic_search` | Hybrid RRF: BM25F + pgvector + 1-hop AGE graph expansion. Find by concept, not keyword |
 | `understand` | Type-aware symbol deep-dive. Aggregates call_trace + symbol_search + complexity + tested_by + dead_code_score + prior learnings |
 | `impact_analysis` | Configurable blast-radius depth (default 5). Direct callers, transitive callers, hotspot reordering by churn. `max_callers` (default 100, max 1000) + `offset` page the direct-caller list in a stable order; `include_snippets` attaches numbered call-site source lines to listed direct callers (when the response does not fit, the full result is saved to `OUTPUT_DIR` if set; inline, the narrative goes first, then snippets; if the caller lists still overflow, the unpaged transitive and hidden lists are dropped and the direct-caller page keeps its snippets; the page itself goes last) |
-| `prepare_change` | Pre-change risk: impact analysis + dead-code check combined |
+| `prepare_change` | Impact, dead code and ranked Go or Python tests with optional execution evidence |
 | `dead_code` | Confidence-scored unused-symbol detection, not a flat list |
 | `dataflow` | IL/CFG taint tracking, dead stores, SQL/command-injection sinks |
 | `rewrite` | Structural AST search-replace with `$WILDCARDS` across 16 languages, dry-run and apply |
 | `review_pr` | Differential blast radius between git refs; persists per-symbol learnings |
-| `review_delta` | Differential blast radius between two git refs |
+| `review_delta` | Differential blast radius and optional OxRed test evidence between two Git refs |
 | `code_research` | BM25F + embeddings + DAG expansion for 10k+ file monorepos |
 | `design_search` | Find `DESIGN.md` systems by UI description (multilingual-e5-large, 1024-dim) |
 | `resolve_frame` | Unminify a JS stack frame via source maps |

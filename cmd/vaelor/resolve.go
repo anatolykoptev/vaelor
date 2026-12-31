@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -63,7 +64,11 @@ func resolveRoot(ctx context.Context, repo, ref string, deps analyze.Deps) (root
 		// Prefer a local checkout (e.g. /host/src/<name>) whose origin remote
 		// matches the slug — the autoindexer already maintains it, and cloning a
 		// private repo without a configured GitHub App yields an empty tree.
-		if local := localCheckoutFor(ctx, slug, deps.LocalRepoDirs); local != "" {
+		var github *forge.GitHubForge
+		if ref == "" && deps.Forges != nil && forge.DetectForge(repo) == forge.GitHub {
+			github, _ = deps.Forges.Get(forge.GitHub).(*forge.GitHubForge)
+		}
+		if local := localCheckoutFor(ctx, slug, deps.LocalRepoDirs, github); local != "" {
 			src = workspace.LocalSource{Path: local, Mappings: deps.PathMappings}
 		} else {
 			src = workspace.RemoteSource{
@@ -100,6 +105,9 @@ func resolveRoot(ctx context.Context, repo, ref string, deps analyze.Deps) (root
 	root, cleanup, err = src.Root(ctx)
 	if err != nil {
 		repoResolveTotal.WithLabelValues(resolveOutcomeMiss).Inc()
+		if filepath.IsAbs(repo) && errors.Is(err, os.ErrNotExist) {
+			err = missingCheckoutError(repo, deps.LocalRepoDirs, err)
+		}
 		return root, cleanup, err
 	}
 	// Record the (requested, resolved) pair into the provenance slot on the
@@ -148,10 +156,10 @@ func bareNameCheckoutFor(name string, dirs []string) string {
 
 // localCheckoutFor returns the path to a local git checkout of slug under one of
 // dirs (e.g. /host/src/<repo>) when one exists and its origin remote resolves to
-// the same slug. Returns "" when none matches, signalling the caller to clone.
+// the same slug or a managed GitHub transfer. Returns "" when none matches, signalling the caller to clone.
 // Preferring a local checkout avoids a redundant clone — which yields an empty
 // tree for private repos when no GitHub App is configured.
-func localCheckoutFor(ctx context.Context, slug string, dirs []string) string {
+func localCheckoutFor(ctx context.Context, slug string, dirs []string, github *forge.GitHubForge) string {
 	if len(dirs) == 0 {
 		return ""
 	}
@@ -162,6 +170,8 @@ func localCheckoutFor(ctx context.Context, slug string, dirs []string) string {
 	if name == "" {
 		return ""
 	}
+	type checkout struct{ path, slug string }
+	var candidates []checkout
 	for _, dir := range dirs {
 		candidate := filepath.Join(dir, name)
 		if _, err := os.Stat(filepath.Join(candidate, ".git")); err != nil {
@@ -171,9 +181,43 @@ func localCheckoutFor(ctx context.Context, slug string, dirs []string) string {
 		if err != nil {
 			continue
 		}
-		if s, ok := forge.ExtractSlug(strings.TrimSpace(string(out))); ok && strings.EqualFold(s, slug) {
+		origin := strings.TrimSpace(string(out))
+		actual, ok := forge.ExtractSlug(origin)
+		if !ok {
+			continue
+		}
+		if strings.EqualFold(actual, slug) {
 			return candidate
+		}
+		// Defer network lookups until every root has had an exact match check.
+		if github != nil && forge.DetectForge(origin) == forge.GitHub {
+			candidates = append(candidates, checkout{candidate, actual})
+		}
+	}
+	for _, c := range candidates {
+		if managedTransfer(ctx, github, slug, c.slug) {
+			return c.path
 		}
 	}
 	return ""
+}
+
+func managedTransfer(ctx context.Context, github *forge.GitHubForge, requested, actual string) bool {
+	_, name, ok := strings.Cut(requested, "/")
+	_, localName, valid := strings.Cut(actual, "/")
+	if !ok || !valid || !strings.EqualFold(name, localName) {
+		return false
+	}
+	return github.SameRepository(ctx, requested, actual)
+}
+
+// An unavailable client path can name a worktree with unpushed changes.
+// Never substitute a server checkout based on its basename alone.
+func missingCheckoutError(repo string, dirs []string, err error) error {
+	hint := "Use owner/repo for a remote revision or run Vaelor locally for client-only changes."
+	name := filepath.Base(repo)
+	if bareNameCheckoutFor(name, dirs) != "" {
+		hint = fmt.Sprintf("A same-named server checkout exists. Use repo=%q only if that revision is intended. %s", name, hint)
+	}
+	return fmt.Errorf("%w. Path unavailable on this Vaelor host. %s", err, hint)
 }

@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/anatolykoptev/vaelor/internal/fsutil"
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -27,8 +28,9 @@ type aliasMap map[string]string
 // malformed tsconfig files.
 var tsconfigParseErrorsTotal = promauto.NewCounter(
 	prometheus.CounterOpts{
-		Name: "gocode_tsconfig_parse_errors_total",
-		Help: "tsconfig.json files that failed JSON unmarshalling after comment-stripping (aliases silently dropped).",
+		Namespace: metricsns.Namespace,
+		Name:      "tsconfig_parse_errors_total",
+		Help:      "tsconfig.json files that failed JSON unmarshalling after comment-stripping (aliases silently dropped).",
 	},
 )
 
@@ -333,7 +335,7 @@ func parseSimpleAliasLine(line string) (alias, dir string, ok bool) {
 	return alias, dir, true
 }
 
-// unquote returns the contents of a single- or double-quoted string literal.
+// unquote returns the contents of a single-, double- or backtick-quoted string.
 // Returns "" if s is not a quoted string.
 func unquote(s string) string {
 	s = strings.TrimSpace(s)

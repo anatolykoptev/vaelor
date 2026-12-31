@@ -35,20 +35,22 @@ const qualityProbeTimeout = 10 * time.Second
 // collectQualitySignals gathers optional quality probes for a delta review.
 // Returns nil when no probe produced data so xml:"omitempty" suppresses the
 // whole <quality> element instead of emitting an empty one.
-func collectQualitySignals(ctx context.Context, root, language string, oxCodes *oxcodes.Client) *xmlQualitySignals {
+func collectQualitySignals(ctx context.Context, root, language string, oxCodes *oxcodes.Client, localOnly bool) *xmlQualitySignals {
 	out := &xmlQualitySignals{}
 
-	// Freshness — non-fatal. Cancel explicitly before the dataflow call so
-	// the two timeout timers never overlap.
-	fctx, fcancel := context.WithTimeout(ctx, qualityProbeTimeout)
-	if fresh, _, _ := compare.CollectFreshness(fctx, root); fresh != nil {
-		out.Freshness = &xmlFreshnessSignal{
-			FreshRatio: fresh.DepFreshnessRatio,
-			VulnCount:  fresh.VulnDeps,
-			TotalDeps:  fresh.TotalDeps,
+	// Freshness checks send dependency coordinates to package registries
+	// and OSV. Local-only reviews keep both the diff and its metadata local.
+	if !localOnly {
+		fctx, fcancel := context.WithTimeout(ctx, qualityProbeTimeout)
+		if fresh, _, _ := compare.CollectFreshness(fctx, root); fresh != nil {
+			out.Freshness = &xmlFreshnessSignal{
+				FreshRatio: fresh.DepFreshnessRatio,
+				VulnCount:  fresh.VulnDeps,
+				TotalDeps:  fresh.TotalDeps,
+			}
 		}
+		fcancel()
 	}
-	fcancel()
 
 	// Dataflow — requires ox-codes + language.
 	if oxCodes != nil && language != "" {

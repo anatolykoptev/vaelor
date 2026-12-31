@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -13,26 +14,27 @@ import (
 // metrics.
 //
 // This complements (does not replace) the per-feature observability metrics
-// added in #634 (gocode_sparse_embedder_active, gocode_learnings_db_fallback,
-// gocode_github_auth_mode) and the startup WARNs from #630: those remain as
-// legacy surfaces; gocode_capability_enabled is the canonical one-row-per-
+// added in #634 (vaelor_sparse_embedder_active, vaelor_learnings_db_fallback,
+// vaelor_github_auth_mode) and the startup WARNs from #630: those remain as
+// legacy surfaces; vaelor_capability_enabled is the canonical one-row-per-
 // capability view an operator alerts on.
 //
 // Pre-touched at init() so every known series exists from a cold start
-// (mirrors gocode_graph_refresh_total in graph_refresher.go) — a Prometheus
+// (mirrors vaelor_graph_refresh_total in graph_refresher.go) — a Prometheus
 // increase/rate over a series that materialises only on first Set has nothing
 // to subtract from, so a capability disabled for the whole process lifetime
 // must still export a 0 sample.
 var capabilityGauge = promauto.NewGaugeVec(
 	prometheus.GaugeOpts{
-		Name: "gocode_capability_enabled",
-		Help: "1 when a capability is enabled, 0 when disabled by missing or malformed config (env var / URL / DSN). Labelled by capability name. Pre-touched at init so every series exists from a cold start.",
+		Namespace: metricsns.Namespace,
+		Name:      "capability_enabled",
+		Help:      "1 when a capability is enabled, 0 when disabled by missing or malformed config (env var / URL / DSN). Labelled by capability name. Pre-touched at init so every series exists from a cold start.",
 	},
 	[]string{"capability"},
 )
 
 // knownCapabilities is the canonical list of capabilities whose enabled state
-// is published on gocode_capability_enabled. Adding a capability here makes its
+// is published on vaelor_capability_enabled. Adding a capability here makes its
 // series exist from boot; the corresponding setCapability call at the wiring
 // site flips it to 1 when the feature is actually on.
 //

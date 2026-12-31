@@ -131,3 +131,45 @@ func jsonBody(t *testing.T, v any) string {
 	}
 	return string(data)
 }
+
+// TestUnderstand_PriorLearnings_NormalisesRepoURL: a raw URL input must
+// resolve to the same key the review_pr writers persist, so records written
+// under the normalised key are found on the read path.
+func TestUnderstand_PriorLearnings_NormalisesRepoURL(t *testing.T) {
+	t.Parallel()
+	target := testSymFoo()
+	cg := testCallGraphFoo(target)
+	store := &fakeLearnings{records: []learnings.Record{
+		{Repo: "owner/repo", Symbol: "Foo", ReviewOutcome: "good"},
+	}}
+
+	result := compound.Understand(context.Background(), target, cg, compound.UnderstandOpts{
+		Repo:      "https://github.com/owner/repo",
+		Learnings: store,
+	})
+
+	if store.gotRepo != "owner/repo" {
+		t.Errorf("Nearest repo = %q, want owner/repo (normalised from URL)", store.gotRepo)
+	}
+	if len(result.PriorLearnings) != 1 {
+		t.Fatalf("expected 1 prior learning, got %d", len(result.PriorLearnings))
+	}
+}
+
+// TestUnderstand_PriorLearnings_GitLabKeepsForge: a GitLab URL resolves to
+// the forge-prefixed key, distinct from the GitHub repo with the same path.
+func TestUnderstand_PriorLearnings_GitLabKeepsForge(t *testing.T) {
+	t.Parallel()
+	target := testSymFoo()
+	cg := testCallGraphFoo(target)
+	store := &fakeLearnings{}
+
+	compound.Understand(context.Background(), target, cg, compound.UnderstandOpts{
+		Repo:      "https://gitlab.com/owner/repo",
+		Learnings: store,
+	})
+
+	if store.gotRepo != "gitlab.com/owner/repo" {
+		t.Errorf("Nearest repo = %q, want gitlab.com/owner/repo", store.gotRepo)
+	}
+}

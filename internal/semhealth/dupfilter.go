@@ -105,30 +105,7 @@ func filterKind(pairs []embeddings.SimilarPair) (kept []embeddings.SimilarPair, 
 // Graceful-degradation contract: if gf is nil or returns an error, no pairs are
 // dropped (a transient graph hiccup must not silently hide real duplicates).
 func filterCallsEdges(ctx context.Context, gf graphPairFilter, graphName string, pairs []embeddings.SimilarPair) (kept []embeddings.SimilarPair, dropped int) {
-	if gf == nil || len(pairs) == 0 {
-		return pairs, 0
-	}
-
-	keys := make([]embeddings.PairKey, len(pairs))
-	for i, p := range pairs {
-		keys[i] = pairKeyOf(p)
-	}
-
-	connected, err := gf.PairsConnectedByCalls(ctx, graphName, keys)
-	if err != nil {
-		slog.Debug("dupfilter: PairsConnectedByCalls failed, keeping all pairs",
-			slog.String("graph", graphName), slog.Any("error", err))
-		return pairs, 0
-	}
-
-	for _, p := range pairs {
-		if connected[pairKeyOf(p)] {
-			dropped++
-			continue
-		}
-		kept = append(kept, p)
-	}
-	return kept, dropped
+	return filterGraphPairs(ctx, gf, graphName, pairs, "PairsConnectedByCalls", graphPairFilter.PairsConnectedByCalls)
 }
 
 // filterInterfaceSiblings drops pairs where both endpoints implement the same
@@ -138,6 +115,17 @@ func filterCallsEdges(ctx context.Context, gf graphPairFilter, graphName string,
 //
 // Same graceful-degradation contract as filterCallsEdges.
 func filterInterfaceSiblings(ctx context.Context, gf graphPairFilter, graphName string, pairs []embeddings.SimilarPair) (kept []embeddings.SimilarPair, dropped int) {
+	return filterGraphPairs(ctx, gf, graphName, pairs, "PairsSharingInterface", graphPairFilter.PairsSharingInterface)
+}
+
+// graphPairQuery is a GraphPairFilter method expression. Taking the receiver as
+// an argument lets filterGraphPairs check for a nil filter first: evaluating a
+// method value on a nil interface panics.
+type graphPairQuery func(gf graphPairFilter, ctx context.Context, graphName string, pairs []embeddings.PairKey) (map[embeddings.PairKey]bool, error)
+
+// filterGraphPairs drops the pairs that query marks true, preserving order.
+// A nil gf or a query error keeps every pair; queryName labels the error log.
+func filterGraphPairs(ctx context.Context, gf graphPairFilter, graphName string, pairs []embeddings.SimilarPair, queryName string, query graphPairQuery) (kept []embeddings.SimilarPair, dropped int) {
 	if gf == nil || len(pairs) == 0 {
 		return pairs, 0
 	}
@@ -147,15 +135,15 @@ func filterInterfaceSiblings(ctx context.Context, gf graphPairFilter, graphName 
 		keys[i] = pairKeyOf(p)
 	}
 
-	siblings, err := gf.PairsSharingInterface(ctx, graphName, keys)
+	matched, err := query(gf, ctx, graphName, keys)
 	if err != nil {
-		slog.Debug("dupfilter: PairsSharingInterface failed, keeping all pairs",
+		slog.Debug("dupfilter: "+queryName+" failed, keeping all pairs",
 			slog.String("graph", graphName), slog.Any("error", err))
 		return pairs, 0
 	}
 
 	for _, p := range pairs {
-		if siblings[pairKeyOf(p)] {
+		if matched[pairKeyOf(p)] {
 			dropped++
 			continue
 		}

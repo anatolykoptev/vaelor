@@ -30,7 +30,7 @@ func TestToolTimeoutsUnderstand(t *testing.T) {
 	}
 }
 
-// TestBuildInfoMetric asserts that the gocode_build_info gauge is registered
+// TestBuildInfoMetric asserts that the vaelor_build_info gauge is registered
 // in the default Prometheus registry with a non-empty git_sha label.
 //
 // Anti-tautology: without build_info_metric.go (or if resolveBuildSHA returns ""),
@@ -44,7 +44,7 @@ func TestBuildInfoMetric(t *testing.T) {
 	var found bool
 	var gitSHA string
 	for _, mf := range mfs {
-		if mf.GetName() != "gocode_build_info" {
+		if mf.GetName() != "vaelor_build_info" {
 			continue
 		}
 		for _, m := range mf.GetMetric() {
@@ -59,10 +59,10 @@ func TestBuildInfoMetric(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatal("gocode_build_info gauge missing or not equal to 1 — deploy provenance metric not registered at startup")
+		t.Fatal("vaelor_build_info gauge missing or not equal to 1 — deploy provenance metric not registered at startup")
 	}
 	if gitSHA == "" {
-		t.Fatal("gocode_build_info{git_sha} label is empty — SHA must be non-empty (or 'unknown' fallback)")
+		t.Fatal("vaelor_build_info{git_sha} label is empty — SHA must be non-empty (or 'unknown' fallback)")
 	}
 }
 

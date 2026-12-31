@@ -95,13 +95,10 @@ func enrichRepoResults(ctx context.Context, repos []repoHit, deps analyze.Deps) 
 // enrichSingleRepo fetches metadata and README for one repo.
 func enrichSingleRepo(ctx context.Context, hit repoHit, deps analyze.Deps) enrichedRepo {
 	slug := hit.Owner + "/" + hit.Repo
-	out := enrichedRepo{Owner: hit.Owner, Repo: hit.Repo}
+	out := enrichedRepo{Owner: hit.Owner, Repo: hit.Repo, URL: hit.URL}
 
-	// Detect the forge from the hit URL; fall back to GitHub.
+	// Detect the forge from the hit URL; an unrecognised host is not enriched.
 	f := deps.Forges.ForURL(hit.URL)
-	if f == nil {
-		f = deps.Forges.Get(forge.GitHub)
-	}
 	if f == nil {
 		return out
 	}
@@ -116,10 +113,12 @@ func enrichSingleRepo(ctx context.Context, hit repoHit, deps analyze.Deps) enric
 			slog.Debug("repo_search: failed to fetch repo meta", "slug", slug, "err", err)
 			return
 		}
+		out.metaFetched = true
 		out.Description = meta.Description
 		out.Stars = meta.Stars
 		out.Language = meta.Language
 		out.LastPush = meta.PushedAt
+		out.LastPushIsActivity = meta.PushedAtIsActivity
 		out.Topics = meta.Topics
 		out.Archived = meta.Archived
 	}()
@@ -165,7 +164,14 @@ func buildRepoSearchContext(enriched []enrichedRepo) string {
 		if lang == "" {
 			lang = "unknown"
 		}
-		fmt.Fprintf(&sb, "## %s (%s, %d stars)\n", slug, lang, r.Stars)
+		if !r.metaFetched {
+			fmt.Fprintf(&sb, "## %s (%s, n/a stars)\n", slug, lang)
+		} else {
+			fmt.Fprintf(&sb, "## %s (%s, %d stars)\n", slug, lang, r.Stars)
+		}
+		if r.URL != "" {
+			fmt.Fprintf(&sb, "URL: %s\n", r.URL)
+		}
 		if r.Description != "" {
 			fmt.Fprintf(&sb, "Description: %s\n", r.Description)
 		}
@@ -173,7 +179,11 @@ func buildRepoSearchContext(enriched []enrichedRepo) string {
 			fmt.Fprintf(&sb, "Topics: %s\n", strings.Join(r.Topics, ", "))
 		}
 		if r.LastPush != "" {
-			fmt.Fprintf(&sb, "Last push: %s\n", r.LastPush)
+			label := "Last push"
+			if r.LastPushIsActivity {
+				label = "Last activity"
+			}
+			fmt.Fprintf(&sb, "%s: %s\n", label, r.LastPush)
 		}
 		if r.Archived {
 			sb.WriteString("Status: ARCHIVED\n")

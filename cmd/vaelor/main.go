@@ -33,6 +33,8 @@ import (
 	"github.com/anatolykoptev/vaelor/internal/argnorm"
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
 	"github.com/anatolykoptev/vaelor/internal/designmd"
+	"github.com/anatolykoptev/vaelor/internal/ingest"
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.opentelemetry.io/otel/attribute"
@@ -71,11 +73,11 @@ const (
 
 	defaultPort = "8897"
 
-	// metricsNamespace is the Prometheus namespace for all gocode metrics.
+	// metricsNamespace is the Prometheus namespace for all vaelor metrics.
 	// Exported as a package-level constant so tests can verify the production
 	// namespace is used (closes the synthetic-green gap where a test with a
 	// disconnected "gocodetest" namespace would pass even if main changed it).
-	metricsNamespace = "gocode"
+	metricsNamespace = metricsns.Namespace
 
 	// workspaceDirPerm is the permission mode for the workspace directory.
 	workspaceDirPerm = 0o750
@@ -93,7 +95,7 @@ func main() {
 	// explicit instead of advertising the knob as global (#606).
 	warnInertRankWeights(cfg)
 
-	// Wire the analyze package's fusion config + publish gocode_analyze_fusion_mode
+	// Wire the analyze package's fusion config + publish vaelor_analyze_fusion_mode
 	// gauge before any analyze call path runs. Default minmax = byte-identical
 	// legacy; rrf is opt-in via ANALYZE_RANK_FUSION_MODE=rrf.
 	analyze.SetFusionConfig(analyze.FusionConfig{
@@ -161,7 +163,9 @@ func runMCPServe(cfg Config, stdio bool) {
 	slog.SetDefault(slog.New(slogh.NewHandler(slog.NewTextHandler(os.Stderr, nil))))
 
 	reg := kitmetrics.NewPrometheusRegistry(metricsNamespace)
-	startPrometheusScrape(ctx, slog.Default(), cfg.InternalServiceSecret)
+	if !stdio || !ingest.LiveWorktree() {
+		startPrometheusScrape(ctx, slog.Default(), cfg.InternalServiceSecret)
+	}
 
 	server := mcpserver.NewServer(&mcp.Implementation{
 		Name:    serviceName,
@@ -418,7 +422,11 @@ func runIndexDesigns(cfg Config, dir string) {
 // the chain main installs.
 func receivingMiddleware(reg *kitmetrics.Registry, hooks mcpserver.MCPHooks) []mcp.Middleware {
 	return []mcp.Middleware{
-		scrubErrorsMiddleware(),               // outermost: masks credentials in everything leaving a tool call
+		scrubErrorsMiddleware(), // outermost: masks credentials in everything leaving a tool call
+		// Outside argnorm: also log the unregistered-tool rejections argnorm
+		// answers before calling next (issue #1091 item 3); the raw name is
+		// masked to "unknown" by the middleware itself.
+		toolErrorLogMiddleware(reg),
 		argnorm.Middleware(argnorm.Default()), // normalize args + tool names before metrics/tracing observe
 		tracemcpmw.Middleware(serviceName),
 		hooks.Middleware(),

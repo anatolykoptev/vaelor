@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/anatolykoptev/vaelor/internal/httputil"
@@ -26,10 +28,17 @@ type Client struct {
 
 // NewClient creates an ox-codes client.
 func NewClient(baseURL string) *Client {
-	return &Client{
-		baseURL:    baseURL,
-		httpClient: &http.Client{Timeout: httpTimeout},
+	hc := &http.Client{Timeout: httpTimeout}
+	if path, ok := strings.CutPrefix(baseURL, "unix://"); ok {
+		// Keep HTTP framing while restricting the connection to the local socket.
+		hc.Transport = &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "unix", path)
+			},
+		}
+		baseURL = "http://localhost"
 	}
+	return &Client{baseURL: baseURL, httpClient: hc}
 }
 
 // SearchInput mirrors ox-codes /search request.

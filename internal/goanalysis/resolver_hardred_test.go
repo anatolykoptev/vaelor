@@ -96,6 +96,67 @@ func main() { process(File{name: "test"}) }
 	}
 }
 
+// A method promoted from an EMBEDDED interface field (`type S struct{ store }`,
+// `s.Save()`) dispatches to the implementers of that field's interface, found
+// by the type checker. A same-named method with another signature is no
+// implementer, and an embedded interface nothing implements keeps the baseline
+// edge (receiver = the embedding struct, not interface dispatch).
+func TestResolve_EmbeddedInterfaceFieldDispatch(t *testing.T) {
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "go.mod"), "module example.com/embfield\n\ngo 1.22\n")
+	writeTestFile(t, filepath.Join(dir, "main.go"), `package main
+
+type store interface{ Save(key, val string) error }
+
+type pg struct{}
+
+func (*pg) Save(key, val string) error { return nil }
+
+type mem struct{}
+
+func (mem) Save(key, val string) error { return nil }
+
+// same name, wrong signature: never an implementer of store.
+type wrong struct{}
+
+func (wrong) Save(key string) error { return nil }
+
+type wrapper struct{ store }
+
+func viaEmbedded(w *wrapper) { _ = w.Save("k", "v") }
+
+type unimplemented interface{ Vanish(n int) }
+
+type holder struct{ unimplemented }
+
+func viaUnimplemented(h holder) { h.Vanish(1) }
+
+type base struct{}
+
+func (base) Plain() {}
+
+type concreteEmbed struct{ base }
+
+func viaConcrete(c concreteEmbed) { c.Plain() }
+`)
+	edges := loadTestPkgs(t, dir)
+
+	for _, impl := range []string{"pg", "mem"} {
+		if !hasInterfaceEdge(edges, "viaEmbedded", "Save", impl) {
+			t.Errorf("expected viaEmbedded -> Save (%s, interface); got: %v", impl, summarize(edges))
+		}
+	}
+	if hasMethodEdge(edges, "viaEmbedded", "Save", "wrong") {
+		t.Errorf("same-name wrong-signature type must not be an implementer; got: %v", summarize(edges))
+	}
+	if !hasMethodEdge(edges, "viaUnimplemented", "Vanish", "holder") || hasInterfaceEdge(edges, "viaUnimplemented", "Vanish", "holder") {
+		t.Errorf("an embedded interface with no implementer must keep the baseline edge; got: %v", summarize(edges))
+	}
+	if !hasMethodEdge(edges, "viaConcrete", "Plain", "concreteEmbed") || hasInterfaceEdge(edges, "viaConcrete", "Plain", "concreteEmbed") {
+		t.Errorf("a method promoted from an embedded struct is not interface dispatch; got: %v", summarize(edges))
+	}
+}
+
 func TestResolve_PointerReceiver(t *testing.T) {
 	dir := t.TempDir()
 	writeTestFile(t, filepath.Join(dir, "go.mod"), "module example.com/ptr\n\ngo 1.22\n")
@@ -260,9 +321,9 @@ func main() {
 	if err != nil {
 		t.Fatalf("LoadPackages: %v", err)
 	}
-	before := gatherCounterSum(t, "gocode_goanalysis_func_value_alias_edges_total", nil)
+	before := gatherCounterSum(t, "vaelor_goanalysis_func_value_alias_edges_total", nil)
 	edges := goanalysis.Resolve(lr.Packages)
-	after := gatherCounterSum(t, "gocode_goanalysis_func_value_alias_edges_total", nil)
+	after := gatherCounterSum(t, "vaelor_goanalysis_func_value_alias_edges_total", nil)
 
 	found := false
 	for _, e := range edges {
@@ -275,7 +336,7 @@ func main() {
 		t.Errorf("expected UseWorkFn -> realWork edge via the workFn var-func-binding alias; got edges: %v", summarizeTyped(edges))
 	}
 	if after != before+1 {
-		t.Errorf("expected gocode_goanalysis_func_value_alias_edges_total to increment by exactly 1 for the single workFn() call site; before=%v after=%v", before, after)
+		t.Errorf("expected vaelor_goanalysis_func_value_alias_edges_total to increment by exactly 1 for the single workFn() call site; before=%v after=%v", before, after)
 	}
 }
 
@@ -310,11 +371,11 @@ func main() {
 	if err != nil {
 		t.Fatalf("LoadPackages: %v", err)
 	}
-	before := gatherCounterSum(t, "gocode_goanalysis_func_value_alias_edges_total", nil)
+	before := gatherCounterSum(t, "vaelor_goanalysis_func_value_alias_edges_total", nil)
 	edges := goanalysis.Resolve(lr.Packages)
-	after := gatherCounterSum(t, "gocode_goanalysis_func_value_alias_edges_total", nil)
+	after := gatherCounterSum(t, "vaelor_goanalysis_func_value_alias_edges_total", nil)
 	if after != before+1 {
-		t.Errorf("expected gocode_goanalysis_func_value_alias_edges_total to increment by exactly 1 for the single greetFn() call site; before=%v after=%v", before, after)
+		t.Errorf("expected vaelor_goanalysis_func_value_alias_edges_total to increment by exactly 1 for the single greetFn() call site; before=%v after=%v", before, after)
 	}
 
 	found := false

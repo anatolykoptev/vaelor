@@ -22,17 +22,6 @@ func isExternalImport(importPath string) bool {
 	return strings.ContainsRune(first, '.')
 }
 
-// hasTestAttribute reports whether a symbol has a test-related attribute
-// (e.g. Rust's #[test] or #[cfg(test)]).
-func hasTestAttribute(sym *parser.Symbol) bool {
-	for _, attr := range sym.Attributes {
-		if strings.Contains(attr, "test") {
-			return true
-		}
-	}
-	return false
-}
-
 // collectTestFilePaths returns the set of unique test-file paths found in snap.Symbols.
 // Detects test files by filename pattern (Go, Python, JS/TS) and by symbol attributes
 // (Rust's #[test] and #[cfg(test)] inline test modules).
@@ -45,7 +34,7 @@ func collectTestFilePaths(snap *RepoSnapshot) map[string]struct{} {
 		if _, ok := seen[sym.File]; ok {
 			continue
 		}
-		if isTestFile(sym.File) || hasTestAttribute(sym) {
+		if isTestFile(sym.File) || sym.HasTestAttribute() {
 			seen[sym.File] = struct{}{}
 		}
 	}

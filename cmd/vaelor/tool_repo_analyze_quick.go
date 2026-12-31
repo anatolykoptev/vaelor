@@ -200,9 +200,8 @@ func isLocalPath(repo string) bool {
 
 // resolveQuickRepos returns the list of owner/repo slugs for quick/issues modes.
 // When the caller supplies neither Repo nor Repos, it falls back to
-// defaultRepos (wired from the GITHUB_SEARCH_REPOS env var via
-// analyze.Deps.GithubSearchRepos) so an operator can configure default repos
-// for quick-mode code search without per-call input.
+// defaultRepos. Quick mode wires defaultRepos from GITHUB_SEARCH_REPOS; issue/PR
+// mode passes nil because that env var is scoped to code search only.
 func resolveQuickRepos(input RepoAnalyzeInput, defaultRepos []string) []string {
 	if len(input.Repos) > 0 {
 		return input.Repos

@@ -15,7 +15,7 @@ import (
 
 // orphanSweepCategory constants are the named categories the sweep can act on.
 // They are the values accepted by OrphanSweepInput.Categories and the labels
-// on gocode_orphan_sweep_category_keys.
+// on vaelor_orphan_sweep_category_keys.
 const (
 	// catEmbeddingsNotInState: code_embeddings rows whose repo_key has no
 	// matching code_repo_state row. This is the ORIGINAL sweep behaviour —
@@ -214,7 +214,7 @@ func registerOrphanSweep(server *mcp.Server, deps SemanticDeps) {
 			"Categories may be combined. Each category's counts are reported SEPARATELY in the output. " +
 			"IN-FLIGHT GUARD: the real delete claims each candidate's index slot first; a repoKey whose slot is held by an in-flight indexer is EXCLUDED and named in the output. " +
 			"Idempotent: re-running when clean returns 0 deleted. " +
-			"Progress is observable via gocode_orphan_sweep_category_keys{category} and gocode_orphan_repo_keys on /metrics (port 9897).",
+			"Progress is observable via vaelor_orphan_sweep_category_keys{category} and vaelor_orphan_repo_keys on /metrics (port 9897).",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in OrphanSweepInput) (*mcp.CallToolResult, error) {
 		return handleOrphanSweep(ctx, in, deps.Store, deps.Pipeline, osDirLister{})
 	})
@@ -319,7 +319,7 @@ func handleOrphanSweep(ctx context.Context, in OrphanSweepInput, store orphanSwe
 	for _, cr := range results {
 		embeddings.SetOrphanSweepCategoryKeys(cr.name, float64(cr.candidateKeys))
 	}
-	// Backward-compat: the existing gocode_orphan_repo_keys gauge mirrors the
+	// Backward-compat: the existing vaelor_orphan_repo_keys gauge mirrors the
 	// embeddings_not_in_state category. Keep it truthful after any sweep that
 	// includes that category.
 	for _, cr := range results {

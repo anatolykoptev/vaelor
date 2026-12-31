@@ -177,7 +177,7 @@ func FusionSkipResult(mode string) GateResult {
 
 var spladeLabel = gateLabel{
 	envVar:         "RRF_WEIGHT_SPARSE",
-	passAction:     "Set RRF_WEIGHT_SPARSE=%.2f in production. Monitor gocode_rrf_weights{retriever='sparse'} and re-run harness after 2 weeks of backfill.",
+	passAction:     "Set RRF_WEIGHT_SPARSE=%.2f in production. Monitor vaelor_rrf_weights{retriever='sparse'} and re-run harness after 2 weeks of backfill.",
 	failAction:     "Do not flip RRF_WEIGHT_SPARSE. Consider tuning weight or query-set composition.",
 	failRecall:     "Do not flip RRF_WEIGHT_SPARSE. Recall@20 regressed; investigate sparse arm coverage gaps.",
 	passExtra:      "(TDI online interleaving is the recommended follow-up to confirm with live traffic.)",
@@ -186,7 +186,7 @@ var spladeLabel = gateLabel{
 
 var graphLabel = gateLabel{
 	envVar:         "RRF_WEIGHT_GRAPH",
-	passAction:     "Set RRF_WEIGHT_GRAPH=%.2f in production. Monitor gocode_rrf_weights{retriever='graph'} and re-run harness after 2 weeks.",
+	passAction:     "Set RRF_WEIGHT_GRAPH=%.2f in production. Monitor vaelor_rrf_weights{retriever='graph'} and re-run harness after 2 weeks.",
 	failAction:     "Do not flip RRF_WEIGHT_GRAPH. Consider tuning weight or query-set composition.",
 	failRecall:     "Do not flip RRF_WEIGHT_GRAPH. Recall@20 regressed; investigate graph arm coverage gaps.",
 	passExtra:      "(Graph arm is fused below dense; monitor PageRank candidate quality.)",

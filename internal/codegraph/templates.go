@@ -87,6 +87,15 @@ const importersCypher = "MATCH (f:File)-[:IMPORTS]->(p:Package) " +
 	"THEN 'exact' ELSE 'subpackage' END AS relation " +
 	"RETURN DISTINCT f.path, p.path, relation ORDER BY relation, f.path LIMIT {limit}"
 
+// functionCandidateRules is the shared candidate predicate for templates that
+// list functions as analysis targets (dead_code, untested): the symbol is a
+// function, not a Go test function in a test file, not the main function, and
+// not a Go init function. Defined once so the two templates cannot drift.
+const functionCandidateRules = "s.kind = 'function' " +
+	"AND NOT (s.name STARTS WITH 'Test' AND s.file ENDS WITH '_test.go') " +
+	"AND s.name <> 'main' " +
+	"AND NOT (s.name = 'init' AND s.file ENDS WITH '.go')"
+
 // templates holds all built-in query templates keyed by ID.
 var templates = map[string]*Template{
 	"who_calls": {
@@ -150,8 +159,25 @@ var templates = map[string]*Template{
 		ID:          "dead_code",
 		Description: "Find functions that are never called",
 		Params:      []string{},
-		Cypher:      "MATCH (s:Symbol) WHERE s.kind = 'function' OPTIONAL MATCH (caller:Symbol)-[:CALLS]->(s) WITH s, caller WHERE caller IS NULL RETURN s LIMIT 100",
+		Cypher:      "MATCH (s:Symbol) WHERE " + functionCandidateRules + " OPTIONAL MATCH (caller:Symbol)-[:CALLS]->(s) WITH s, caller WHERE caller IS NULL RETURN s LIMIT 100",
 		Cols:        1,
+	},
+	"tests_of": {
+		ID:          "tests_of",
+		Description: "Find test symbols (in _test.go files) that call the named symbol",
+		Params:      []string{paramName, paramFile, paramLimit},
+		Optional:    []string{paramFile},
+		Defaults:    map[string]string{paramLimit: "100"},
+		Cypher:      "MATCH (caller:Symbol)-[:CALLS]->(target:Symbol) WHERE target.name = '{name}' AND target.file CONTAINS '{file}' AND caller.file ENDS WITH '_test.go' RETURN DISTINCT caller.name, caller.kind, caller.file, toInteger(caller.start_line) AS line, target.file ORDER BY caller.file, line LIMIT {limit}",
+		Cols:        5,
+	},
+	"untested": {
+		ID:          "untested",
+		Description: "Find Go functions with no direct call from a Go test file",
+		Params:      []string{paramLimit},
+		Defaults:    map[string]string{paramLimit: "100"},
+		Cypher:      "MATCH (s:Symbol) WHERE s.file ENDS WITH '.go' AND " + functionCandidateRules + " AND NOT s.file ENDS WITH '_test.go' OPTIONAL MATCH (caller:Symbol)-[:CALLS]->(s) WHERE caller.file ENDS WITH '_test.go' WITH s, caller WHERE caller IS NULL RETURN s.name, s.file ORDER BY s.file LIMIT {limit}",
+		Cols:        2,
 	},
 	"depends_on": {
 		ID:          "depends_on",

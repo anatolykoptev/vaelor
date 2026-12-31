@@ -2,6 +2,7 @@ package codegraph
 
 import (
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -69,7 +70,7 @@ func makeVerticesMultiCommunity(syms []*parser.Symbol, root string, communities 
 			Props: map[string]string{
 				"name":      s.Name,
 				"file":      relPath(s.File, root),
-				"community": intToString(c),
+				"community": strconv.Itoa(c),
 			},
 		}
 	}

@@ -153,9 +153,17 @@ func findExact(target *parser.Symbol, candidates []*parser.Symbol, used []bool) 
 }
 
 // matchFuzzy returns fuzzy matches (same kind, name similarity >= fuzzyThreshold)
-// and the remaining unmatched slices. Checks ctx at loop granularity so a
-// canceled ctx bails mid-scan (#580).
+// and the remaining unmatched slices.
 func matchFuzzy(ctx context.Context, a, b []*parser.Symbol) (unmatchedA, unmatchedB []*parser.Symbol, matches []SymbolMatch) {
+	return matchBest(ctx, a, b, MatchFuzzy, findFuzzy)
+}
+
+// matchBest greedily pairs each a-symbol, in order, with the unused b-symbol
+// chosen by find, which returns its index and score, or -1 if none qualifies.
+// Checks ctx at loop granularity so a canceled ctx bails mid-scan (#580).
+func matchBest(ctx context.Context, a, b []*parser.Symbol, matchType MatchType,
+	find func(target *parser.Symbol, candidates []*parser.Symbol, used []bool) (int, float64),
+) (unmatchedA, unmatchedB []*parser.Symbol, matches []SymbolMatch) {
 	usedB := make([]bool, len(b))
 
 	for _, symA := range a {
@@ -164,13 +172,13 @@ func matchFuzzy(ctx context.Context, a, b []*parser.Symbol) (unmatchedA, unmatch
 			unmatchedA = append(unmatchedA, symA)
 			continue
 		}
-		idx, score := findFuzzy(symA, b, usedB)
+		idx, score := find(symA, b, usedB)
 		if idx >= 0 {
 			usedB[idx] = true
 			matches = append(matches, SymbolMatch{
 				SymbolA:   symA,
 				SymbolB:   b[idx],
-				MatchType: MatchFuzzy,
+				MatchType: matchType,
 				Category:  string(symA.Kind),
 				Score:     score,
 			})
@@ -219,49 +227,20 @@ const signatureMatchThreshold = 0.85
 
 // matchSignature matches symbols with identical or very similar signatures
 // and the same body hash. Catches renames where name changed but code didn't.
-// Checks ctx at loop granularity (#580).
 func matchSignature(ctx context.Context, a, b []*parser.Symbol) (unmatchedA, unmatchedB []*parser.Symbol, matches []SymbolMatch) {
-	usedB := make([]bool, len(b))
-
-	for _, symA := range a {
-		if ctx.Err() != nil {
-			unmatchedA = append(unmatchedA, symA)
-			continue
-		}
-		if symA.Signature == "" {
-			unmatchedA = append(unmatchedA, symA)
-			continue
-		}
-
-		idx, score := findSignatureMatch(symA, b, usedB)
-		if idx >= 0 {
-			usedB[idx] = true
-			matches = append(matches, SymbolMatch{
-				SymbolA:   symA,
-				SymbolB:   b[idx],
-				MatchType: MatchRenamed,
-				Category:  string(symA.Kind),
-				Score:     score,
-			})
-		} else {
-			unmatchedA = append(unmatchedA, symA)
-		}
-	}
-
-	for i, sym := range b {
-		if !usedB[i] {
-			unmatchedB = append(unmatchedB, sym)
-		}
-	}
-
-	return unmatchedA, unmatchedB, matches
+	return matchBest(ctx, a, b, MatchRenamed, findSignatureMatch)
 }
 
 // findSignatureMatch finds the best candidate with same kind, matching signature,
-// and matching body hash (if available). Returns -1 if no match found.
+// and matching body hash (if available). Returns -1 if no match found or target
+// has no signature.
 func findSignatureMatch(target *parser.Symbol, candidates []*parser.Symbol, used []bool) (int, float64) {
 	bestIdx := -1
 	bestScore := 0.0
+
+	if target.Signature == "" {
+		return bestIdx, bestScore
+	}
 
 	for i, c := range candidates {
 		if used[i] || c.Kind != target.Kind || c.Signature == "" {

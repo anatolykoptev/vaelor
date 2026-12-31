@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -12,8 +13,9 @@ import (
 // semantic_search.
 var toolColdReturnTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_tool_cold_return_total",
-		Help: "Short-circuit status responses returned while a repo is being built/indexed in the background, by tool and status.",
+		Namespace: metricsns.Namespace,
+		Name:      "tool_cold_return_total",
+		Help:      "Short-circuit status responses returned while a repo is being built/indexed in the background, by tool and status.",
 	},
 	[]string{"tool", "status"},
 )
@@ -33,7 +35,7 @@ func init() {
 	}
 }
 
-// recordToolColdReturn increments gocode_tool_cold_return_total{tool,status}.
+// recordToolColdReturn increments vaelor_tool_cold_return_total{tool,status}.
 func recordToolColdReturn(tool, status string) {
 	toolColdReturnTotal.WithLabelValues(tool, status).Inc()
 }

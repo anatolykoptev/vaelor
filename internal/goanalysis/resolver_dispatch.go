@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/packages"
@@ -113,6 +114,19 @@ func resolveMethodSelection(info *types.Info, fset *token.FileSet, pkg *packages
 		return resolveInterfaceDispatch(info, fset, pkg, sel, iface, fn.Name(), callerName, callerFile, callerLine, callLine, recvType, concrete)
 	}
 
+	// A method promoted from an embedded interface field (`type S struct{ Store }`,
+	// `s.Save()`): the receiver is the struct, the callee an abstract interface
+	// method, and the dynamic value behind the field is one of the interface's
+	// implementers. Dispatch over the embedded field's own interface; with no
+	// implementer with a concrete body in the set (the embedding struct itself
+	// satisfies the interface through promotion, but is no callee) the baseline
+	// edge below stands.
+	if iface := embeddedInterface(selection); iface != nil {
+		if edges := dispatchInterface(fset, iface, fn.Name(), callerName, callerFile, callerLine, callLine, recvType, concrete, true); len(edges) > 0 {
+			return edges
+		}
+	}
+
 	return []TypedEdge{{
 		CallerName:   callerName,
 		CallerFile:   callerFile,
@@ -126,8 +140,54 @@ func resolveMethodSelection(info *types.Info, fset *token.FileSet, pkg *packages
 	}}
 }
 
+// embeddedInterface returns the interface type of the embedded field that a
+// promoted method call goes through: the type reached by following the
+// selection's field path up to (not including) its last step, the method.
+// It returns nil for a method declared on a non-interface type, for a direct
+// (unpromoted) selection, and for anything the walk cannot follow exactly (a
+// type parameter, a non-struct step) — the caller then keeps its baseline.
+func embeddedInterface(selection *types.Selection) *types.Interface {
+	path := selection.Index()
+	if len(path) < 2 {
+		return nil // not promoted
+	}
+	t := selection.Recv()
+	for _, i := range path[:len(path)-1] {
+		if ptr, ok := t.(*types.Pointer); ok {
+			t = ptr.Elem()
+		}
+		st, ok := t.Underlying().(*types.Struct)
+		if !ok || i >= st.NumFields() {
+			return nil
+		}
+		t = st.Field(i).Type()
+	}
+	if _, ok := t.(*types.TypeParam); ok {
+		return nil
+	}
+	iface, _ := t.Underlying().(*types.Interface)
+	return iface
+}
+
 func resolveInterfaceDispatch(_ *types.Info, fset *token.FileSet, _ *packages.Package, _ *ast.SelectorExpr, iface *types.Interface, methodName, callerName, callerFile string, callerLine, callLine uint32, recvType string, concrete concreteTypes) []TypedEdge {
+	return dispatchInterface(fset, iface, methodName, callerName, callerFile, callerLine, callLine, recvType, concrete, false)
+}
+
+// dispatchInterface emits one edge per implementer of iface. With concreteOnly,
+// an implementer whose method is missing or only an interface declaration
+// (a wrapper embedding the interface) is skipped and nothing is returned when
+// no concrete implementer remains, so the caller keeps its own baseline.
+func dispatchInterface(fset *token.FileSet, iface *types.Interface, methodName, callerName, callerFile string, callerLine, callLine uint32, recvType string, concrete concreteTypes, concreteOnly bool) []TypedEdge {
 	impls := concrete.implementers(iface)
+	if concreteOnly {
+		impls = slices.DeleteFunc(slices.Clone(impls), func(impl *types.Named) bool {
+			m := concrete.method(impl, methodName)
+			return m == nil || isInterfaceMethod(m)
+		})
+	}
+	if len(impls) == 0 && concreteOnly {
+		return nil
+	}
 	if len(impls) == 0 {
 		return []TypedEdge{{
 			CallerName:   callerName,
@@ -181,6 +241,16 @@ func resolveInterfaceDispatch(_ *types.Info, fset *token.FileSet, _ *packages.Pa
 		})
 	}
 	return edges
+}
+
+// isInterfaceMethod reports whether m is declared on an interface (abstract),
+// not on a concrete type.
+func isInterfaceMethod(m *types.Func) bool {
+	sig, ok := m.Type().(*types.Signature)
+	if !ok || sig.Recv() == nil {
+		return false
+	}
+	return isInterfaceReceiver(sig.Recv().Type())
 }
 
 // typeName returns a human-readable type name, stripping pointer indirection.

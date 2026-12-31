@@ -44,7 +44,7 @@ func matchLabels(m *dto.Metric, want map[string]string) bool {
 	return true
 }
 
-const metricSlugNormalize = "gocode_slug_normalize_total"
+const metricSlugNormalize = "vaelor_slug_normalize_total"
 
 func TestSlugNormalizeCounter_BareAccept(t *testing.T) {
 	before := counterValue(t, metricSlugNormalize, map[string]string{"form": "bare", "kind": "accept"})

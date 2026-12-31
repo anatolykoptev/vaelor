@@ -109,7 +109,7 @@ var errTypedPriming = errors.New("typed load not ready within the deadline (expo
 
 // isTypedLoadDegraded reports whether err is either not-admitted sentinel —
 // budget wait or prime wait. Both are counted under
-// gocode_callgraph_gotypes_load_degraded_total, never under the generic
+// vaelor_callgraph_gotypes_load_degraded_total, never under the generic
 // go/types fallback counter.
 func isTypedLoadDegraded(err error) bool {
 	return errors.Is(err, errTypedBudget) || errors.Is(err, errTypedPriming)
@@ -201,6 +201,10 @@ type moduleScan struct {
 func scanModule(root string) moduleScan {
 	h := fnv.New64a()
 	n := 0
+	// Nested-module roots: directories with their own go.mod. Their .go files
+	// are not this module's files for budget purposes, but they stay in the
+	// fingerprint (identity unchanged).
+	var nested []string
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil //nolint:nilerr // best-effort; unreadable subtrees count as empty
@@ -210,6 +214,11 @@ func scanModule(root string) moduleScan {
 			case ".git", "vendor", "node_modules", "testdata":
 				return fs.SkipDir
 			}
+			if path != root {
+				if _, serr := os.Stat(filepath.Join(path, "go.mod")); serr == nil {
+					nested = append(nested, path)
+				}
+			}
 			return nil
 		}
 		name := d.Name()
@@ -217,7 +226,7 @@ func scanModule(root string) moduleScan {
 		if !isGo && name != "go.mod" && name != "go.sum" {
 			return nil
 		}
-		if isGo {
+		if isGo && !underNestedRoot(path, nested) {
 			n++
 		}
 		if info, ierr := d.Info(); ierr == nil {
@@ -227,6 +236,17 @@ func scanModule(root string) moduleScan {
 		return nil
 	})
 	return moduleScan{files: n, fingerprint: strconv.FormatUint(h.Sum64(), 36)}
+}
+
+// underNestedRoot reports whether path is inside one of the nested-module
+// roots (a directory with its own go.mod) found so far.
+func underNestedRoot(path string, nested []string) bool {
+	for _, dir := range nested {
+		if strings.HasPrefix(path, dir+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 // sharedLoad is one in-flight or completed typed load, shared by every caller
@@ -264,18 +284,11 @@ var (
 // been admitted by the memory budget the error is f.degradeErr() — priming or
 // budget wording matching the phase it gave up in (issue #894).
 func loadTypedShared(ctx context.Context, root string, opts goanalysis.LoadOpts) (*goanalysis.LoadResult, func(), error) {
-	scan := scanModule(root)
-	key := fmt.Sprintf("%s|%s|tests=%t|src=%t", root, scan.fingerprint, opts.Tests, opts.SourceDeps)
-
-	flightsMu.Lock()
-	f := flights[key]
-	if f == nil {
-		f = &sharedLoad{key: key, done: make(chan struct{})}
-		flights[key] = f
-		go f.run(root, opts, scan)
-	}
-	f.refs++
-	flightsMu.Unlock()
+	f := joinTypedLoad(root, opts)
+	// A file edit during ingest can change the fingerprint and start a new
+	// flight. Return the early reference before waiting so a stale load
+	// cannot hold the entire memory budget needed by its replacement.
+	releaseEarlyTypedLoad(ctx)
 
 	select {
 	case <-f.done:
@@ -304,6 +317,49 @@ func loadTypedShared(ctx context.Context, root string, opts goanalysis.LoadOpts)
 	}
 	var once sync.Once
 	return f.lr, func() { once.Do(f.drop) }, nil
+}
+
+// joinTypedLoad returns the live load of root, starting it when none exists,
+// holding one reference the caller must drop.
+func joinTypedLoad(root string, opts goanalysis.LoadOpts) *sharedLoad {
+	scan := scanModule(root)
+	key := fmt.Sprintf("%s|%s|tests=%t|src=%t", root, scan.fingerprint, opts.Tests, opts.SourceDeps)
+
+	flightsMu.Lock()
+	defer flightsMu.Unlock()
+	f := flights[key]
+	if f == nil {
+		f = &sharedLoad{key: key, done: make(chan struct{})}
+		flights[key] = f
+		go f.run(root, opts, scan)
+	}
+	f.refs++
+	return f
+}
+
+// earlyLoadKey carries an early-started load's release func in a context.
+type earlyLoadKey struct{}
+
+// startTypedLoadEarly starts the shared typed load of root now, without waiting
+// for it, so it runs while the caller ingests and parses the tree-sitter side.
+// The returned context carries the load's reference; enrichWithGoTypes hands it
+// back once it has joined the load itself (releaseEarlyTypedLoad). The
+// reference is what keeps a load that finishes first from being discarded as
+// orphaned, so release must also be called on every path that never reaches
+// enrich (the returned func is idempotent).
+func startTypedLoadEarly(ctx context.Context, root string, opts goanalysis.LoadOpts) (context.Context, func()) {
+	f := joinTypedLoad(root, opts)
+	var once sync.Once
+	release := func() { once.Do(f.drop) }
+	return context.WithValue(ctx, earlyLoadKey{}, release), release
+}
+
+// releaseEarlyTypedLoad drops the reference startTypedLoadEarly put in ctx, if
+// any. Safe to call repeatedly.
+func releaseEarlyTypedLoad(ctx context.Context) {
+	if release, ok := ctx.Value(earlyLoadKey{}).(func()); ok {
+		release()
+	}
 }
 
 // drop releases one reference. When the last one goes and the load has

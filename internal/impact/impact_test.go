@@ -205,3 +205,21 @@ func TestAnalyze_MultipleDirectCallers(t *testing.T) {
 		t.Errorf("expected 3 affected packages, got %d", len(result.AffectedPackages))
 	}
 }
+
+func TestPythonQualifiedMethod(t *testing.T) {
+	t.Parallel()
+	src := []byte("class Other:\n    def append(self): pass\nclass Journal:\n    @classmethod\n    def append(cls): pass\n")
+	result, err := parser.ParseFile("example.py", src, parser.ParseOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, line := range map[string]uint32{"Journal.append": 5, "Other.append": 2} {
+		got := findTarget(result.Symbols, name)
+		if got == nil || got.StartLine != line {
+			t.Errorf("%s: want line %d, got %+v", name, line, got)
+		}
+	}
+	if findTarget(result.Symbols, "Unknown.append") != nil {
+		t.Error("unknown class resolved to a same-named method")
+	}
+}

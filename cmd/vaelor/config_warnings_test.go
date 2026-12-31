@@ -410,3 +410,38 @@ func TestLoadGithubAppConfig_UnsetNoWarn(t *testing.T) {
 		t.Errorf("expected NO warnings when GitHub App not configured, got: %v", th.records)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// #919 — OX_BROWSER_URL set without INTERNAL_SERVICE_SECRET warns that
+// site_analyze/site_crawl requests to ox-browser will be unauthenticated
+// ---------------------------------------------------------------------------
+
+func TestLoadConfig_OxBrowserURLWithoutSecretWarns(t *testing.T) {
+	th, restore := captureSlog(t)
+	defer restore()
+
+	t.Setenv("OX_BROWSER_URL", "http://ox-browser:3000")
+	t.Setenv("INTERNAL_SERVICE_SECRET", "")
+
+	if _, err := loadConfig(); err != nil {
+		t.Fatalf("loadConfig: %v", err)
+	}
+	if !warnContains(th.records, "site_analyze/site_crawl requests to ox-browser will be unauthenticated") {
+		t.Errorf("expected WARN about unauthenticated ox-browser requests, got records: %v", th.records)
+	}
+}
+
+func TestLoadConfig_OxBrowserURLWithSecretNoUnauthenticatedWarn(t *testing.T) {
+	th, restore := captureSlog(t)
+	defer restore()
+
+	t.Setenv("OX_BROWSER_URL", "http://ox-browser:3000")
+	t.Setenv("INTERNAL_SERVICE_SECRET", "test-secret")
+
+	if _, err := loadConfig(); err != nil {
+		t.Fatalf("loadConfig: %v", err)
+	}
+	if warnContains(th.records, "site_analyze/site_crawl requests to ox-browser will be unauthenticated") {
+		t.Errorf("expected NO unauthenticated ox-browser WARN when the secret is set, got records: %v", th.records)
+	}
+}

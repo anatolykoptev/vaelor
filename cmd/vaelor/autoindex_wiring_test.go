@@ -1,7 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"go/ast"
+	"go/format"
+	"go/parser"
+	"go/token"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -33,6 +39,57 @@ func (r *recorder) runners() autoIndexRunners {
 			r.events = append(r.events, "loop")
 			r.loopCtx, r.interval, r.opts = ctx, interval, o
 		},
+	}
+}
+
+// The registerTools call site is the production wiring: the boot pass must be
+// launched with the semantic pipeline and the shipped runners. The tests below
+// drive startAutoIndex directly, so they stay green if this call is deleted.
+func TestRegisterTools_StartsAutoIndexWithSemanticPipeline(t *testing.T) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "register.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body *ast.BlockStmt
+	for _, decl := range f.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.Name == "registerTools" {
+			body = fn.Body
+		}
+	}
+	if body == nil {
+		t.Fatal("registerTools not found in register.go")
+	}
+
+	var call *ast.CallExpr
+	for _, stmt := range body.List {
+		expr, ok := stmt.(*ast.ExprStmt)
+		if !ok {
+			continue
+		}
+		c, ok := expr.X.(*ast.CallExpr)
+		if !ok {
+			continue
+		}
+		if fn, ok := c.Fun.(*ast.Ident); ok && fn.Name == "startAutoIndex" {
+			call = c
+			break
+		}
+	}
+	if call == nil {
+		t.Fatal("registerTools must call startAutoIndex as a direct expression statement in its top-level body")
+	}
+	var args []string
+	for _, arg := range call.Args {
+		var b bytes.Buffer
+		if err := format.Node(&b, fset, arg); err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, b.String())
+	}
+	want := []string{"ctx", "cfg", "semDeps.Pipeline", "defaultAutoIndexRunners"}
+	if !slices.Equal(args, want) {
+		t.Errorf("startAutoIndex args = %v; want %v", args, want)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync/atomic"
+	"unicode/utf8"
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
@@ -19,12 +20,13 @@ import (
 
 // UnderstandInput is the input schema for the understand tool.
 type UnderstandInput struct {
-	Repo           string `json:"repo" jsonschema:"Repository: GitHub slug (owner/repo), full GitHub URL, or absolute local host path"`
-	Symbol         string `json:"symbol" jsonschema:"Function or method name to analyze in depth"`
-	Focus          string `json:"focus,omitempty" jsonschema:"Subdirectory path to limit scope"`
+	Repo           string `json:"repo" jsonschema:"Use owner/repo, GitHub URL, registered checkout name or absolute path visible to Vaelor. Client-only paths require local Vaelor"`
+	Symbol         string `json:"symbol" jsonschema:"Function or method name, optionally Receiver.Method. For types and variables use symbol_search"`
+	Focus          string `json:"focus,omitempty" jsonschema:"File or subdirectory to disambiguate the target. Callers outside it stay visible"`
 	Language       string `json:"language,omitempty" jsonschema:"Limit to files of this language"`
 	IncludeCallers bool   `json:"include_callers,omitempty" jsonschema:"Include who calls this symbol (default: false)"`
 	FieldAccess    bool   `json:"field_access,omitempty" jsonschema:"When true, include heuristic argument-reference call sites (struct field accesses, identifier args) as callees even when they don't resolve to a known function — legacy permissive behaviour. Default false: only true call expressions and resolved function references are reported."`
+	Compact        bool   `json:"compact,omitempty" jsonschema:"Opt-in token-saving rendering for context-limited clients (default: false). In-repo paths are relative to the repository root. Callees/callers are grouped by file as name:line strings, and body_analysis, prior_learnings, graph_signals and per-symbol detail (signature, complexity) are omitted. Tier, counts, warnings and the symbol's name/file/line stay. Uses the same max_bytes ladder and spill file."`
 	MaxBytes       int    `json:"max_bytes,omitempty" jsonschema:"Response budget in bytes (default 8192). When the response exceeds this, a progressively condensed rendering is returned with a note saying how it was shortened."`
 }
 
@@ -48,7 +50,8 @@ func registerUnderstand(server *mcp.Server, cfg Config, deps analyze.Deps, sem *
 			"Use instead of separate call_trace + symbol_search + code_graph calls. " +
 			"Suggests similar symbols when the target is not found. " +
 			"When a code_graph snapshot exists: shows tested_by (test functions covering this symbol) " +
-			"and dead_code_score (CE reranker confidence that this function is unused, if applicable).",
+			"and dead_code_score (CE reranker confidence that this function is unused, if applicable). " +
+			"compact=true keeps locations and counts while omitting detailed analysis.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input UnderstandInput) (*mcp.CallToolResult, error) {
 		return handleUnderstand(ctx, input, deps, sem, graphStore, outputDir)
 	})
@@ -77,6 +80,10 @@ func handleUnderstand(ctx context.Context, input UnderstandInput, deps analyze.D
 		if fresh, status := ensureAgeGraphOrStatus(ctx, "understand", graphStore, root, codegraph.GraphNameFor(root), isRemote, codegraph.IndexConfig{}, func(status, message string) *mcp.CallToolResult {
 			return buildUnderstandStatusResponse(input, status, message)
 		}); !fresh {
+			// The status short-circuit is a JSON document (see
+			// buildUnderstandStatusResponse); a not-fresh gate may also return
+			// an error result, which the wrapper never shapes.
+			declareJSONDocument(ctx)
 			return status, nil
 		}
 	}
@@ -90,18 +97,27 @@ func handleUnderstand(ctx context.Context, input UnderstandInput, deps analyze.D
 		return errResult(fmt.Sprintf("build call graph: %s", err)), nil
 	}
 
-	matches := filterByFocus(compound.FindSymbol(cg.Symbols, input.Symbol), input.Focus)
-
+	all := compound.FindSymbol(cg.Symbols, input.Symbol)
+	matches := filterByFocus(all, input.Focus)
 	if len(matches) == 0 {
-		msg := fmt.Sprintf("symbol %q not found in repository", input.Symbol)
-		if suggestions := semanticSuggest(ctx, sem, root, input.Symbol, input.Language); suggestions != "" {
+		msg := lookupHint(input, all, cg.Symbols, root, deps.PathMappings)
+		var suggestions string
+		if msg == "" {
+			msg = fmt.Sprintf("symbol %q not found in repository", input.Symbol)
+			suggestions = semanticSuggest(ctx, sem, root, input.Symbol, input.Language)
+		}
+		if input.Compact {
+			return compactMissingSymbol(ctx, input.Symbol, msg, suggestions), nil
+		}
+		if suggestions != "" {
 			return textResult(formatToolErrorWithSuggestions("understand", msg, suggestions)), nil
 		}
 		return errResult(msg), nil
 	}
 
 	if len(matches) > 1 {
-		return understandAmbiguousResult(input.Symbol, matches, deps.PathMappings)
+		declareJSONDocument(ctx)
+		return ambiguousResult(input.Symbol, matches, deps.PathMappings, input.MaxBytes), nil
 	}
 
 	opts := compound.UnderstandOpts{
@@ -130,21 +146,22 @@ func handleUnderstand(ctx context.Context, input UnderstandInput, deps analyze.D
 	// Surface the warm-state note (issue #746): pending → "retry will
 	// return the enhanced tier", failed → "retry cannot help". WarmNote
 	// returns "" when no warm state applies.
-	if n := callgraph.WarmNote(cg.Warm, cg.WarmCause); n != "" {
-		result.Warnings = append(result.Warnings, n)
+	warmNote := callgraph.WarmNote(cg.Warm, cg.WarmCause)
+	const pythonLanguage = "python"
+	if matches[0].Language == pythonLanguage {
+		// The go/types warm-up concerns Go modules only: it is irrelevant to a
+		// Python answer even in a mixed repo. Say instead that Python calls are
+		// matched by name (#968). Leading, so every condensed rung keeps it.
+		warmNote = ""
+		if note := callgraph.PythonTierNote(cg); note != "" {
+			result.Warnings = append([]string{note}, result.Warnings...)
+		}
+	}
+	if warmNote != "" {
+		result.Warnings = append(result.Warnings, warmNote)
 	}
 
-	// Reverse-map container-internal paths back to host-side paths so callers
-	// see clickable file locations matching their local checkout.
-	if len(deps.PathMappings) > 0 {
-		result.Symbol.File = reverseToHost(result.Symbol.File, deps.PathMappings)
-		for i := range result.Callees {
-			result.Callees[i].File = reverseToHost(result.Callees[i].File, deps.PathMappings)
-		}
-		for i := range result.Callers {
-			result.Callers[i].File = reverseToHost(result.Callers[i].File, deps.PathMappings)
-		}
-	}
+	mapUnderstandPaths(result, root, input.Compact, deps.PathMappings)
 
 	// understand is a terminal call — no chaining hint.
 	env := mcpmeta.Envelope{}
@@ -154,8 +171,10 @@ func handleUnderstand(ctx context.Context, input UnderstandInput, deps analyze.D
 	// no-learnings (drop prior_learnings/graph_signals/tested_by — the
 	// enrichment from external stores, the "surrounding context" around the
 	// core call topology) → counts (drop per-ref callee/caller lists, keep
-	// counts + symbol identity + tier + dead_code_score + structural_rank).
-	// renderLadder owns the five invariants so this tool cannot forget one.
+	// counts + symbol identity + tier + dead_code_score + structural_rank,
+	// tier and counts first, warnings shortened) → minimal (tier, counts, name,
+	// one clipped warning — sized to fit the smallest budget).
+	// renderLadderJSON owns the ladder invariants so this tool cannot forget one.
 	//
 	// Rung choice reasoning: understand's primary value is the call topology
 	// (callees/callers). The enrichment (prior_learnings, graph_signals,
@@ -171,18 +190,82 @@ func handleUnderstand(ctx context.Context, input UnderstandInput, deps analyze.D
 	// Budget ownership: the LADDER owns the budget, not the addTool wrapper.
 	// When max_bytes > 0, MarkBudgetApplied appends the budget-applied
 	// sentinel so the wrapper skips re-shaping at DefaultBudget (matches
-	// semantic_search's behaviour).
-	ladder := mcpmeta.Ladder{
-		{Name: "full", Render: func() string { return formatUnderstandFull(result) }},
-		{Name: "no-learnings", Render: func() string { return formatUnderstandNoLearnings(result) }},
-		{Name: "counts", Render: func() string { return formatUnderstandCounts(result) }},
-	}
+	// semantic_search's behaviour). The last rung ("minimal") is sized to fit
+	// any budget >= mcpmeta.MinBudget, so the cut path never runs.
+	ladder := pickUnderstandLadder(input.Compact, result, warmNote, cg.Warm)
 	budget := mcpmeta.ResolveBudget(input.MaxBytes, mcpmeta.DefaultBudget)
-	body := renderLadder(ladder, "understand", outputDir, budget)
+	// The body is ONE JSON document, so the condensation note and spill
+	// pointer travel in _meta (and as JSON fields), and the wrapper delivers
+	// the provenance envelope in _meta too (renderLadderJSON, issue #975).
+	declareJSONDocument(ctx)
+	body, meta := renderLadderJSON(ladder, "understand", outputDir, budget, input.Compact)
 	if input.MaxBytes > 0 {
 		body = mcpmeta.MarkBudgetApplied(body)
 	}
-	return textResult(body), nil
+	res := textResult(body)
+	res.Meta = meta
+	return res, nil
+}
+
+// Compact output uses repo-relative paths. Files outside the checkout
+// keep their host mapping, just as in the default rendering.
+func mapUnderstandPaths(result *compound.UnderstandResult, root string, compact bool, mappings []analyze.PathMapping) {
+	if !compact && len(mappings) == 0 {
+		return
+	}
+	render := func(file string) string {
+		if compact {
+			return compactPath(root, file, mappings)
+		}
+		return reverseToHost(file, mappings)
+	}
+	result.Symbol.File = render(result.Symbol.File)
+	for _, refs := range [][]compound.CallRef{result.Callees, result.Callers} {
+		for i := range refs {
+			refs[i].File = render(refs[i].File)
+		}
+	}
+}
+
+// understandLadder builds the four-rung ladder for result. Each rung's
+// rendering is inside its closure, so an unreached rung is never rendered.
+func understandLadder(result *compound.UnderstandResult, warmNote string, warm callgraph.WarmState) mcpmeta.Ladder {
+	return mcpmeta.Ladder{
+		{Name: rungFull, Render: func() string { return formatUnderstandFull(result) }},
+		{Name: "no-learnings", Render: func() string { return formatUnderstandNoLearnings(result) }},
+		{Name: rungCounts, Render: func() string {
+			return formatUnderstandCounts(result, shortenWarnings(result.Warnings, warmNote, warm))
+		}},
+		{Name: rungMinimal, Render: func() string {
+			return formatUnderstandMinimal(result, shortenWarnings(result.Warnings, warmNote, warm), false)
+		}},
+	}
+}
+
+// lookupHint uses declarations already in the graph before asking the
+// embedding store. A candidate never replaces a requested target.
+func lookupHint(input UnderstandInput, all, symbols []*parser.Symbol, root string, mappings []analyze.PathMapping) string {
+	location := func(sym *parser.Symbol) string {
+		return fmt.Sprintf("%s:%d", compactPath(root, sym.File, mappings), sym.StartLine)
+	}
+	if len(all) > 0 {
+		return fmt.Sprintf("%q exists outside focus, e.g. %s. Change or omit focus.", input.Symbol, location(all[0]))
+	}
+	if dot := strings.LastIndexByte(input.Symbol, '.'); dot >= 0 {
+		bare := input.Symbol[dot+1:]
+		candidates := filterByFocus(compound.FindSymbol(symbols, bare), input.Focus)
+		if len(candidates) > 0 {
+			sym := candidates[0]
+			name := compactTraceName(sym.Receiver, sym.Name)
+			return fmt.Sprintf("%q not found. Found %d declaration(s) named %q, e.g. %s at %s.", input.Symbol, len(candidates), bare, name, location(sym))
+		}
+	}
+	for _, sym := range symbols {
+		if sym.Name == input.Symbol {
+			return fmt.Sprintf("%q is a %s at %s. Use symbol_search for declarations. understand accepts functions and methods.", input.Symbol, sym.Kind, location(sym))
+		}
+	}
+	return ""
 }
 
 // filterByFocus narrows a symbol list to those whose file path matches focus.
@@ -202,7 +285,7 @@ func filterByFocus(symbols []*parser.Symbol, focus string) []*parser.Symbol {
 	}
 	var suffix []*parser.Symbol
 	for _, sym := range symbols {
-		if strings.HasSuffix(sym.File, focus) {
+		if strings.HasSuffix(sym.File, "/"+focus) {
 			suffix = append(suffix, sym)
 		}
 	}
@@ -211,7 +294,7 @@ func filterByFocus(symbols []*parser.Symbol, focus string) []*parser.Symbol {
 	}
 	var sub []*parser.Symbol
 	for _, sym := range symbols {
-		if strings.Contains(sym.File, focus) {
+		if strings.Contains("/"+sym.File, "/"+focus) {
 			sub = append(sub, sym)
 		}
 	}
@@ -230,6 +313,13 @@ type understandStatusResponse struct {
 
 // buildUnderstandStatusResponse builds a JSON status response for understand.
 func buildUnderstandStatusResponse(input UnderstandInput, status, message string) *mcp.CallToolResult {
+	if status == ageGraphStatusBuilding {
+		// Literal search is usable while the call graph is still being built.
+		name := input.Symbol[strings.LastIndexByte(input.Symbol, '.')+1:]
+		if name != "" {
+			message += fmt.Sprintf(". For source locations now, use code_search with the same repo, pattern=%q and compact=true. Text matches do not establish caller relationships.", name)
+		}
+	}
 	resp := understandStatusResponse{
 		Status:  status,
 		Message: message,
@@ -241,31 +331,6 @@ func buildUnderstandStatusResponse(input UnderstandInput, status, message string
 		return errResult(fmt.Sprintf("marshal: %s", err))
 	}
 	return textResult(string(data))
-}
-
-// understandAmbiguousResult returns a JSON response listing ambiguous symbol matches.
-// mappings is used to reverse-translate container-internal paths to host paths.
-func understandAmbiguousResult(name string, symbols []*parser.Symbol, mappings []analyze.PathMapping) (*mcp.CallToolResult, error) {
-	refs := make([]*compound.MatchRef, 0, len(symbols))
-	for _, sym := range symbols {
-		refs = append(refs, &compound.MatchRef{
-			Name:     sym.Name,
-			Kind:     string(sym.Kind),
-			File:     reverseToHost(sym.File, mappings),
-			Line:     sym.StartLine,
-			Receiver: sym.Receiver,
-		})
-	}
-
-	type ambiguousResponse struct {
-		Error   string               `json:"error"`
-		Matches []*compound.MatchRef `json:"matches"`
-	}
-	resp := ambiguousResponse{
-		Error:   fmt.Sprintf("symbol %q is ambiguous (%d matches) — provide more context via focus= or use a qualified name", name, len(symbols)),
-		Matches: refs,
-	}
-	return jsonMarshalResult(resp), nil
 }
 
 // understandFormatCount is a test-only seam for the render-count laziness
@@ -314,47 +379,172 @@ func formatUnderstandNoLearnings(result *compound.UnderstandResult) string {
 	return string(data)
 }
 
-// understandCountsResult is ladder rung 3 for understand: the symbol
-// identity + per-symbol counts + tier + dead_code_score + structural_rank,
-// with the per-ref callee/caller lists, body_analysis, prior_learnings,
-// graph_signals, and tested_by all dropped. The cheapest rendering —
-// the agent gets "this symbol has N callees, M callers, dead_code_score X"
-// instead of a hard-truncated JSON fragment when even the no-learnings
-// rendering overflows the budget. (prior_learnings/graph_signals/tested_by
-// are already absent at rung 2; body_analysis and the per-ref lists are the
-// fields rung 3 drops relative to rung 2.)
+// understandCountsResult is ladder rung 3 for understand: tier and counts
+// FIRST, then the symbol identity, dead_code_score and structural_rank, with
+// the per-ref callee/caller lists, body_analysis, prior_learnings,
+// graph_signals, and tested_by all dropped. The cheapest full-identity
+// rendering — the agent gets "this symbol has N callees, M callers" instead
+// of a hard-truncated JSON fragment when even the no-learnings rendering
+// overflows the budget. Field order matters at tiny budgets (#975): whatever
+// a client or a human reads first is the tier and the counts.
 type understandCountsResult struct {
-	Symbol                compound.SymbolInfo `json:"symbol"`
 	Tier                  string              `json:"tier"`
 	CalleesCount          int                 `json:"callees_count"`
 	CallersCount          int                 `json:"callers_count"`
 	ProductionCallerCount int                 `json:"production_caller_count,omitempty"`
+	Symbol                compound.SymbolInfo `json:"symbol"`
 	DeadCodeScore         *float32            `json:"dead_code_score,omitempty"`
 	DeadCodeNote          string              `json:"dead_code_note,omitempty"`
 	StructuralRank        string              `json:"structural_rank,omitempty"`
 	Warnings              []string            `json:"warnings,omitempty"`
+	WarningsOmitted       int                 `json:"warnings_omitted,omitempty"`
 }
 
 // formatUnderstandCounts is ladder rung 3: per-symbol counts with the
-// per-ref lists dropped.
-func formatUnderstandCounts(result *compound.UnderstandResult) string {
+// per-ref lists dropped and the warnings shortened.
+func formatUnderstandCounts(result *compound.UnderstandResult, warnings []string) string {
 	if understandFormatCount != nil {
 		atomic.AddInt64(understandFormatCount, 1)
 	}
+	kept, omitted := capWarnings(warnings, countsMaxWarnings)
 	counts := understandCountsResult{
-		Symbol:                result.Symbol,
 		Tier:                  result.Tier,
-		CalleesCount:          len(result.Callees),
-		CallersCount:          len(result.Callers),
+		CalleesCount:          result.CalleesCount,
+		CallersCount:          result.CallersCount,
 		ProductionCallerCount: result.ProductionCallerCount,
+		Symbol:                result.Symbol,
 		DeadCodeScore:         result.DeadCodeScore,
 		DeadCodeNote:          result.DeadCodeNote,
 		StructuralRank:        result.StructuralRank,
-		Warnings:              result.Warnings,
+		Warnings:              kept,
+		WarningsOmitted:       omitted,
 	}
 	data, err := json.Marshal(&counts)
 	if err != nil {
 		return fmt.Sprintf(`{"error":"marshal: %s"}`, err.Error())
 	}
 	return string(data)
+}
+
+// understandMinimalResult is the last ladder rung: tier, counts, the symbol's
+// name/kind/line and at most one clipped warning. It carries no file path and
+// no free-form text beyond two clipped strings, so it fits any budget the
+// resolver allows (mcpmeta.MinBudget) — the guarantee that lets the ladder
+// skip the mid-document cut path.
+type understandMinimalResult struct {
+	Compact               bool     `json:"compact,omitempty"`
+	ProductionCallerCount int      `json:"production_caller_count,omitempty"`
+	Tier                  string   `json:"tier"`
+	CalleesCount          int      `json:"callees_count"`
+	CallersCount          int      `json:"callers_count"`
+	Name                  string   `json:"name"`
+	Kind                  string   `json:"kind"`
+	StartLine             uint32   `json:"start_line"`
+	Warnings              []string `json:"warnings,omitempty"`
+	WarningsOmitted       int      `json:"warnings_omitted,omitempty"`
+}
+
+const (
+	// countsMaxWarnings caps the warnings kept by the counts rung.
+	countsMaxWarnings = 3
+	// countsWarningRunes clips each counts-rung warning that has no short form.
+	countsWarningRunes = 120
+	// These limits include JSON escaping and the surrounding quotes.
+	minimalWarningBytes = 100
+	minimalNameBytes    = 64
+)
+
+// formatUnderstandMinimal is the last ladder rung: tier and counts plus a
+// clipped name and first warning.
+func formatUnderstandMinimal(result *compound.UnderstandResult, warnings []string, compact bool) string {
+	if understandFormatCount != nil {
+		atomic.AddInt64(understandFormatCount, 1)
+	}
+	kept, omitted := capWarnings(warnings, 1)
+	for i := range kept {
+		kept[i] = clipJSONString(kept[i], minimalWarningBytes)
+	}
+	mini := understandMinimalResult{
+		Compact:               compact,
+		ProductionCallerCount: result.ProductionCallerCount,
+		Tier:                  result.Tier,
+		CalleesCount:          result.CalleesCount,
+		CallersCount:          result.CallersCount,
+		Name:                  clipJSONString(result.Symbol.Name, minimalNameBytes),
+		Kind:                  result.Symbol.Kind,
+		StartLine:             result.Symbol.StartLine,
+		Warnings:              kept,
+		WarningsOmitted:       omitted,
+	}
+	data, err := json.Marshal(&mini)
+	if err != nil {
+		return fmt.Sprintf(`{"error":"marshal: %s"}`, err.Error())
+	}
+	return string(data)
+}
+
+// shortWarmNote is the one-line form of callgraph.WarmNote for the condensed
+// rungs: the state and the action (retry, or nothing to retry) in under 80
+// bytes. Clipping the long note would cut its "retry" tail — the part the
+// agent acts on — so the short form is written out, keyed on the same state.
+func shortWarmNote(s callgraph.WarmState) string {
+	switch s {
+	case callgraph.WarmPending:
+		return "type-aware tier is warming; retry for the enhanced tier"
+	case callgraph.WarmFailed:
+		return "type-aware tier unavailable; the tree-sitter tier is final"
+	default:
+		return ""
+	}
+}
+
+// shortenWarnings returns the warnings for the condensed rungs: the warm-up
+// note (warmNote, appended by the handler) replaced by its short form and
+// every other warning clipped to countsWarningRunes. The warm-up note leads
+// because it is the one the agent can act on.
+func shortenWarnings(warnings []string, warmNote string, warm callgraph.WarmState) []string {
+	out := make([]string, 0, len(warnings))
+	var warmShort string
+	for _, w := range warnings {
+		if warmNote != "" && w == warmNote {
+			warmShort = shortWarmNote(warm)
+			continue
+		}
+		out = append(out, clipRunes(w, countsWarningRunes))
+	}
+	if warmShort != "" {
+		out = append([]string{warmShort}, out...)
+	}
+	return out
+}
+
+// capWarnings keeps the first n warnings and reports how many were dropped.
+func capWarnings(warnings []string, n int) (kept []string, omitted int) {
+	if len(warnings) <= n {
+		return append([]string(nil), warnings...), 0
+	}
+	return append([]string(nil), warnings[:n]...), len(warnings) - n
+}
+
+// clipJSONString bounds the encoded length, including escapes such as
+// \u003c. Only the minimal rung needs this extra work.
+func clipJSONString(s string, limit int) string {
+	for n := limit; n > 0; n /= 2 {
+		candidate := clipRunes(s, n)
+		encoded, err := json.Marshal(candidate)
+		if err == nil && len(encoded) <= limit {
+			return candidate
+		}
+	}
+	return ""
+}
+
+// clipRunes shortens s to at most n runes, ending in an ellipsis when cut,
+// and never splits a multi-byte rune.
+func clipRunes(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:n-1]) + "…"
 }

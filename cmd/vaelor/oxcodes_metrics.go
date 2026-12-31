@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/anatolykoptev/vaelor/internal/oxcodes"
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -28,13 +29,13 @@ type oxCodesCollector struct {
 func newOxCodesCollector(client *oxcodes.Client) *oxCodesCollector {
 	return &oxCodesCollector{
 		client:        client,
-		scopeHits:     prometheus.NewDesc("oxcodes_scope_cache_hits_total", "ox-codes scoped-search cache hits", nil, nil),
-		scopeMisses:   prometheus.NewDesc("oxcodes_scope_cache_misses_total", "ox-codes scoped-search cache misses", nil, nil),
-		scopeEntries:  prometheus.NewDesc("oxcodes_scope_cache_entries", "ox-codes scoped-search cache entry count", nil, nil),
-		dfHits:        prometheus.NewDesc("oxcodes_dataflow_cache_hits_total", "ox-codes dataflow cache hits", nil, nil),
-		dfMisses:      prometheus.NewDesc("oxcodes_dataflow_cache_misses_total", "ox-codes dataflow cache misses", nil, nil),
-		dfEntries:     prometheus.NewDesc("oxcodes_dataflow_cache_entries", "ox-codes dataflow cache entry count", nil, nil),
-		walksInFlight: prometheus.NewDesc("oxcodes_walks_in_flight", "ox-codes walk-pool in-flight count", nil, nil),
+		scopeHits:     prometheus.NewDesc(prometheus.BuildFQName(metricsns.Namespace, "", "oxcodes_scope_cache_hits_total"), "ox-codes scoped-search cache hits", nil, nil),
+		scopeMisses:   prometheus.NewDesc(prometheus.BuildFQName(metricsns.Namespace, "", "oxcodes_scope_cache_misses_total"), "ox-codes scoped-search cache misses", nil, nil),
+		scopeEntries:  prometheus.NewDesc(prometheus.BuildFQName(metricsns.Namespace, "", "oxcodes_scope_cache_entries"), "ox-codes scoped-search cache entry count", nil, nil),
+		dfHits:        prometheus.NewDesc(prometheus.BuildFQName(metricsns.Namespace, "", "oxcodes_dataflow_cache_hits_total"), "ox-codes dataflow cache hits", nil, nil),
+		dfMisses:      prometheus.NewDesc(prometheus.BuildFQName(metricsns.Namespace, "", "oxcodes_dataflow_cache_misses_total"), "ox-codes dataflow cache misses", nil, nil),
+		dfEntries:     prometheus.NewDesc(prometheus.BuildFQName(metricsns.Namespace, "", "oxcodes_dataflow_cache_entries"), "ox-codes dataflow cache entry count", nil, nil),
+		walksInFlight: prometheus.NewDesc(prometheus.BuildFQName(metricsns.Namespace, "", "oxcodes_walks_in_flight"), "ox-codes walk-pool in-flight count", nil, nil),
 	}
 }
 

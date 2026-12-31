@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"math"
 	"sync"
 
 	"github.com/anatolykoptev/vaelor/internal/mcpmeta"
@@ -41,6 +42,11 @@ type provenanceSlot struct {
 	resolved  string
 	set       bool
 	env       mcpmeta.Envelope
+	// jsonDoc is set by a handler whose response text is ONE JSON document, so
+	// the wrapper delivers the provenance envelope in _meta instead of an XML
+	// comment after the document. Declared by the handler, never inferred from
+	// the text.
+	jsonDoc bool
 }
 
 type provenanceCtxKey struct{}
@@ -133,6 +139,14 @@ func provenanceSnapshot(ctx context.Context) (requested, resolved string, ok boo
 	return slot.requested, slot.resolved, true
 }
 
+// xmlBodyBudget reserves the final provenance comment before selecting
+// whole rows. The elapsed time is filled in only after the handler returns.
+func xmlBodyBudget(ctx context.Context, budget int) int {
+	footer := envelopeSnapshot(ctx)
+	footer.DurationMS = math.MaxInt64
+	return budget - len(appendMetaFooter("", footer))
+}
+
 // envelopeSnapshot returns a copy of the merged envelope recorded in the
 // slot. Returns a zero Envelope when the context carries no slot. The wrapper
 // reads this after the handler returns, sets DurationMS from its own
@@ -146,4 +160,27 @@ func envelopeSnapshot(ctx context.Context) mcpmeta.Envelope {
 	slot.mu.Lock()
 	defer slot.mu.Unlock()
 	return slot.env
+}
+
+// declareJSONDocument records that the handler's response text is a single
+// JSON document. No-op without a slot (handlers called outside the wrapper).
+func declareJSONDocument(ctx context.Context) {
+	slot, ok := ctx.Value(provenanceCtxKey{}).(*provenanceSlot)
+	if !ok || slot == nil {
+		return
+	}
+	slot.mu.Lock()
+	defer slot.mu.Unlock()
+	slot.jsonDoc = true
+}
+
+// jsonDocumentDeclared reports whether the handler declared a JSON document.
+func jsonDocumentDeclared(ctx context.Context) bool {
+	slot, ok := ctx.Value(provenanceCtxKey{}).(*provenanceSlot)
+	if !ok || slot == nil {
+		return false
+	}
+	slot.mu.Lock()
+	defer slot.mu.Unlock()
+	return slot.jsonDoc
 }

@@ -56,9 +56,9 @@ func codegraphMatchLabels(m *dto.Metric, want map[string]string) bool {
 func TestExistsCache_HitMissForget_Counters(t *testing.T) {
 	// Not parallel: global counters, before/after deltas must be sequential.
 	const (
-		hit    = "gocode_exists_cache_hit_total"
-		miss   = "gocode_exists_cache_miss_total"
-		forget = "gocode_exists_cache_forget_total"
+		hit    = "vaelor_exists_cache_hit_total"
+		miss   = "vaelor_exists_cache_miss_total"
+		forget = "vaelor_exists_cache_forget_total"
 	)
 	c := newGraphExistsCache(time.Minute)
 
@@ -94,7 +94,7 @@ func TestExistsCache_HitMissForget_Counters(t *testing.T) {
 // operator needs to see. Falsification: remove the miss Inc in the !ok/expired
 // branch of Hit and this goes RED.
 func TestExistsCache_ExpiredEntryCountsAsMiss(t *testing.T) {
-	const miss = "gocode_exists_cache_miss_total"
+	const miss = "vaelor_exists_cache_miss_total"
 	c := newGraphExistsCache(1 * time.Nanosecond) // immediate expiry
 	c.Mark("repo_exp")
 	time.Sleep(2 * time.Nanosecond)
@@ -161,9 +161,9 @@ func TestRecordGraphCacheOutcome_MovesCounter(t *testing.T) {
 		outcome string
 		metric  string
 	}{
-		{"hit", "gocode_graph_cache_hit_total"},
-		{"miss", "gocode_graph_cache_miss_total"},
-		{"stale", "gocode_graph_cache_stale_total"},
+		{"hit", "vaelor_graph_cache_hit_total"},
+		{"miss", "vaelor_graph_cache_miss_total"},
+		{"stale", "vaelor_graph_cache_stale_total"},
 	}
 	for _, tc := range cases {
 		b := codegraphCounterValue(t, tc.metric, nil)
@@ -189,9 +189,9 @@ func TestRecordGraphCacheOutcome_MovesCounter(t *testing.T) {
 func TestRecordGraphCacheOutcome_NoCrossTalk(t *testing.T) {
 	// Not parallel: global counters.
 	const (
-		hit   = "gocode_graph_cache_hit_total"
-		miss  = "gocode_graph_cache_miss_total"
-		stale = "gocode_graph_cache_stale_total"
+		hit   = "vaelor_graph_cache_hit_total"
+		miss  = "vaelor_graph_cache_miss_total"
+		stale = "vaelor_graph_cache_stale_total"
 	)
 	bHit := codegraphCounterValue(t, hit, nil)
 	bMiss := codegraphCounterValue(t, miss, nil)
@@ -265,7 +265,7 @@ func TestCheckCache_MovesGraphCacheCounters(t *testing.T) {
 
 	// Seed a FRESH meta row with an empty content_hash → temporal-only HIT
 	// (pre-migration back-compat branch). checkCache must return the cached
-	// meta AND bump gocode_graph_cache_hit_total.
+	// meta AND bump vaelor_graph_cache_hit_total.
 	if err := upsertMeta(ctx, store, &GraphMeta{
 		RepoKey: testKey, RepoPath: root, GraphName: testKey,
 		FileCount: 1, SymbolCount: 1, EdgeCount: 0,
@@ -275,7 +275,7 @@ func TestCheckCache_MovesGraphCacheCounters(t *testing.T) {
 		t.Fatalf("upsertMeta: %v", err)
 	}
 
-	bHit := codegraphCounterValue(t, "gocode_graph_cache_hit_total", nil)
+	bHit := codegraphCounterValue(t, "vaelor_graph_cache_hit_total", nil)
 	got, err := checkCache(ctx, store, testKey, testKey, root)
 	if err != nil {
 		t.Fatalf("checkCache: %v", err)
@@ -283,7 +283,7 @@ func TestCheckCache_MovesGraphCacheCounters(t *testing.T) {
 	if got == nil {
 		t.Fatal("checkCache: expected cached meta (temporal-only hit), got nil")
 	}
-	if d := codegraphCounterValue(t, "gocode_graph_cache_hit_total", nil) - bHit; d != 1 {
+	if d := codegraphCounterValue(t, "vaelor_graph_cache_hit_total", nil) - bHit; d != 1 {
 		t.Errorf("hit counter delta through checkCache = %v, want 1", d)
 	}
 }

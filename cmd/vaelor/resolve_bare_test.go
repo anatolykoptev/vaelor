@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
@@ -130,5 +132,29 @@ func TestBareNameCheckoutFor(t *testing.T) {
 	// No dirs configured → never matches.
 	if got := bareNameCheckoutFor("acme-web", nil); got != "" {
 		t.Fatalf("no dirs: want \"\", got %q", got)
+	}
+}
+
+func TestResolveRootMissingClientPath(t *testing.T) {
+	dir := t.TempDir()
+	initGitRepo(t, filepath.Join(dir, "example"))
+	for _, tc := range []struct {
+		name     string
+		dirs     []string
+		wantName bool
+	}{
+		{"example", []string{dir}, true},
+		{"unknown", []string{dir}, false},
+		{"example", nil, false},
+	} {
+		request := filepath.Join(t.TempDir(), "unmounted", tc.name)
+		root, cleanup, err := resolveRoot(t.Context(), request, "", analyze.Deps{LocalRepoDirs: tc.dirs})
+		cleanup()
+		if root != "" || !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("missing client checkout must stay a miss, got %q, %v", root, err)
+		}
+		if !strings.Contains(err.Error(), "owner/repo") || strings.Contains(err.Error(), "repo=\"example\"") != tc.wantName {
+			t.Errorf("unexpected recovery advice: %v", err)
+		}
 	}
 }

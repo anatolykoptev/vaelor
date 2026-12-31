@@ -12,6 +12,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/anatolykoptev/vaelor/internal/pgutil"
 )
 
 type fakeRow struct{ err error }
@@ -29,6 +32,7 @@ func (fakeRows) Scan(...any) error                            { return errors.Ne
 func (fakeRows) Values() ([]any, error)                       { return nil, nil }
 func (fakeRows) RawValues() [][]byte                          { return nil }
 func (fakeRows) Conn() *pgx.Conn                              { return nil }
+func (fakeRows) TypeMap() *pgtype.Map                         { return nil }
 
 type fakeTx struct {
 	pgx.Tx
@@ -173,23 +177,19 @@ func (f *fakeDB) applyDDL(sql string) {
 	case strings.HasPrefix(upper, "CREATE EXTENSION"):
 		f.ext = true
 	case strings.HasPrefix(upper, "CREATE TABLE"):
-		if m := reCreateTable.FindStringSubmatch(sql); m != nil {
-			tbl := normalizeTable(m[1])
-			f.tables[tbl] = true
-			f.owners[tbl] = f.curUser
+		if p, err := pgutil.ParseSchemaStatement(sql); err == nil {
+			f.tables[p.Table] = true
+			f.owners[p.Table] = f.curUser
 		}
 	case strings.HasPrefix(upper, "CREATE INDEX"):
-		if m := reCreateIndex.FindStringSubmatch(sql); m != nil {
-			tbl := normalizeTable(m[2])
-			f.indexes[tbl+"."+m[1]] = true
+		if p, err := pgutil.ParseSchemaStatement(sql); err == nil {
+			f.indexes[p.Table+"."+p.Name] = true
 		}
 	case strings.HasPrefix(upper, "ALTER TABLE"):
 		if m := reAlterOwner.FindStringSubmatch(sql); m != nil {
-			tbl := normalizeTable(m[1])
-			f.owners[tbl] = f.curUser
-		}
-		if m := reAlterTableCol.FindStringSubmatch(sql); m != nil {
-			f.columns[normalizeTable(m[1])+"."+m[2]] = true
+			f.owners[strings.TrimPrefix(m[1], "public.")] = f.curUser
+		} else if p, err := pgutil.ParseSchemaStatement(sql); err == nil {
+			f.columns[p.Table+"."+p.Column] = true
 		}
 	}
 }
@@ -258,9 +258,8 @@ func TestEnsureSchema_Idempotent_Warm(t *testing.T) {
 
 // TestEnsureSchema_AddsMissingColumn covers the pre-migration warm path: the
 // table exists but lacks embed_model, so EnsureSchema must emit the ALTER.
-// Mutation check: dropping the "column" case in runEnsureSchema leaves this
-// test green (parseSchemaStmt still classifies) — it goes red via the default
-// branch returning "unknown schema statement kind".
+// Mutation check: dropping the column case in pgutil.SchemaObjectExists turns
+// this test red via the default branch's "unknown schema statement kind".
 func TestEnsureSchema_AddsMissingColumn(t *testing.T) {
 	db := newFakeDB()
 	db.ext = true
@@ -269,6 +268,15 @@ func TestEnsureSchema_AddsMissingColumn(t *testing.T) {
 	db.owners["design_embeddings"] = "app"
 
 	s := storeForTest(db)
+	db.failSQL = "ADD COLUMN"
+	db.execErr = &pgconn.PgError{Code: "55P03"}
+	err := s.EnsureSchema(context.Background())
+	if err == nil || !strings.HasPrefix(err.Error(), "add column design_embeddings.embed_model: ") {
+		t.Fatalf("failed migration error = %v, want table-qualified column", err)
+	}
+
+	db.failSQL = ""
+	db.clearExecs()
 	if err := s.EnsureSchema(context.Background()); err != nil {
 		t.Fatalf("EnsureSchema: %v", err)
 	}
@@ -300,6 +308,9 @@ func TestEnsureSchema_Retry_TransientFailure(t *testing.T) {
 	}
 	if !db.ext {
 		t.Fatal("extension was not created on retry")
+	}
+	if db.hasExec("ADD COLUMN") {
+		t.Fatal("fresh table must not get a redundant ADD COLUMN")
 	}
 }
 

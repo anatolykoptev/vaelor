@@ -150,7 +150,7 @@ func TestSearchSparse_EmptyQueryVector_ReturnsEmpty(t *testing.T) {
 }
 
 // TestSearchSparse_EmbedFailure_BumpsCounter verifies that an EmbedSparseQuery
-// failure increments gocode_sparse_query_failures_total{stage="embed"} and
+// failure increments vaelor_sparse_query_failures_total{stage="embed"} and
 // returns (nil, nil) — non-fatal, search continues as dense+keyword only.
 //
 // Falsification: remove the sparseQueryFailTotal.WithLabelValues("embed").Inc()

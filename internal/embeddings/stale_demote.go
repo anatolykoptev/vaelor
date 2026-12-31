@@ -4,6 +4,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -30,7 +31,8 @@ func StaleDemoteEnabled() bool { return staleDemoteEnabled }
 // Counter is pre-touched at 0 so /metrics always exposes the series.
 var staleDemotedTotal = promauto.NewCounter(
 	prometheus.CounterOpts{
-		Name: "gocode_semantic_stale_demoted_total",
+		Namespace: metricsns.Namespace,
+		Name:      "semantic_stale_demoted_total",
 		Help: "Search results demoted to the stale block (updated_at < indexed_at). " +
 			"Non-zero rate signals missed orphans that Bug B hard-delete should have removed.",
 	},
@@ -57,7 +59,7 @@ const staleDemoteEpsilon = time.Minute
 //     (byte-identical — no allocation, same slice header).
 //   - When all results are fresh: returns results unchanged (byte-identical).
 //   - Stable within each partition (fresh order preserved, stale order preserved).
-//   - Each demoted result increments gocode_semantic_stale_demoted_total.
+//   - Each demoted result increments vaelor_semantic_stale_demoted_total.
 //
 // The function does NOT filter results out; it demotes them to the bottom.
 // This is a safety-net: a missed orphan surfaces at rank N+1 or later rather

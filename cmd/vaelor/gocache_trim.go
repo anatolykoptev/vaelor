@@ -17,14 +17,19 @@ import (
 
 	"github.com/anatolykoptev/go-kit/env"
 	"github.com/anatolykoptev/vaelor/internal/goanalysis"
+	"github.com/anatolykoptev/vaelor/internal/ingest"
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
 // goCacheSubdirPattern matches the two-lowercase-hex-character subdirectories
-// the go tool scatters cache entries into ($GOCACHE/xx/<entry>) — the same
-// boundary cmd/go's cache.Trim uses. Root files (README, trim.txt, locked,
-// lastverify) and anything deeper than xx/<file> are never eligible.
+// the go tool scatters cache entries into ($GOCACHE/xx/<entry>, xx being the
+// first hash byte). cmd/go's cache.Trim walks the same 256 subdirectories,
+// but its per-entry rule is broader (any "-a"/"-d" suffix, directories
+// removed recursively) — the trimmer here is deliberately narrower; see
+// goCacheEntryPattern and trimGoCacheDir. Root files (README, trim.txt,
+// locked, lastverify) and anything deeper than xx/<file> are never eligible.
 var goCacheSubdirPattern = regexp.MustCompile(`^[0-9a-f]{2}$`)
 
 // goCacheEntryPattern is the shape of a cache entry file: a 64-hex-char key
@@ -61,16 +66,24 @@ const (
 
 var (
 	goCacheTrimFilesTotal = promauto.NewCounter(prometheus.CounterOpts{
-		Name: "vaelor_gocache_trim_files_total",
-		Help: "GOCACHE entries deleted by the background trimmer (regular files inside two-hex subdirs older than VAELOR_GOCACHE_MAX_AGE).",
+		Namespace: metricsns.Namespace,
+		Name:      "gocache_trim_files_total",
+		Help:      "GOCACHE entries deleted by the background trimmer (regular files matching the cache-entry pattern — 64 hex chars plus -a/-d — inside two-hex subdirs, older than VAELOR_GOCACHE_MAX_AGE).",
 	})
 	goCacheTrimBytesTotal = promauto.NewCounter(prometheus.CounterOpts{
-		Name: "vaelor_gocache_trim_bytes_total",
-		Help: "Bytes freed by the background GOCACHE trimmer.",
+		Namespace: metricsns.Namespace,
+		Name:      "gocache_trim_bytes_total",
+		Help:      "Bytes freed by the background GOCACHE trimmer.",
 	})
 	goCacheTrimErrorsTotal = promauto.NewCounter(prometheus.CounterOpts{
-		Name: "vaelor_gocache_trim_errors_total",
-		Help: "Read/stat/delete errors hit by the background GOCACHE trimmer.",
+		Namespace: metricsns.Namespace,
+		Name:      "gocache_trim_errors_total",
+		Help:      "Read/stat/delete errors hit by the background GOCACHE trimmer.",
+	})
+	goCacheTrimSkippedRootsTotal = promauto.NewCounter(prometheus.CounterOpts{
+		Namespace: metricsns.Namespace,
+		Name:      "gocache_trim_skipped_roots_total",
+		Help:      "GOCACHE roots the background trimmer refused (not a Go build cache: README check or unsafe root). Counted on every run, unlike the once-per-process WARN.",
 	})
 )
 
@@ -84,6 +97,10 @@ var goCacheDisabledOnce sync.Once
 // goCacheTrimFirstDelay, then every goCacheTrimInterval, until ctx (the
 // server's signal context) cancels.
 func startGoCacheTrimLoop(ctx context.Context) {
+	// Editor processes share a developer's cache and do not own its lifecycle.
+	if ingest.LiveWorktree() {
+		return
+	}
 	maxAge := goCacheTrimMaxAge()
 	slog.Info("gocache trim: scheduled",
 		slog.Duration("max_age", maxAge),
@@ -244,6 +261,7 @@ func filterGoCacheDirs(candidates []string) []string {
 func trimGoCacheDir(ctx context.Context, dir string, maxAge time.Duration, now time.Time) goCacheTrimStats {
 	var st goCacheTrimStats
 	if err := validateGoCacheRoot(dir); err != nil {
+		goCacheTrimSkippedRootsTotal.Inc()
 		warnGoCacheSkippedOnce(dir, err)
 		return st
 	}
@@ -336,7 +354,11 @@ func validateGoCacheRoot(dir string) error {
 	if clean == string(os.PathSeparator) {
 		return errors.New("refusing filesystem root")
 	}
-	if home, err := os.UserHomeDir(); err == nil && clean == filepath.Clean(home) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return errors.New("cannot determine the home directory; refusing to trim")
+	}
+	if clean == filepath.Clean(home) {
 		return errors.New("refusing the home directory")
 	}
 	f, err := os.Open(filepath.Join(clean, "README"))

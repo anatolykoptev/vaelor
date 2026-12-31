@@ -17,7 +17,9 @@ import (
 	"github.com/anatolykoptev/vaelor/internal/compare"
 	"github.com/anatolykoptev/vaelor/internal/graphx"
 	"github.com/anatolykoptev/vaelor/internal/impact"
+	"github.com/anatolykoptev/vaelor/internal/ingest"
 	"github.com/anatolykoptev/vaelor/internal/mcpmeta"
+	"github.com/anatolykoptev/vaelor/internal/parser"
 	"github.com/anatolykoptev/vaelor/internal/prompts"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -25,9 +27,9 @@ import (
 // ImpactInput is the input schema for the impact_analysis tool.
 type ImpactInput struct {
 	Repo     string `json:"repo" jsonschema:"Repository: GitHub slug (owner/repo), full GitHub URL, or absolute local host path"`
-	Symbol   string `json:"symbol" jsonschema:"Function or method name to analyze impact for"`
+	Symbol   string `json:"symbol" jsonschema:"Function or method name to analyze impact for, optionally Receiver.Method"`
 	Depth    int    `json:"depth,omitempty" jsonschema:"Max traversal depth for transitive callers (default 5, max 10)"`
-	Focus    string `json:"focus,omitempty" jsonschema:"Subdirectory path to limit scope (e.g. internal/auth), or space-separated keywords (e.g. 'auth handler')"`
+	Focus    string `json:"focus,omitempty" jsonschema:"File, subdirectory (e.g. internal/auth) or space-separated path keywords (e.g. 'auth handler') to disambiguate the target. Callers outside it stay visible"`
 	Language string `json:"language,omitempty" jsonschema:"Limit to files of this language (e.g. go, python)"`
 	MaxBytes int    `json:"max_bytes,omitempty" jsonschema:"Response budget in bytes (default 8192). When the response exceeds this, a progressively condensed rendering is returned with a note saying how it was shortened."`
 	// MaxCallers caps how many direct callers are listed per page (default
@@ -40,6 +42,8 @@ type ImpactInput struct {
 	// listed direct caller's call site (snippet field). Off by default to
 	// keep the answer small; bounded by max_callers and max_bytes.
 	IncludeSnippets bool `json:"include_snippets,omitempty" jsonschema:"When true, attach a few source lines around each listed direct caller's call site as a snippet field. Default false."`
+	// Compact opts in to the token-saving JSON rendering (tool_impact_compact.go).
+	Compact bool `json:"compact,omitempty" jsonschema:"Opt-in token-saving rendering (default: false): callers grouped by file as name:call_line strings (repo-relative paths; transitive callers grouped by distance), structured paging, no LLM narrative and no per-caller package/confidence/community. Totals, blast_radius, risk_score, affected_packages, hotspot callers and notes stay. Same max_bytes ladder and spill file."`
 }
 
 const (
@@ -70,12 +74,20 @@ func registerImpact(server *mcp.Server, cfg Config, deps analyze.Deps, sem *Sema
 			"Shows direct callers, transitive callers, affected packages, " +
 			"and risk classification (low/medium/high). " +
 			"Useful before refactoring to understand what might break. " +
+			"Lists the candidates when several declarations match: narrow with focus or Receiver.Method. " +
 			"Suggests semantically similar symbols when the target is not found. " +
 			"Lists up to max_callers (default 100) direct callers per page; page on with offset. " +
 			"include_snippets adds the source lines around each listed call site.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input ImpactInput) (*mcp.CallToolResult, error) {
 		return handleImpact(ctx, input, deps, sem, outputDir)
 	})
+}
+
+func impactDepth(depth int) int {
+	if depth <= 0 {
+		return defaultImpactDepth
+	}
+	return min(depth, maxImpactDepth)
 }
 
 func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem *SemanticDeps, outputDir string) (*mcp.CallToolResult, error) {
@@ -92,38 +104,21 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 	}
 	defer cleanup()
 
-	depth := input.Depth
-	if depth <= 0 {
-		depth = defaultImpactDepth
-	}
-	if depth > maxImpactDepth {
-		depth = maxImpactDepth
-	}
+	depth := impactDepth(input.Depth)
 
+	// Focus selects the target below. Passing it to the build would drop every
+	// caller outside it and report a live symbol as unaffected.
 	cg, err := impactBuildFromRepo(ctx, callgraph.TraceRepoInput{
 		Root:     root,
-		Focus:    input.Focus,
 		Language: input.Language,
 	})
 	if err != nil {
 		return errResult(fmt.Sprintf("build call graph: %s", err)), nil
 	}
 
-	result := impact.Analyze(ctx, cg, input.Symbol, impact.Options{
-		MaxDepth: depth,
-		OxCodes:  deps.OxCodes,
-		Root:     root,
-		Language: input.Language,
-		Refs:     deps.Refs,
-		Repo:     input.Repo,
-	})
-
-	if !result.Found {
-		msg := fmt.Sprintf("symbol %q not found in repository", input.Symbol)
-		if suggestions := semanticSuggest(ctx, sem, root, input.Symbol, input.Language); suggestions != "" {
-			return textResult(formatToolErrorWithSuggestions("impact_analysis", msg, suggestions)), nil
-		}
-		return errResult(msg), nil
+	result, early := analyzeImpactTarget(ctx, cg, input, depth, root, deps, sem)
+	if early != nil {
+		return early, nil
 	}
 
 	// Compute git-churn hotspots and annotate callers whose files are among the
@@ -147,6 +142,7 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 	// hotspot-file callers first WITHIN the page. The hotspot set can differ
 	// between calls (churn/snapshot share a 15 s deadline), so it must never
 	// decide where a page starts.
+	directTotal := len(result.DirectCallers)
 	page, directCallersTruncNote := windowDirectCallers(result.DirectCallers, input, root, hotspotSet, cg.Tier)
 	result.DirectCallers = page
 
@@ -174,35 +170,54 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 		}
 	}
 
-	// Collect deduplicated hotspot caller names (Name field) in reordered order.
-	var hotspotCallers []string
+	// Hotspot caller names, deduplicated by Name, in reordered order. The list
+	// spans both tiers; DirectHotspotCallers is the page-only subset the
+	// direct-page rung shows. Both come from hotspotCallerNames so one rule
+	// (file in the hotspot set, then name) decides each.
+	var hotspotCallers, directHotspotCallers []string
 	if hotspotSet != nil {
-		seen := make(map[string]bool)
-		for _, caller := range append(result.DirectCallers, result.TransitiveCallers...) {
-			rel := gitRelPath(root, caller.File)
-			if hotspotSet[rel] && !seen[caller.Name] {
-				seen[caller.Name] = true
-				hotspotCallers = append(hotspotCallers, caller.Name)
-			}
-		}
+		hotspotCallers = hotspotCallerNames(append(slices.Clone(result.DirectCallers), result.TransitiveCallers...), root, hotspotSet)
+		directHotspotCallers = hotspotCallerNames(result.DirectCallers, root, hotspotSet)
 	}
 
 	// Build output with optional narrative.
 	var notes []string
-	if directCallersTruncNote != "" {
+	// The compact rendering states the window as paging fields, so it leaves
+	// the prose note out.
+	if directCallersTruncNote != "" && !input.Compact {
 		notes = append(notes, directCallersTruncNote)
 	}
 	if snippetNote != "" {
 		notes = append(notes, snippetNote)
 	}
+	if n := len(result.HiddenCallers); n > 0 {
+		notes = append(notes, fmt.Sprintf("hidden_callers (%d) are unconfirmed text references, not counted in total_affected, blast_radius or risk_score", n))
+	}
 	if n := callgraph.WarmNote(cg.Warm, cg.WarmCause); n != "" {
 		notes = append(notes, n)
 	}
-	output := impactOutput{Result: result, Tier: cg.Tier, HotspotCallers: hotspotCallers, Notes: notes}
+	output := impactOutput{Result: result, Tier: cg.Tier, HotspotCallers: hotspotCallers, DirectHotspotCallers: directHotspotCallers, Notes: notes}
+	if directCallersTruncNote != "" {
+		output.Paging = newImpactPaging(directTotal, len(page), input)
+	}
 
-	if result.TotalAffected > 0 {
+	// compact=true: one JSON document (tool_impact_compact.go) with its own
+	// JSON ladder and no LLM call; the ladder below serves the default format.
+	if input.Compact {
+		return impactCompactResult(ctx, input, output, root, deps.PathMappings, outputDir), nil
+	}
+
+	// #731: the narrative is NOT generated here. Rung 2 of the ladder below
+	// drops exactly this field, so generating it eagerly wastes a ~15 s LLM
+	// call on every condensation — the common case for a widely used symbol.
+	// The closure is invoked lazily inside rung 1's rendering, and only when
+	// the no-narrative probe fits the budget (see formatImpactFullLazy).
+	genNarrative := func() string {
+		if result.TotalAffected == 0 && len(result.HiddenCallers) == 0 {
+			return ""
+		}
 		prefix := fmt.Sprintf("Changed symbol: %s\n\nImpact analysis:\n", input.Symbol)
-		output.Narrative = generateNarrative(ctx, deps.LLM, prompts.SystemPromptImpact, result, prefix)
+		return generateNarrative(ctx, deps.LLM, prompts.SystemPromptImpact, result, prefix)
 	}
 
 	// Progressive result-shortening ladder (#685 part 3): full →
@@ -232,14 +247,20 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 	// Laziness: each rung's rendering work (json.Marshal + appendMetaFooter)
 	// is INSIDE the closure, so an unreached rung is never rendered. The
 	// common case (full result fits rung 1) does exactly one render, not
-	// three. The narrative generation happens before the ladder (data
-	// assembly, not rendering) — matching call_trace's precedent.
+	// three. The narrative is generated lazily inside rung 1's rendering
+	// (#731), after the no-narrative probe proves the rung can fit —
+	// unlike call_trace, whose rung 2 keeps the narrative.
 	//
 	// Budget ownership: the LADDER owns the budget. When max_bytes > 0,
 	// MarkBudgetApplied appends the sentinel so the wrapper skips
 	// re-shaping at DefaultBudget (matches semantic_search's behaviour).
+	budget := mcpmeta.ResolveBudget(input.MaxBytes, mcpmeta.DefaultBudget)
+	// The probe must be measured against the SAME budget PickFitting will
+	// enforce — including the file-pointer reserve — or the laziness gate
+	// mispredicts in the reserve-wide band.
+	probeBudget := ladderEffectiveBudget("impact_analysis", outputDir, budget)
 	ladder := mcpmeta.Ladder{
-		{Name: "full", Render: func() string { return formatImpactFull(output) }},
+		{Name: rungFull, Render: func() string { return formatImpactFullLazy(output, probeBudget, genNarrative) }},
 		{Name: "no-narrative", Render: func() string { return formatImpactNoNarrative(output) }},
 	}
 	if input.IncludeSnippets {
@@ -260,13 +281,79 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 			}})
 		}
 	}
-	ladder = append(ladder, mcpmeta.Rung{Name: "counts", Render: func() string { return formatImpactCounts(output) }})
-	budget := mcpmeta.ResolveBudget(input.MaxBytes, mcpmeta.DefaultBudget)
+	ladder = append(ladder, mcpmeta.Rung{Name: rungCounts, Render: func() string { return formatImpactCounts(output) }})
 	body := renderLadder(ladder, "impact_analysis", outputDir, budget)
 	if input.MaxBytes > 0 {
 		body = mcpmeta.MarkBudgetApplied(body)
 	}
 	return textResult(body), nil
+}
+
+// analyzeImpactTarget picks the one declaration input names and analyzes it.
+// A non-nil tool result ends the call: the name is ambiguous, lies outside
+// focus, or was not found.
+func analyzeImpactTarget(ctx context.Context, cg *callgraph.CallGraph, input ImpactInput, depth int, root string, deps analyze.Deps, sem *SemanticDeps) (*impact.Result, *mcp.CallToolResult) {
+	all := callgraph.FindSymbols(cg.Symbols, input.Symbol)
+	matches := impactTargets(all, root, input.Focus, deps.PathMappings)
+	if len(matches) > 1 {
+		declareJSONDocument(ctx)
+		return nil, ambiguousResult(input.Symbol, matches, deps.PathMappings, input.MaxBytes)
+	}
+	if len(all) > 0 && len(matches) == 0 {
+		hint := lookupHint(UnderstandInput{Symbol: input.Symbol}, all, nil, root, deps.PathMappings)
+		return nil, impactMissing(ctx, input, hint, "")
+	}
+
+	opts := impact.Options{
+		MaxDepth: depth,
+		OxCodes:  deps.OxCodes,
+		Root:     root,
+		Language: input.Language,
+		Refs:     deps.Refs,
+		Repo:     input.Repo,
+	}
+	// No match leaves Target nil: the name may still be a file in the USES index.
+	if len(matches) == 1 {
+		opts.Target = matches[0]
+	}
+	result := impact.Analyze(ctx, cg, input.Symbol, opts)
+	if !result.Found {
+		return nil, impactMissing(ctx, input, fmt.Sprintf("symbol %q not found in repository", input.Symbol),
+			semanticSuggest(ctx, sem, root, input.Symbol, input.Language))
+	}
+	return result, nil
+}
+
+// impactMissing renders a failed lookup in the requested format.
+func impactMissing(ctx context.Context, input ImpactInput, msg, suggestions string) *mcp.CallToolResult {
+	if input.Compact {
+		return compactMissingSymbol(ctx, input.Symbol, msg, suggestions)
+	}
+	if suggestions != "" {
+		return textResult(formatToolErrorWithSuggestions("impact_analysis", msg, suggestions))
+	}
+	return errResult(msg)
+}
+
+// impactTargets is focusTargets plus the keyword and glob forms of focus that
+// ingest accepts, matched against repo-relative paths.
+func impactTargets(symbols []*parser.Symbol, root, focus string, mappings []analyze.PathMapping) []*parser.Symbol {
+	matches := focusTargets(symbols, root, focus, mappings)
+	if focus == "" || len(matches) > 0 {
+		return matches
+	}
+	keywords := ingest.IsKeywordFocus(focus)
+	for _, sym := range symbols {
+		rel := filepath.ToSlash(gitRelPath(root, sym.File))
+		ok := keywords && ingest.MatchKeywords(focus, rel)
+		if !keywords {
+			ok, _ = filepath.Match(focus, rel)
+		}
+		if ok {
+			matches = append(matches, sym)
+		}
+	}
+	return matches
 }
 
 // topHotspotSet returns a set of the top-N hotspot file paths.
@@ -291,6 +378,22 @@ func gitRelPath(root, path string) string {
 		return rel
 	}
 	return path
+}
+
+// hotspotCallerNames returns the deduplicated caller names whose file is in
+// hotspotSet. A caller counts by its file, never by its bare name: a caller
+// named init or New outside the set is not a hotspot because another one inside
+// it shares the name.
+func hotspotCallerNames(callers []impact.AffectedSymbol, root string, hotspotSet map[string]bool) []string {
+	var names []string
+	seen := make(map[string]bool)
+	for _, caller := range callers {
+		if hotspotSet[gitRelPath(root, caller.File)] && !seen[caller.Name] {
+			seen[caller.Name] = true
+			names = append(names, caller.Name)
+		}
+	}
+	return names
 }
 
 // partitionByHotspot performs a stable partition of callers, placing those
@@ -372,10 +475,15 @@ func sortCallersByPageRank(ctx context.Context, callers []impact.AffectedSymbol,
 // can accept it.
 type impactOutput struct {
 	*impact.Result
-	Tier           string   `json:"tier,omitempty"`
-	Narrative      string   `json:"narrative,omitempty"`
-	HotspotCallers []string `json:"hotspot_callers,omitempty"` // caller symbol names whose file is a top hotspot
-	Notes          []string `json:"notes,omitempty"`           // informational messages about truncation etc.
+	Tier                 string   `json:"tier,omitempty"`
+	Narrative            string   `json:"narrative,omitempty"`
+	HotspotCallers       []string `json:"hotspot_callers,omitempty"` // caller symbol names whose file is a top hotspot, both tiers
+	DirectHotspotCallers []string `json:"-"`                         // page-only subset of HotspotCallers, matched by file+name
+	Notes                []string `json:"notes,omitempty"`           // informational messages about truncation etc.
+	// Paging describes the direct-caller window when one applies. Only the
+	// compact rendering reads it (the default one carries the same facts in a
+	// note), so it never reaches the default JSON.
+	Paging *impactPaging `json:"-"`
 }
 
 // impactFormatCount is a test-only seam for the render-count laziness
@@ -400,6 +508,35 @@ func formatImpactFull(output impactOutput) string {
 		return fmt.Sprintf(`{"error":"marshal: %s"}`, err.Error())
 	}
 	return string(data)
+}
+
+// formatImpactFullLazy is ladder rung 1's rendering with lazy narrative
+// generation (#731). The narrative is the only rung-1 field rung 2 drops,
+// so generating it before the ladder picks a rung wastes a ~15 s LLM call
+// on every condensation. Instead the no-narrative probe is rendered first:
+// if even that does not fit the budget, rung 1 can never be chosen — the
+// probe IS the full rendering minus exactly the field rung 2 drops — so the
+// LLM call is never made. When the probe fits, the narrative is generated
+// and the true full rendering returned; whether it fits is then PickFitting's
+// call. If it does not, rung 2 drops the narrative exactly as before — that
+// band is irreducible, because the narrative's length is unknown before it
+// exists. Cost: one extra marshal of an in-memory payload when a narrative
+// is generated; saving: the LLM call whenever it would have been thrown away.
+//
+// output.Narrative must be empty on entry — the probe is the no-narrative
+// form by construction, not by copying-and-clearing.
+func formatImpactFullLazy(output impactOutput, budget int, genNarrative func() string) string {
+	probe := formatImpactFull(output)
+	if len(probe) > budget {
+		return probe
+	}
+	narrative := genNarrative()
+	if narrative == "" {
+		return probe
+	}
+	full := output
+	full.Narrative = narrative
+	return formatImpactFull(full)
 }
 
 // formatImpactNoNarrative is ladder rung 2: the impactOutput JSON with the
@@ -446,7 +583,7 @@ func formatImpactCounts(output impactOutput) string {
 	if impactFormatCount != nil {
 		atomic.AddInt64(impactFormatCount, 1)
 	}
-	counts := impactCounts(output)
+	counts := impactCounts(output, output.HotspotCallers)
 	data, err := json.Marshal(&counts)
 	if err != nil {
 		return fmt.Sprintf(`{"error":"marshal: %s"}`, err.Error())
@@ -455,8 +592,13 @@ func formatImpactCounts(output impactOutput) string {
 }
 
 // impactCounts builds the counts view of an impact result, shared by the
-// counts and direct-page rungs.
-func impactCounts(output impactOutput) impactCountsOutput {
+// counts and direct-page rungs. hotspotCallers is the both-tier hotspot list
+// the count is defined over (#908 item 2): hotspot_callers_count always
+// equals len(hotspotCallers) — one expression, no second len() copy to
+// drift. Rungs that show a narrower list than the count's set (the
+// direct-page rung shows only the page subset) say so in a note, so the
+// response itself explains count > len(list).
+func impactCounts(output impactOutput, hotspotCallers []string) impactCountsOutput {
 	return impactCountsOutput{
 		Symbol:                 output.Symbol,
 		Found:                  output.Found,
@@ -469,7 +611,7 @@ func impactCounts(output impactOutput) impactCountsOutput {
 		BlastRadius:            output.BlastRadius,
 		RiskScore:              output.RiskScore,
 		Tier:                   output.Tier,
-		HotspotCallersCount:    len(output.HotspotCallers),
+		HotspotCallersCount:    len(hotspotCallers),
 		TestsCoveringCount:     len(output.TestsCovering),
 		Notes:                  output.Notes,
 	}
@@ -478,7 +620,9 @@ func impactCounts(output impactOutput) impactCountsOutput {
 // impactDirectPageOutput is the ladder rung between the full caller lists
 // and counts: every count, plus the direct-caller page and the hotspot
 // names on that page, with the transitive and hidden caller lists left out.
-// hotspot_callers_count still counts hotspot callers across both tiers.
+// hotspot_callers_count still counts hotspot callers across both tiers while
+// hotspot_callers holds only the page subset, so count > len(list) is normal
+// here — the response says so in a note (#908 item 2), not only a Go comment.
 type impactDirectPageOutput struct {
 	impactCountsOutput
 	DirectCallers  []impact.AffectedSymbol `json:"direct_callers"`
@@ -491,11 +635,14 @@ func formatImpactDirectPage(output impactOutput) string {
 		atomic.AddInt64(impactFormatCount, 1)
 	}
 	page := impactDirectPageOutput{
-		impactCountsOutput: impactCounts(output),
+		impactCountsOutput: impactCounts(output, output.HotspotCallers),
 		DirectCallers:      output.DirectCallers,
-		HotspotCallers:     hotspotsOnPage(output.HotspotCallers, output.DirectCallers),
+		HotspotCallers:     output.DirectHotspotCallers,
 	}
 	if note := omittedCallerListsNote(len(output.TransitiveCallers), len(output.HiddenCallers)); note != "" {
+		page.Notes = append(slices.Clone(page.Notes), note)
+	}
+	if note := hotspotScopeNote(page.HotspotCallersCount, len(page.HotspotCallers)); note != "" {
 		page.Notes = append(slices.Clone(page.Notes), note)
 	}
 	data, err := json.Marshal(&page)
@@ -505,21 +652,17 @@ func formatImpactDirectPage(output impactOutput) string {
 	return string(data)
 }
 
-// hotspotsOnPage keeps the hotspot caller names that are on the direct-caller
-// page: the hotspot list spans both tiers, and a rung without the transitive
-// list must not name callers it does not carry.
-func hotspotsOnPage(hotspots []string, page []impact.AffectedSymbol) []string {
-	onPage := make(map[string]bool, len(page))
-	for _, c := range page {
-		onPage[c.Name] = true
+// hotspotScopeNote explains the direct-page rung's hotspot scope (#908 item
+// 2): hotspot_callers_count counts hotspot callers across both tiers while
+// hotspot_callers holds only the names on the page, so count > len(list) is
+// the scope difference, not missing callers. "" when the page carries every
+// hotspot name and there is nothing to explain.
+func hotspotScopeNote(bothTier, onPage int) string {
+	if bothTier == onPage {
+		return ""
 	}
-	var out []string
-	for _, h := range hotspots {
-		if onPage[h] {
-			out = append(out, h)
-		}
-	}
-	return out
+	return fmt.Sprintf("hotspot_callers_count (%d) counts hotspot callers across both tiers; "+
+		"hotspot_callers (%d) lists only the hotspot callers on this page", bothTier, onPage)
 }
 
 // omittedCallerListsNote says which caller lists the direct-page rung left
@@ -539,7 +682,7 @@ func omittedCallerListsNote(transitive, hidden int) string {
 		return ""
 	}
 	note := fmt.Sprintf("%s left out of this response so the direct-caller page fits the size budget; "+
-		"they are still counted in total_affected and the *_count fields, and listed in the full result "+
+		"they are still counted in the *_count fields, and listed in the full result "+
 		"when a full-result pointer ends this response", strings.Join(lists, " and "))
 	if transitive > 0 {
 		note += "; depth=1 drops the transitive walk"
@@ -601,7 +744,12 @@ func pageDirectCallers(callers []impact.AffectedSymbol, input ImpactInput, tier 
 	if offset == 0 && len(tail) == 0 {
 		return page, ""
 	}
-	return page, directCallersTruncationNote(len(page), len(callers), offset, size, tail, input.Repo, input.Symbol, tier)
+	note := directCallersTruncationNote(len(page), len(callers), offset, size, tail, input.Repo, input.Symbol, tier)
+	if input.Focus != "" {
+		// Without it the next page could resolve to several declarations.
+		note += fmt.Sprintf(". Keep focus=%q on every page", input.Focus)
+	}
+	return page, note
 }
 
 // withoutSnippets returns a copy of the output whose direct callers carry no

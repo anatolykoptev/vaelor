@@ -5,6 +5,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -221,6 +223,7 @@ func TestCallGraphCache_L2PointerIdentity(t *testing.T) {
 		Edges: []CallEdge{
 			{Caller: main, Callee: util, CalleeName: "util", Line: 5},
 		},
+		ExternalMethods: []*parser.Symbol{util},
 	}
 
 	data, err := encodeCGEntry(cg, time.Now(), "")
@@ -233,6 +236,9 @@ func TestCallGraphCache_L2PointerIdentity(t *testing.T) {
 	}
 
 	got := decoded.CG
+	if len(got.ExternalMethods) != 1 || !slices.Contains(got.Symbols, got.ExternalMethods[0]) {
+		t.Errorf("ExternalMethods pointer identity lost: %v", got.ExternalMethods)
+	}
 	if len(got.Symbols) != 2 {
 		t.Fatalf("expected 2 symbols, got %d", len(got.Symbols))
 	}
@@ -302,6 +308,54 @@ func TestCallGraphCache_L2SkipsStaleEntry(t *testing.T) {
 	}
 }
 
+// TestCallGraphCache_GetL2AccessSynchronizedWithWriter exercises the c.l2
+// read/write pair under the race detector. The writer mirrors SetL2's
+// mutex-protected update with a test double; get must snapshot c.l2 while
+// holding c.mu rather than reading it lock-free.
+func TestCallGraphCache_GetL2AccessSynchronizedWithWriter(t *testing.T) {
+	InvalidateBuildCache()
+	cgCache.mu.Lock()
+	old := cgCache.l2
+	cgCache.l2 = nil
+	cgCache.mu.Unlock()
+	t.Cleanup(func() {
+		InvalidateBuildCache()
+		cgCache.mu.Lock()
+		cgCache.l2 = old
+		cgCache.mu.Unlock()
+	})
+
+	const iterations = 2000
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		for range iterations {
+			_, _ = cgCache.get("missing", "")
+			runtime.Gosched()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		fake := newFakeL2()
+		for i := range iterations {
+			cgCache.mu.Lock()
+			if i%2 == 0 {
+				cgCache.l2 = fake
+			} else {
+				cgCache.l2 = nil
+			}
+			cgCache.mu.Unlock()
+			runtime.Gosched()
+		}
+	}()
+	close(start)
+	wg.Wait()
+}
+
 // parserSymbol returns a minimal parser.Symbol for test construction.
 func parserSymbol(name string) *parser.Symbol {
 	return &parser.Symbol{Name: name, Kind: "function", Language: "go", File: "/repo/main.go", StartLine: 1, EndLine: 2}
@@ -309,3 +363,49 @@ func parserSymbol(name string) *parser.Symbol {
 
 // compile-time guard: fakeL2 implements kitcache.L2.
 var _ kitcache.L2 = (*fakeL2)(nil)
+
+// TestCallGraphCache_SetHashesRepoOnlyForL2 pins that a cache write walks and
+// hashes the whole repository only when an L2 entry will carry the hash. The
+// hash is read only by the L2 wire entry (validated on a cross-process hit); a
+// process without Redis used to pay a full-tree walk, one open per file, on
+// every cold build for a value it threw away.
+func TestCallGraphCache_SetHashesRepoOnlyForL2(t *testing.T) {
+	calls := 0
+	old := repoContentHashFn
+	repoContentHashFn = func(root string) string {
+		calls++
+		return "hash-of-" + root
+	}
+	t.Cleanup(func() { repoContentHashFn = old })
+
+	cg := &CallGraph{Tier: "basic", Backend: BackendTreeSitter}
+
+	InvalidateBuildCache()
+	oldL2 := cgCache.l2
+	cgCache.l2 = nil
+	t.Cleanup(func() { InvalidateBuildCache(); cgCache.l2 = oldL2 })
+	cgCache.set("repo-no-l2", cg, "/r")
+	if calls != 0 {
+		t.Fatalf("set without L2 hashed the repo %d time(s); the hash has no reader", calls)
+	}
+	if _, ok := cgCache.get("repo-no-l2", "/r"); !ok {
+		t.Fatalf("L1 entry must still be written without L2")
+	}
+
+	fake := installFakeCGL2(t)
+	cgCache.set("repo-l2", cg, "/r")
+	if calls != 1 {
+		t.Fatalf("set with L2 hashed the repo %d time(s), want exactly 1", calls)
+	}
+	data, err := fake.Get(context.Background(), "repo-l2")
+	if err != nil {
+		t.Fatalf("L2 entry missing: %v", err)
+	}
+	entry, err := decodeCGEntry(data)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if entry.ContentHash != "hash-of-/r" {
+		t.Fatalf("L2 entry carries hash %q, want %q", entry.ContentHash, "hash-of-/r")
+	}
+}

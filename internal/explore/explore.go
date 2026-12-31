@@ -6,6 +6,7 @@ package explore
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
@@ -34,6 +35,11 @@ type Input struct {
 	Root     string
 	Language string
 	Focus    string
+
+	// BuildCallGraph is an optional seam for the repo call-graph builder.
+	// nil uses callgraph.BuildFromRepo. Tool handlers inject their own seam so
+	// tests can drive the real handler without a cold go/types load.
+	BuildCallGraph func(context.Context, callgraph.TraceRepoInput) (*callgraph.CallGraph, error)
 }
 
 // Result is the structured output of an exploration.
@@ -137,7 +143,11 @@ func Run(ctx context.Context, input Input) (*Result, error) {
 		return nil, err
 	}
 
-	cg, cgErr := callgraph.BuildFromRepo(ctx, callgraph.TraceRepoInput{
+	buildFromRepo := input.BuildCallGraph
+	if buildFromRepo == nil {
+		buildFromRepo = callgraph.BuildFromRepo
+	}
+	cg, cgErr := buildFromRepo(ctx, callgraph.TraceRepoInput{
 		Root:     input.Root,
 		Language: input.Language,
 		Focus:    input.Focus,
@@ -214,9 +224,16 @@ func Run(ctx context.Context, input Input) (*Result, error) {
 	}
 	result.Tier = cg.Tier
 	result.Backend = cg.Backend
+	var partialReasons []string
+	if note := callgraph.WarmNote(cg.Warm, cg.WarmCause); note != "" {
+		partialReasons = append(partialReasons, note)
+	}
 	if ctx.Err() != nil {
+		partialReasons = append(partialReasons, "community detection, recent commits, coupled files — soft deadline")
+	}
+	if len(partialReasons) > 0 {
 		result.Partial = true
-		result.PartialReason = "community detection, recent commits, coupled files — soft deadline"
+		result.PartialReason = strings.Join(partialReasons, "; ")
 	}
 	return result, nil
 }

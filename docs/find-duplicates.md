@@ -144,7 +144,7 @@ For every cross-file pair in reported groups (re-queried against the live AGE gr
 
 ### (a) Vaelor self-dogfood deferred
 
-Vaelor itself (`github.com/anatolykoptev/vaelor`) is not currently indexed in `code_embeddings`. The embed backend (`embed.krolik.tools`) was saturated and timing-out during this feature's development, and the `code_embeddings` table was wiped. Indexing Vaelor is the highest-value validation because reinvention of helpers (e.g. multiple `pgError` extractors, multiple `retry` patterns) is the exact target class.
+Vaelor itself (`github.com/anatolykoptev/vaelor`) is not currently indexed in `code_embeddings`. The embed backend (the shared embed host) was saturated and timing-out during this feature's development, and the `code_embeddings` table was wiped. Indexing Vaelor is the highest-value validation because reinvention of helpers (e.g. multiple `pgError` extractors, multiple `retry` patterns) is the exact target class.
 
 **Operator action after embed-server recovers:** run `find_duplicates repo=vaelor` to complete the dogfood validation. No code changes needed.
 
@@ -195,12 +195,12 @@ Documented in §3 above. Not a bug — the filter operates on pairs; union-find 
 - Filter invariants hold on three live repos: `code_bb3c1bea` (234 funcs, TS), `code_87ce8eca` (300 funcs, Go), `code_f40acc09` (2085 funcs, Go/Python).
 - Phase 5 resolves the blocking scalability limitation: `code_f40acc09` previously timed out silently with 0 candidates; now completes in ~37s with 381 candidates and 105 groups.
 - `TimedOut` field surfaces incomplete runs — operators can no longer mistake "timed out" for "no duplicates".
-- `gocode_semhealth_dup_timeout_total` counter makes the previously-silent timeout observable in Prometheus.
+- `vaelor_semhealth_dup_timeout_total` counter makes the previously-silent timeout observable in Prometheus.
 - Top-10 precision on `code_f40acc09` shows high-quality real duplicates: `SearchLTMByVectorSQL` duplicated across `queries_memory_ltm.go` and `postgres_memory_ltm.go`, `Ping` duplicated across two Redis clients, `isCyrillic`/`isCJK` duplicated across tokenizer and lang packages.
 - `calls_edge` filter demonstrably works: 12 pairs dropped on `code_f40acc09`.
 
 **Remaining caveat (operator step, not a blocking concern):**
-The Vaelor dogfood run is DEFERRED. Once `embed.krolik.tools` recovers and Vaelor is re-indexed, run `find_duplicates repo=vaelor` to confirm the tool finds the known reinvented helpers (multiple retry patterns, multiple pgError extractors, etc.).
+The Vaelor dogfood run is DEFERRED. Once the shared embed host recovers and Vaelor is re-indexed, run `find_duplicates repo=vaelor` to confirm the tool finds the known reinvented helpers (multiple retry patterns, multiple pgError extractors, etc.).
 
 **What would change the recommendation to SHELVE:**
 - If the Vaelor dogfood run shows > 50% false positives in the `related` tier AND the `very-close` tier also degrades.

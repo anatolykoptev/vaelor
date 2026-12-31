@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/anatolykoptev/vaelor/internal/fsutil"
+	"github.com/anatolykoptev/vaelor/internal/metricsns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -19,8 +20,9 @@ import (
 // Cardinality: bounded by the skip-dir set (≤50 series in practice).
 var ingestSkippedDirsTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "gocode_ingest_skipped_dirs_total",
-		Help: "Directory subtrees skipped during repo walk, by directory name.",
+		Namespace: metricsns.Namespace,
+		Name:      "ingest_skipped_dirs_total",
+		Help:      "Directory subtrees skipped during repo walk, by directory name.",
 	},
 	[]string{"dir"},
 )
@@ -29,6 +31,7 @@ var ingestSkippedDirsTotal = promauto.NewCounterVec(
 // Populated at package init; may be extended via INDEX_SKIP_DIRS env.
 var defaultIgnoreDirs = map[string]bool{
 	".git":          true,
+	".worktrees":    true, // Avoid counting other checkouts as implementations in this one.
 	".claude":       true,
 	"node_modules":  true,
 	"vendor":        true,
@@ -204,10 +207,10 @@ func shouldIgnoreDir(name string) bool {
 	return false
 }
 
-// shouldIgnoreFile returns true when the file should be skipped based on its
+// ShouldIgnoreFile returns true when the file should be skipped based on its
 // name (exact match) or extension (binary extension list).
 // It also handles compound extensions like ".min.js".
-func shouldIgnoreFile(name string) bool {
+func ShouldIgnoreFile(name string) bool {
 	if ignoreFiles[name] {
 		return true
 	}

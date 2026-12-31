@@ -86,7 +86,7 @@ func TestHandleReviewDelta_ColdRepoReturnsBuilding(t *testing.T) {
 	res, err := handleReviewDelta(context.Background(), ReviewDeltaInput{
 		Repo: dir,
 		Base: "HEAD",
-	}, analyze.Deps{}, nil)
+	}, analyze.Deps{}, nil, "")
 	if err != nil {
 		t.Fatalf("handleReviewDelta: %v", err)
 	}

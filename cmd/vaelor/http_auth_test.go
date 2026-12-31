@@ -96,7 +96,7 @@ func TestHTTPAuth_Modes(t *testing.T) {
 				t.Fatalf("status = %d, want %d", got, c.want)
 			}
 			if d := counter("mcp", c.result) - before; d != 1 {
-				t.Fatalf("gocode_http_auth_total{route=mcp,result=%s} delta = %v, want 1", c.result, d)
+				t.Fatalf("vaelor_http_auth_total{route=mcp,result=%s} delta = %v, want 1", c.result, d)
 			}
 		})
 	}
@@ -258,7 +258,7 @@ func TestHTTPAuth_RealStack_ReportCountsBypassAttempts(t *testing.T) {
 			t.Errorf("%s: report mode must not reject, got 401", p)
 		}
 		if d := counter("mcp", "missing") - before; d != 1 {
-			t.Errorf("%s: gocode_http_auth_total{route=mcp,result=missing} delta = %v, want 1", p, d)
+			t.Errorf("%s: vaelor_http_auth_total{route=mcp,result=missing} delta = %v, want 1", p, d)
 		}
 	}
 }
@@ -307,7 +307,7 @@ func TestHTTPAuth_ReloadAddsAndDropsTokens(t *testing.T) {
 		t.Fatal("both tokens must be accepted after reload")
 	}
 	if got := testutil.ToFloat64(httpAuthTokensLoaded); got != 2 {
-		t.Fatalf("gocode_http_auth_tokens_loaded = %v, want 2", got)
+		t.Fatalf("vaelor_http_auth_tokens_loaded = %v, want 2", got)
 	}
 	if err := os.WriteFile(p, []byte(tokB+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -327,7 +327,7 @@ func TestHTTPAuth_ReloadAddsAndDropsTokens(t *testing.T) {
 		t.Fatal("empty reload must keep previous tokens")
 	}
 	if d := testutil.ToFloat64(httpAuthReloadFailures) - fails; d != 1 {
-		t.Fatalf("gocode_http_auth_reload_failures_total delta = %v, want 1", d)
+		t.Fatalf("vaelor_http_auth_reload_failures_total delta = %v, want 1", d)
 	}
 	if testutil.ToFloat64(httpAuthReloadLastSuccess) <= 0 {
 		t.Fatal("last-success timestamp not set")
@@ -528,5 +528,24 @@ func TestHTTPAuth_EnforceHasNoPerRequestWarnAndNeverLogsTokens(t *testing.T) {
 		if strings.Contains(logs, s) || strings.Contains(rec.Body.String(), s) {
 			t.Fatalf("token %q leaked into logs/response", s)
 		}
+	}
+}
+
+func TestLogReport_KeysLimiterByIPNotPort(t *testing.T) {
+	a := &httpAuth{mode: "report", limiter: newLogLimiter()}
+	mk := func(addr string) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+		r.RemoteAddr = addr
+		r.Header.Set("User-Agent", "limiter-key-test/1.0")
+		return r
+	}
+	a.logReport(mk("203.0.113.7:50001"), "/mcp", "no_token")
+	a.logReport(mk("203.0.113.7:50002"), "/mcp", "no_token")
+	if got := len(a.limiter.last); got != 1 {
+		t.Fatalf("want 1 limiter key for same IP across ephemeral ports, got %d", got)
+	}
+	a.logReport(mk("198.51.100.9:50003"), "/mcp", "no_token")
+	if got := len(a.limiter.last); got != 2 {
+		t.Fatalf("want 2 limiter keys after a different caller IP, got %d", got)
 	}
 }

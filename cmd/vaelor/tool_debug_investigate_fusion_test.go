@@ -144,9 +144,7 @@ func TestWrapCDATA_NoOp_WhenNoCloseSeq(t *testing.T) {
 }
 
 // TestFusionRankAndBreakdownAgree verifies that each hypothesis's FusedScore equals
-// the weighted sum of its SignalBreakdown values. This is a regression guard: if
-// ranking.FusionRank ever changes its normalization (e.g. softmax migration), this
-// test catches divergence between the two code paths.
+// the weighted sum of its SignalBreakdown values.
 func TestFusionRankAndBreakdownAgree(t *testing.T) {
 	hyps := []investigate.Hypothesis{
 		{Subject: "A", AnomalyScore: 0.9},

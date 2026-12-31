@@ -80,10 +80,10 @@ func CollectCoupling(ctx context.Context, root string, minCoChanges int) []Coupl
 		}
 		files = resolved
 
-		// Filter out compiled artifacts from coupling analysis.
+		// Filter out compiled artifacts and mechanical files from coupling analysis.
 		var srcFiles []string
 		for _, f := range files {
-			if !IsCompiledArtifact(f) {
+			if !IsCompiledArtifact(f) && !isMechanicalCouplingPath(f) {
 				srcFiles = append(srcFiles, f)
 			}
 		}
@@ -129,6 +129,29 @@ func CollectCoupling(ctx context.Context, root string, minCoChanges int) []Coupl
 
 	globalCouplingCache.set(key, pairs)
 	return pairs
+}
+
+func isMechanicalCouplingPath(path string) bool {
+	for _, part := range strings.Split(path, "/") {
+		if part == "vendor" {
+			return true
+		}
+	}
+
+	base := path
+	if idx := strings.LastIndex(path, "/"); idx >= 0 {
+		base = path[idx+1:]
+	}
+	switch {
+	case base == "go.sum":
+		return true
+	case base == ".release-please-manifest.json":
+		return true
+	case strings.EqualFold(base, "CHANGELOG"), strings.EqualFold(base, "CHANGELOG.md"):
+		return true
+	default:
+		return false
+	}
 }
 
 // collectRenames builds an old->new path map for renames within the coupling

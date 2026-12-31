@@ -7,35 +7,40 @@ import (
 )
 
 const (
-	pagerankIterations = 20
+	// pagerankIterations is raised from the old unpersonalized 20 to the
+	// Aider/NetworkX convergence range (30-50) for larger call graphs.
+	pagerankIterations = 40
 	pagerankDamping    = 0.85
 )
 
-// computeSymbolPageRank runs PageRank on the CALLS graph and returns scores
-// keyed by symbol key ("Name:relFile").
+// computeSymbolPageRank runs weighted PageRank on the CALLS graph and returns
+// scores keyed by symbol key ("name\x00relFile"). Edge weights use Aider's
+// repomap.py heuristics (sqrt(num_refs) plus private/common-name discounts).
+// Query-time personalization is applied in the embeddings graph arm, where a
+// query context exists; index time is weighted but unpersonalized.
 func computeSymbolPageRank(root string, symbols []*parser.Symbol, cg *callgraph.CallGraph) map[string]float64 {
 	if len(cg.Edges) == 0 {
 		return nil
 	}
 
-	// Build directed graph: caller → []callees (using symbol keys).
-	graph := make(map[string][]string)
+	nodes := make([]ranking.SymbolNode, 0, len(symbols))
+	for _, sym := range symbols {
+		nodes = append(nodes, ranking.SymbolNode{Name: sym.Name, File: relPath(sym.File, root)})
+	}
+
+	edges := make([]ranking.SymbolCallEdge, 0, len(cg.Edges))
 	for _, edge := range cg.Edges {
 		if edge.Caller == nil || edge.Callee == nil {
 			continue
 		}
-		callerKey := edge.Caller.Name + compositeKeyDelim + relPath(edge.Caller.File, root)
-		calleeKey := edge.Callee.Name + compositeKeyDelim + relPath(edge.Callee.File, root)
-		graph[callerKey] = append(graph[callerKey], calleeKey)
+		edges = append(edges, ranking.SymbolCallEdge{
+			CallerName: edge.Caller.Name,
+			CallerFile: relPath(edge.Caller.File, root),
+			CalleeName: edge.Callee.Name,
+			CalleeFile: relPath(edge.Callee.File, root),
+		})
 	}
 
-	// Ensure all symbols are nodes (even if they have no edges).
-	for _, sym := range symbols {
-		key := sym.Name + compositeKeyDelim + relPath(sym.File, root)
-		if _, ok := graph[key]; !ok {
-			graph[key] = nil
-		}
-	}
-
-	return ranking.PageRank(graph, pagerankIterations, pagerankDamping)
+	weighted := ranking.BuildWeightedSymbolGraph(nodes, edges, nil)
+	return ranking.WeightedPersonalizedPageRank(weighted, nil, pagerankIterations, pagerankDamping)
 }

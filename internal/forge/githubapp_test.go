@@ -618,3 +618,27 @@ func TestEndpointLabel(t *testing.T) {
 		})
 	}
 }
+
+func TestSameRepositoryTransferredInstallation(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/new/widget/installation", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `{"id":2}`)
+	})
+	mux.Handle("/app/installations/2/access_tokens", accessTokenHandler("new-token", time.Now().Add(time.Hour)))
+	mux.HandleFunc("/repos/old/widget", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/repos/new/widget", http.StatusMovedPermanently)
+	})
+	mux.HandleFunc("/repos/new/widget", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(ghHeaderAuth) != "Bearer new-token" {
+			http.Error(w, "wrong installation", http.StatusForbidden)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"full_name":"new/widget"}`)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	g := newGitHubForgeWithBase("", AppConfig{AppID: 1, InstallationID: 1, KeyPEM: []byte(testRSAPEM)}, srv.URL)
+	if !g.SameRepository(t.Context(), "old/widget", "new/widget") || !g.SameRepository(t.Context(), "new/widget", "old/widget") {
+		t.Fatal("expected transfer in either direction")
+	}
+}

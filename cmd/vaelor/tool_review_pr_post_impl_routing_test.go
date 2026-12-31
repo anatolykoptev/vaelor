@@ -6,6 +6,9 @@ import (
 	"testing"
 
 	"github.com/anatolykoptev/vaelor/internal/forge"
+	"github.com/anatolykoptev/vaelor/internal/learnings"
+	"github.com/anatolykoptev/vaelor/internal/parser"
+	"github.com/anatolykoptev/vaelor/internal/policy"
 	"github.com/anatolykoptev/vaelor/internal/review"
 )
 
@@ -85,5 +88,74 @@ func TestReviewPRPost_GitHubRepo_PostsViaRegisteredForge_NoRegression(t *testing
 	msg := resultText(res)
 	if !strings.Contains(msg, gh.postReviewURL) {
 		t.Errorf("success text %q does not surface the posted URL %q", msg, gh.postReviewURL)
+	}
+}
+
+// TestReviewPRPost_GitHubURL_PersistsNormalisedKey exercises the successful
+// post path (dry_run=false) with a GitHub URL and an enabled learnings store,
+// and asserts the repository key handed to the store is the normalised
+// owner/repo slug — not the raw URL. It goes RED if the call site regresses
+// to input.Repo (the store would be handed the raw URL) and GREEN otherwise.
+//
+// A real *learnings.Store cannot be constructed without a live database, so
+// the enabled store is represented by the persistPostLearnings seam — the
+// exact call the production post path makes. The test still drives the real
+// reviewPRPost: real forge resolution, real post, real repo-key computation.
+func TestReviewPRPost_GitHubURL_PersistsNormalisedKey(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "dummy-token-for-precondition-check-only")
+
+	var gotKey, gotURL, gotOutcome string
+	var gotSymbols, gotCalls int
+	orig := persistPostLearnings
+	persistPostLearnings = func(
+		_ context.Context,
+		_ *learnings.Store,
+		repo, prURL, outcome, _ string,
+		symbols []review.ChangedSymbol,
+		_ []policy.Finding,
+	) {
+		gotCalls++
+		gotKey = repo
+		gotURL = prURL
+		gotOutcome = outcome
+		gotSymbols = len(symbols)
+	}
+	t.Cleanup(func() { persistPostLearnings = orig })
+
+	gh := &fakeForge{kind: forge.GitHub, postReviewURL: "https://github.com/owner/repo/pull/9#pullrequestreview-1"}
+	deps := depsWithForges(gh)
+
+	input := ReviewPRInput{Repo: "https://github.com/owner/repo", PR: 9, Event: "APPROVE"}
+	result := &review.DeltaResult{
+		ChangedSymbols: []review.ChangedSymbol{
+			{Symbol: &parser.Symbol{Name: "Foo", File: "/tmp/root/foo.go"}, ChangeType: review.ChangeModified},
+		},
+		Risk: review.RiskGuidance{RiskLevel: "low", RiskScore: 0.1},
+	}
+
+	res, err := reviewPRPost(context.Background(), input, deps, "/tmp/root", result, nil)
+	if err != nil {
+		t.Fatalf("reviewPRPost returned unexpected transport error: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("expected success for a GitHub URL, got error: %s", resultText(res))
+	}
+	if gh.postReviewCalls != 1 {
+		t.Fatalf("want exactly 1 PostReview call, got %d", gh.postReviewCalls)
+	}
+	if gotCalls != 1 {
+		t.Fatalf("want exactly 1 persistence call, got %d", gotCalls)
+	}
+	if gotKey != "owner/repo" {
+		t.Errorf("persisted repo key = %q, want owner/repo (raw URL would regress here)", gotKey)
+	}
+	if gotURL != "https://github.com/owner/repo/pull/9#pullrequestreview-1" {
+		t.Errorf("persisted PR URL = %q, want the posted URL", gotURL)
+	}
+	if gotOutcome != "good" {
+		t.Errorf("persisted outcome = %q, want good", gotOutcome)
+	}
+	if gotSymbols != 1 {
+		t.Errorf("persisted symbols = %d, want 1", gotSymbols)
 	}
 }

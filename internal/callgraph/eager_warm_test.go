@@ -61,6 +61,50 @@ func TestDiscoverGoRepos_TrimsAndIgnoresEmpty(t *testing.T) {
 	}
 }
 
+// TestEagerWarmRepos_SkipPathsExcludeRepos asserts that repos listed in
+// EAGER_WARM_SKIP_PATHS never reach the prewarm subprocess. Non-buildable
+// repos are operator-known failures (issue #354): without the skip-list they
+// consume the bounded warm parallelism on every startup and emit a WARN that
+// cannot be remediated in vaelor.
+func TestEagerWarmRepos_SkipPathsExcludeRepos(t *testing.T) {
+	tmp := t.TempDir()
+	skipped := filepath.Join(tmp, "skipped")
+	warmed := filepath.Join(tmp, "warmed")
+	for _, repo := range []string{skipped, warmed} {
+		if err := os.MkdirAll(repo, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", repo, err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module example.com/x\n"), 0o644); err != nil {
+			t.Fatalf("write go.mod %s: %v", repo, err)
+		}
+	}
+	t.Setenv("EAGER_WARM_SKIP_PATHS", " "+skipped+" , /does/not/exist ")
+
+	var (
+		mu     sync.Mutex
+		called = map[string]bool{}
+	)
+	orig := prewarmRepoFn
+	prewarmRepoFn = func(_ context.Context, root, _ string) ([]string, error) {
+		mu.Lock()
+		called[root] = true
+		mu.Unlock()
+		return nil, nil
+	}
+	t.Cleanup(func() { prewarmRepoFn = orig })
+
+	EagerWarmRepos(context.Background(), []string{tmp})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if called[skipped] {
+		t.Fatalf("skip-listed repo was warmed: called=%v", called)
+	}
+	if !called[warmed] {
+		t.Fatalf("non-skipped repo was not warmed: called=%v", called)
+	}
+}
+
 // TestEagerWarmRepos_DispatchesPerRepo stubs the prewarm function and asserts
 // it is invoked once per discovered Go repo, and that the started/completed
 // counters move in lockstep when warmups succeed. It also verifies that the
