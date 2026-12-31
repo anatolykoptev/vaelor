@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -17,7 +18,7 @@ import (
 )
 
 const (
-	maxHiddenCandidates = 200 // text matches examined
+	maxHiddenCandidates = 500 // text matches examined
 	maxHiddenCallers    = 30  // entries listed
 )
 
@@ -56,20 +57,23 @@ func dropConfirmedCalls(hidden []HiddenCaller, calls []callgraph.CallEdge, name,
 	})
 }
 
-// HiddenCaller is an unconfirmed reference found via text search. It is
-// evidence to check, never part of the affected counts or the risk.
+// HiddenCaller is an unconfirmed reference found via text search. It is a
+// candidate to check, never part of the affected counts or the risk.
 type HiddenCaller struct {
 	File       string  `json:"file"`
 	Line       int     `json:"line"`
 	Text       string  `json:"text"`
-	Confidence float64 `json:"confidence"` // 0.2-0.9, by the evidence
+	Kind       string  `json:"kind"`       // code, string or unparsed
+	Confidence float64 `json:"confidence"` // by kind, higher when one declaration has the name
+
+	near int // how close the file is to the target's
 }
 
 // FindHiddenCallers searches for uses of target that the call graph might have
-// missed (callbacks, registration tables, dispatch by name). A match is listed
-// only when the code at that place can refer to target; the rest are counted by
-// reason in dropped. symbols supply the class hierarchy for receiver checks.
-// truncated reports that the search itself returned only part of the matches.
+// missed (callbacks, registration tables, dispatch by name). A match is left
+// out only when its syntax proves it is no reference; dropped counts those by
+// reason. No receiver or type is guessed. truncated reports that only part of
+// the matches was examined.
 func FindHiddenCallers(ctx context.Context, client *oxcodes.Client, root string, target *parser.Symbol, symbols []*parser.Symbol) (hidden []HiddenCaller, dropped map[string]int, truncated bool) {
 	if client == nil || target == nil || target.Name == "" {
 		return nil, nil, false
@@ -87,25 +91,46 @@ func FindHiddenCallers(ctx context.Context, client *oxcodes.Client, root string,
 		return nil, nil, false
 	}
 
-	c := newClassifier(ctx, root, target, symbols)
+	// A name declared once points at the target more surely.
+	bonus := 0.3
+	if slices.ContainsFunc(symbols, func(s *parser.Symbol) bool {
+		return s.Name == target.Name && (s.File != target.File || s.StartLine != target.StartLine)
+	}) {
+		bonus = 0
+	}
+	c := &classifier{ctx: ctx, root: root, target: target, files: map[string]*sourceFile{}}
 	defer c.close()
-	seen := make(map[string]bool)
+	imports := importPattern(target.File)
 	dropped = make(map[string]int)
 	for _, m := range found.Matches {
-		key := m.File + ":" + fmt.Sprint(m.Line)
-		if seen[key] {
-			continue
+		if ctx.Err() != nil {
+			return hidden, dropped, true
 		}
-		seen[key] = true
-		confidence, reason := c.classify(m)
+		path := m.File
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(root, path)
+		}
+		kind, reason := c.classify(path, m)
 		if reason != "" {
 			dropped[reason]++
 			continue
 		}
-		hidden = append(hidden, HiddenCaller{File: m.File, Line: m.Line, Text: m.Text, Confidence: confidence})
+		h := HiddenCaller{File: m.File, Line: m.Line, Text: truncateSnippetLine(m.Text), Kind: kind,
+			Confidence: math.Round((kindConfidence[kind]+bonus)*10) / 10}
+		switch {
+		case path == target.File:
+			h.near = 3
+		case filepath.Dir(path) == filepath.Dir(target.File):
+			h.near = 2
+		case imports.Match(c.load(path).src):
+			h.near = 1
+		}
+		hidden = append(hidden, h)
 	}
 	return hidden, dropped, found.Truncated
 }
+
+var kindConfidence = map[string]float64{kindCode: 0.6, kindString: 0.4, kindUnparsed: 0.2}
 
 // wordPattern matches name as a whole word. \b only works next to a word
 // character, so a name such as Ruby's save! keeps that end open.
@@ -120,12 +145,16 @@ func wordPattern(name string) string {
 	return p
 }
 
-// limitHidden keeps the strongest maxHiddenCallers entries and counts the rest.
-func limitHidden(hidden []HiddenCaller, dropped map[string]int) []HiddenCaller {
-	slices.SortStableFunc(hidden, func(a, b HiddenCaller) int { return cmp.Compare(b.Confidence, a.Confidence) })
-	if len(hidden) > maxHiddenCallers {
-		dropped["over_limit"] += len(hidden) - maxHiddenCallers
-		hidden = hidden[:maxHiddenCallers]
+// rankHidden orders candidates by closeness to the target, then by kind, and
+// keeps the first maxHiddenCallers. totals counts all of them by kind.
+func rankHidden(hidden []HiddenCaller) (listed []HiddenCaller, totals map[string]int) {
+	slices.SortFunc(hidden, func(a, b HiddenCaller) int {
+		return cmp.Or(cmp.Compare(b.near, a.near), cmp.Compare(kindConfidence[b.Kind], kindConfidence[a.Kind]),
+			cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line))
+	})
+	totals = make(map[string]int)
+	for _, h := range hidden {
+		totals[h.Kind]++
 	}
-	return hidden
+	return hidden[:min(len(hidden), maxHiddenCallers)], totals
 }

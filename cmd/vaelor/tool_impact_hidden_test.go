@@ -29,13 +29,15 @@ func TestImpact_HiddenDroppedNote(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(oxcodes.SearchResponse{Truncated: true, Matches: []oxcodes.SearchMatch{
 			{File: "foo.go", Line: 3, Text: "// Foo does it."},
+			{File: "gone.go", Line: 1, Text: "Foo()"},
 		}})
 	}))
 	defer srv.Close()
 	deps := impactLadderDeps()
 	deps.OxCodes = oxcodes.NewClient(srv.URL)
 
-	const want = "1 text matches left out of hidden_callers (comment 1); the text search returned only part of its matches"
+	const want = "hidden_callers lists 1 of 1 unconfirmed candidates (unparsed 1), not confirmed callers and not counted in total_affected, blast_radius or risk_score; " +
+		"1 text matches left out of hidden_callers (comment 1); only part of the text matches was examined"
 	for _, compact := range []bool{false, true} {
 		res, err := handleImpact(context.Background(), ImpactInput{Repo: root, Symbol: "Foo", Compact: compact}, deps, nil, "")
 		if err != nil {

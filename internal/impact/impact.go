@@ -69,7 +69,9 @@ type Result struct {
 	HiddenCallers     []HiddenCaller   `json:"hidden_callers,omitempty"`
 	// HiddenDropped counts the text matches left out of HiddenCallers, by reason.
 	HiddenDropped map[string]int `json:"hidden_dropped,omitempty"`
-	// HiddenTruncated means the text search returned only part of its matches.
+	// HiddenTotals counts every candidate by kind, listed or not.
+	HiddenTotals map[string]int `json:"hidden_totals,omitempty"`
+	// HiddenTruncated means only part of the text matches was examined.
 	HiddenTruncated    bool     `json:"hidden_truncated,omitempty"`
 	TotalAffected      int      `json:"total_affected"`
 	AffectedPackages   []string `json:"affected_packages"`
@@ -135,7 +137,7 @@ func Analyze(ctx context.Context, cg *callgraph.CallGraph, symbolName string, op
 		if n := found - len(hidden); n > 0 {
 			dropped["already_listed"] += n
 		}
-		result.HiddenCallers = limitHidden(hidden, dropped)
+		result.HiddenCallers, result.HiddenTotals = rankHidden(hidden)
 		result.HiddenDropped, result.HiddenTruncated = dropped, truncated
 	}
 

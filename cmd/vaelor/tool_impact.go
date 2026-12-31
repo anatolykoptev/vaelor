@@ -191,10 +191,7 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 	if snippetNote != "" {
 		notes = append(notes, snippetNote)
 	}
-	if n := len(result.HiddenCallers); n > 0 {
-		notes = append(notes, fmt.Sprintf("hidden_callers (%d) are unconfirmed text references, not counted in total_affected, blast_radius or risk_score", n))
-	}
-	if n := hiddenDroppedNote(result.HiddenDropped, result.HiddenTruncated); n != "" {
+	if n := hiddenNote(result); n != "" {
 		notes = append(notes, n)
 	}
 	if n := callgraph.WarmNote(cg.Warm, cg.WarmCause); n != "" {
@@ -815,21 +812,28 @@ func directCallersTruncationNote(shown, total, head, size int, tail []impact.Aff
 	return note
 }
 
-// hiddenDroppedNote says which text matches hidden_callers leaves out, so the
-// rungs and renderings without the hidden_dropped field still report them.
-func hiddenDroppedNote(dropped map[string]int, truncated bool) string {
+// hiddenNote says what hidden_callers is and what it leaves out, so the rungs
+// and renderings without the hidden_* fields still report it.
+func hiddenNote(r *impact.Result) string {
+	counts := func(m map[string]int) (string, int) {
+		var parts []string
+		total := 0
+		for _, k := range slices.Sorted(maps.Keys(m)) {
+			parts = append(parts, fmt.Sprintf("%s %d", k, m[k]))
+			total += m[k]
+		}
+		return strings.Join(parts, ", "), total
+	}
 	var parts []string
-	total := 0
-	for _, reason := range slices.Sorted(maps.Keys(dropped)) {
-		parts = append(parts, fmt.Sprintf("%s %d", reason, dropped[reason]))
-		total += dropped[reason]
+	if kinds, n := counts(r.HiddenTotals); n > 0 {
+		parts = append(parts, fmt.Sprintf("hidden_callers lists %d of %d unconfirmed candidates (%s), not confirmed callers and not counted in total_affected, blast_radius or risk_score",
+			len(r.HiddenCallers), n, kinds))
 	}
-	var note string
-	if total > 0 {
-		note = fmt.Sprintf("%d text matches left out of hidden_callers (%s)", total, strings.Join(parts, ", "))
+	if reasons, n := counts(r.HiddenDropped); n > 0 {
+		parts = append(parts, fmt.Sprintf("%d text matches left out of hidden_callers (%s)", n, reasons))
 	}
-	if truncated {
-		note = strings.TrimPrefix(note+"; the text search returned only part of its matches", "; ")
+	if r.HiddenTruncated {
+		parts = append(parts, "only part of the text matches was examined")
 	}
-	return note
+	return strings.Join(parts, "; ")
 }
