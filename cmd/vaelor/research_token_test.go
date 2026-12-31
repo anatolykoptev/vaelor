@@ -57,13 +57,18 @@ func (f *fakeGitHub) RoundTrip(req *http.Request) (*http.Response, error) {
 		b, _ := json.Marshal(map[string]any{"full_name": name, "private": fakeRepos[name], "visibility": visibility})
 		return string(b)
 	}
+	// A distinct body for each repository: exact copies are reported once.
+	source := func(name string) string {
+		return "package lib\nfunc EventRelay() { _ = \"" + name + "\" }\n"
+	}
 	path := req.URL.Path
 	if path == "/search/repositories" {
 		// Even a public search answers with a private repository.
 		return reply(http.StatusOK, `{"items":[`+meta("open/lib")+`,`+meta("mine/secret")+`,`+meta("team/secret")+`,`+meta("other/secret")+`]}`)
 	}
 	if req.URL.Host == "raw.githubusercontent.com" {
-		return reply(http.StatusOK, "package lib\nfunc EventRelay() {}\n")
+		segments := strings.SplitN(strings.TrimPrefix(path, "/"), "/", 3)
+		return reply(http.StatusOK, source(strings.Join(segments[:2], "/")))
 	}
 	parts := strings.SplitN(strings.TrimPrefix(path, "/repos/"), "/", 3)
 	name := strings.Join(parts[:min(2, len(parts))], "/")
@@ -80,9 +85,9 @@ func (f *fakeGitHub) RoundTrip(req *http.Request) (*http.Response, error) {
 	case rest == "commits":
 		return reply(http.StatusOK, `[{"sha":"`+sampleSHA+`","commit":{"tree":{"sha":"`+sampleTree+`"}}}]`)
 	case strings.HasPrefix(rest, "git/trees/"):
-		return reply(http.StatusOK, `{"sha":"`+sampleTree+`","tree":[{"path":"relay.go","type":"blob","mode":"100644","size":40}]}`)
+		return reply(http.StatusOK, `{"sha":"`+sampleTree+`","tree":[{"path":"relay.go","type":"blob","mode":"100644","size":80}]}`)
 	default:
-		return reply(http.StatusOK, "package lib\nfunc EventRelay() {}\n")
+		return reply(http.StatusOK, source(name))
 	}
 }
 
