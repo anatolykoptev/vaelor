@@ -21,12 +21,18 @@ import (
 // no database or embeddings, and checks that nothing was spilled to disk.
 func callCodeHealth(t *testing.T, args map[string]any) *mcp.CallToolResult {
 	t.Helper()
+	return callCodeHealthWith(t, analyze.Deps{}, args)
+}
+
+// callCodeHealthWith is callCodeHealth with the given dependencies.
+func callCodeHealthWith(t *testing.T, deps analyze.Deps, args map[string]any) *mcp.CallToolResult {
+	t.Helper()
 	saved := registeredToolInputs
 	defer func() { registeredToolInputs = saved }()
 
 	outputDir := t.TempDir()
 	server := newTestServer(t)
-	registerCodeHealth(server, Config{OutputDir: outputDir}, analyze.Deps{}, nil, nil)
+	registerCodeHealth(server, Config{OutputDir: outputDir}, deps, nil, nil)
 
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	ss, err := server.Connect(t.Context(), serverTransport, nil)

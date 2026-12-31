@@ -1,6 +1,9 @@
 package compare
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 const (
 	sarifSchema  = "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json"
@@ -159,6 +162,26 @@ func BuildSARIF(
 	appendOutlierResult(run, outliers.MaxNesting, "nesting depth")
 
 	return report
+}
+
+// ruleCheckNotRun is declared only in reports that use it.
+const ruleCheckNotRun = "code-health/check-not-run"
+
+// AddCheckNotRun records a check that did not run, so that the absence of its
+// findings is not read as a clean result.
+func (r *SARIFReport) AddCheckNotRun(check, reason string) {
+	run := &r.Runs[0]
+	driver := &run.Tool.Driver
+	if !slices.ContainsFunc(driver.Rules, func(rule SARIFRule) bool { return rule.ID == ruleCheckNotRun }) {
+		driver.Rules = append(driver.Rules, SARIFRule{
+			ID: ruleCheckNotRun, ShortDescription: SARIFMessage{Text: "A code health check did not run"},
+		})
+	}
+	run.Results = append(run.Results, SARIFResult{
+		RuleID:  ruleCheckNotRun,
+		Level:   "warning",
+		Message: SARIFMessage{Text: fmt.Sprintf("Check %s did not run: %s", check, reason)},
+	})
 }
 
 // appendOutlierResult adds a SARIF result for an outlier function if it is set.
