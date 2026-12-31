@@ -45,7 +45,7 @@ func TestAnalyze_HiddenCallersAreUnconfirmed(t *testing.T) {
 		want  []int // indexes into matches
 	}{
 		{"called", calls, 1, "low", []int{2, 3, 4, 5, 6}},
-		{"text only", nil, 0, "none", []int{0, 1, 2, 3, 4, 5, 6}},
+		{"text only", nil, 0, "none", []int{1, 0, 2, 3, 4, 5, 6}}, // ordered by file, then line
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cg := &callgraph.CallGraph{Symbols: []*parser.Symbol{target, caller}, Edges: tc.edges}
