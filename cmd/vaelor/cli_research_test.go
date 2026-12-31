@@ -320,3 +320,48 @@ func TestResearchSharedCallBudget(t *testing.T) {
 		t.Fatalf("lost the only shared call before the long signature: %v %s", err, b)
 	}
 }
+
+// Exercise the registered MCP entrypoint, not just the internal analyzer.
+// Stopwords alone require no public network request.
+func TestMCPResearchPreservesLocalReadLimits(t *testing.T) {
+	saved := registeredToolInputs
+	t.Cleanup(func() { registeredToolInputs = saved })
+	root := t.TempDir()
+	first := "package sample\nfunc VisibleSmall() {}\n"
+	second := "package sample\nfunc CappedNext() {}\n"
+	huge := "package sample\n// " + strings.Repeat("x", 300) + "\nfunc OversizedTarget() {}\n"
+	for name, data := range map[string]string{"a.go": first, "b.go": second, "c.go": huge} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(deps analyze.Deps, query string) research.GitHubReport {
+		t.Helper()
+		s := newTestServer(t)
+		registerCodeResearch(s, Config{}, deps, nil)
+		result := callSearchTool(t, s, codeResearchTool, CodeResearchInput{Repo: root, Query: query, Language: "go", GitHubQuery: "how do I"})
+		var report research.GitHubReport
+		if err := json.Unmarshal([]byte(textContentOf(t, result)), &report); err != nil {
+			t.Fatalf("invalid local evidence: %v", err)
+		}
+		return report
+	}
+	for _, tc := range []struct {
+		query, warning string
+		deps           analyze.Deps
+	}{
+		{"OversizedTarget", "per-file byte limit", analyze.Deps{MaxFileBytes: 128}},
+		{"CappedNext", "total byte limit", analyze.Deps{MaxRepoBytes: int64(len(first) + 1)}},
+	} {
+		if baseline := run(analyze.Deps{}, tc.query); len(baseline.Local) == 0 {
+			t.Fatalf("uncapped fixture did not find %s", tc.query)
+		}
+		got := run(tc.deps, tc.query)
+		if len(got.Local) != 0 || !strings.Contains(strings.Join(got.Warnings, " "), tc.warning) {
+			t.Fatalf("configured cap did not omit %s or explain omission: %+v", tc.query, got)
+		}
+		if retained := run(tc.deps, "VisibleSmall"); len(retained.Local) != 1 || retained.Local[0].Symbol != "VisibleSmall" {
+			t.Fatalf("cap incorrectly excluded an eligible file: %+v", retained)
+		}
+	}
+}

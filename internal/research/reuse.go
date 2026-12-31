@@ -695,6 +695,12 @@ func runReuseSearch(ctx context.Context, in Input, deps Deps) (*Result, *analyze
 	if in.StaticCalls && data.FilesOverCap > 0 {
 		out.Warnings = append(out.Warnings, fmt.Sprintf("reuse: %d files over the file limit were not searched", data.FilesOverCap))
 	}
+	if in.StaticCalls && data.FilesOverSize > 0 {
+		out.Warnings = append(out.Warnings, fmt.Sprintf("reuse: %d files over the per-file byte limit were not searched", data.FilesOverSize))
+	}
+	if in.StaticCalls && data.FilesOverRepoCap > 0 {
+		out.Warnings = append(out.Warnings, fmt.Sprintf("reuse: %d files over the total byte limit were not searched", data.FilesOverRepoCap))
+	}
 	entries, index := scoreReuseSymbols(q, data, in.githubComparison)
 	direct := selectDirect(q, entries)
 	if in.localComparison {

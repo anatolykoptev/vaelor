@@ -33,10 +33,20 @@ type SymbolSearcher interface {
 	SearchBySymbolName(ctx context.Context, repoKey string, keywords []string, language string, limit int) ([]embeddings.SearchResult, error)
 }
 
+// LocalReadLimits contains only the process's numeric local read limits.
+// Public comparison never needs configured forge, model or authentication clients.
+type LocalReadLimits struct {
+	MaxFileBytes int64
+	MaxRepoBytes int64
+}
+
 // Input holds parameters for a code-research request.
 type Input struct {
 	// Root is the local path to the (already-cloned) repository.
 	Root string
+
+	// LocalReadLimits applies to the isolated static comparison. Zero uses its defaults.
+	LocalReadLimits LocalReadLimits
 
 	// Query is the natural-language or keyword query.
 	Query string

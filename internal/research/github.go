@@ -226,7 +226,11 @@ func LocalReuseReport(ctx context.Context, local Input) (*GitHubReport, error) {
 	}
 	local.StaticCalls, local.IncludeTests = true, true
 	local.localComparison = true
-	result, data, err := runReuseSearch(ctx, local, Deps{})
+	limits := local.LocalReadLimits
+	result, data, err := runReuseSearch(ctx, local, Deps{AnalyzeDeps: analyze.Deps{
+		MaxFileBytes: limits.MaxFileBytes,
+		MaxRepoBytes: limits.MaxRepoBytes,
+	}})
 	if err != nil {
 		return nil, err
 	}

@@ -32,6 +32,10 @@ type ResearchData struct {
 	// FilesOverCap counts matching files dropped by the ingest file cap.
 	FilesOverCap int
 
+	// FilesOverSize and FilesOverRepoCap count source files omitted by byte limits.
+	FilesOverSize    int
+	FilesOverRepoCap int
+
 	// FileImports maps relPath → relPaths of local files it imports.
 	// Built from the package-level import graph lifted to file level.
 	FileImports map[string][]string
@@ -105,14 +109,30 @@ func researchSources(ctx context.Context, root, language, fileGlob string, inclu
 	}
 
 	t_ingest := time.Now()
+	// One-shot comparison has a hard read budget. Preserve the existing
+	// broad-analysis ingestion policy outside this isolated static path.
+	var maxRepoBytes int64
+	if deps.OneShotResearch {
+		maxRepoBytes = deps.MaxRepoBytes
+	}
 	ir, err := ingest.IngestRepo(ctx, ingest.IngestOpts{
 		Root:         root,
 		Languages:    langs,
 		MaxFileBytes: deps.maxFileBytes(),
+		MaxRepoBytes: maxRepoBytes,
 		NoCache:      deps.OneShotResearch,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("ingest: %w", err)
+	}
+	// IngestRepo collects file metadata and its legacy cap accepts one
+	// file that crosses the total. Static comparison must not parse it.
+	for maxRepoBytes > 0 && ir.TotalBytes > maxRepoBytes && len(ir.Files) > 0 {
+		last := len(ir.Files) - 1
+		ir.TotalBytes -= ir.Files[last].Size
+		ir.Files = ir.Files[:last]
+		ir.SkippedCount++
+		ir.SkippedReasons["repo_oversize"]++
 	}
 	slog.Info("research.analyze: ingest done",
 		slog.String("root", root),
@@ -173,7 +193,9 @@ func researchSources(ctx context.Context, root, language, fileGlob string, inclu
 
 	return &ResearchData{
 		Root: root, Files: ir.Files, FileSymbols: fileSymbols, FileCalls: fileCalls,
-		FilesOverCap: ir.SkippedReasons["max_files"],
+		FilesOverCap:     ir.SkippedReasons["max_files"],
+		FilesOverSize:    ir.SkippedReasons["oversize"],
+		FilesOverRepoCap: ir.SkippedReasons["repo_oversize"],
 	}, parseResults, nil
 }
 

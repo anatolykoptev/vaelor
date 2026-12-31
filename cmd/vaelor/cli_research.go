@@ -69,8 +69,12 @@ func (in CodeResearchInput) githubMode() bool {
 // Keep the local root on the ordinary MCP validation and path-mapping path.
 // Never turn a local slug into a clone or inherit credentials for public search.
 func githubResearchResult(ctx context.Context, in CodeResearchInput, deps analyze.Deps, client *forge.GitHubForge) *mcp.CallToolResult {
+	limits := research.LocalReadLimits{
+		MaxFileBytes: deps.MaxFileBytes,
+		MaxRepoBytes: deps.MaxRepoBytes,
+	}
 	return researchDocument(ctx, in, deps, func(in CodeResearchInput) ([]byte, error) {
-		return researchJSON(ctx, in, client)
+		return researchJSONWithLimits(ctx, in, client, limits)
 	})
 }
 
@@ -108,14 +112,18 @@ func (in CodeResearchInput) checkResearchOptions() error {
 }
 
 func researchJSON(ctx context.Context, in CodeResearchInput, client *forge.GitHubForge) ([]byte, error) {
-	report, err := collectResearch(ctx, in, client)
+	return researchJSONWithLimits(ctx, in, client, research.LocalReadLimits{})
+}
+
+func researchJSONWithLimits(ctx context.Context, in CodeResearchInput, client *forge.GitHubForge, limits research.LocalReadLimits) ([]byte, error) {
+	report, err := collectResearch(ctx, in, client, limits)
 	if err != nil {
 		return nil, err
 	}
 	return fitGitHubReport(report, researchBudget(in.MaxTokens, mcpmeta.DefaultBudget))
 }
 
-func collectResearch(ctx context.Context, in CodeResearchInput, client *forge.GitHubForge) (*research.GitHubReport, error) {
+func collectResearch(ctx context.Context, in CodeResearchInput, client *forge.GitHubForge, limits research.LocalReadLimits) (*research.GitHubReport, error) {
 	if err := in.checkResearchOptions(); err != nil {
 		return nil, err
 	}
@@ -131,7 +139,7 @@ func collectResearch(ctx context.Context, in CodeResearchInput, client *forge.Gi
 		if lookupErr != nil {
 			return nil, lookupErr
 		}
-		local = research.Input{Root: root, Query: in.Query, Language: in.Language, FileGlob: in.FileGlob}
+		local = research.Input{Root: root, Query: in.Query, Language: in.Language, FileGlob: in.FileGlob, LocalReadLimits: limits}
 	}
 	public := research.GitHubQuery{Query: in.GitHubQuery, Language: in.GitHubLanguage, Repos: in.GitHubRepos, Symbol: in.GitHubSymbol, Path: in.GitHubPath, Limit: in.GitHubLimit}
 	ctx, cancel := context.WithTimeout(ctx, researchTimeout)
