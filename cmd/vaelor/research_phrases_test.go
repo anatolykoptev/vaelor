@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
@@ -57,5 +58,13 @@ func TestResearchPhrasesAreConfiguredByTheirOwnSettings(t *testing.T) {
 	var report research.GitHubReport
 	if err := json.Unmarshal([]byte(textContentOf(t, res)), &report); err != nil || len(report.ModelQueries) != 1 {
 		t.Fatalf("MCP path lost the model phrases: %v %+v", err, report)
+	}
+}
+
+func TestResearchBudgetDropsModelQueriesWithQueries(t *testing.T) {
+	long := strings.Repeat("phrase ", 100)
+	body, err := fitGitHubReport(&research.GitHubReport{Queries: []string{long}, ModelQueries: []string{long}}, 200)
+	if err != nil || strings.Contains(string(body), "phrase") {
+		t.Fatalf("%s %v", body, err)
 	}
 }

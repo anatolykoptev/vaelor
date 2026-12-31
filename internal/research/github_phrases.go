@@ -98,6 +98,9 @@ func askPhrases(ctx context.Context, source PhraseSource, public string) func() 
 		if errors.Is(answer.err, context.DeadlineExceeded) {
 			return nil, "model search phrases skipped: the model timed out"
 		}
+		if llm.ClassifyErrorType(answer.err) == "empty_completion" {
+			return nil, "model search phrases skipped: the answer was unusable (empty, check that model reasoning is off)"
+		}
 		if answer.err != nil {
 			return nil, "model search phrases skipped: the model is unavailable"
 		}

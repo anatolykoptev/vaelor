@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.87.7](https://github.com/anatolykoptev/vaelor/compare/v1.87.6...v1.87.7) (2026-12-31)
+
+
+### Fixed
+
+* **impact:** drop a hidden caller only when syntax proves it is no reference ([#1164](https://github.com/anatolykoptev/vaelor/issues/1164)) ([163f5a3](https://github.com/anatolykoptev/vaelor/commit/163f5a34fd95b841d177b6fcd916af28321e4b26)), closes [#924](https://github.com/anatolykoptev/vaelor/issues/924)
+
 ## [1.87.6](https://github.com/anatolykoptev/vaelor/compare/v1.87.5...v1.87.6) (2026-12-31)
 
 

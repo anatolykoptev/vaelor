@@ -201,7 +201,7 @@ func renderImpactCompact(output impactOutput, includeSnippets bool, root string,
 			Compact: true, Tier: output.Tier, Symbol: res.Symbol, Found: res.Found,
 			BlastRadius: res.BlastRadius, RiskScore: res.RiskScore, TotalAffected: res.TotalAffected,
 			DirectCount: len(res.DirectCallers), TransitiveCount: len(res.TransitiveCallers),
-			HiddenCount: len(res.HiddenCallers), CommunitiesCrossed: res.CommunitiesCrossed,
+			HiddenCount: max(res.HiddenFound, len(res.HiddenCallers)), CommunitiesCrossed: res.CommunitiesCrossed,
 			Paging: output.Paging,
 		}
 	}
