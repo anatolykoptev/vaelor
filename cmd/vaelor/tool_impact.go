@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -74,6 +75,7 @@ func registerImpact(server *mcp.Server, cfg Config, deps analyze.Deps, sem *Sema
 			"Shows direct callers, transitive callers, affected packages, " +
 			"and risk classification (low/medium/high). " +
 			"Useful before refactoring to understand what might break. " +
+			"hidden_callers are unconfirmed text candidates, not confirmed callers. " +
 			"Lists the candidates when several declarations match: narrow with focus or Receiver.Method. " +
 			"Suggests semantically similar symbols when the target is not found. " +
 			"Lists up to max_callers (default 100) direct callers per page; page on with offset. " +
@@ -190,9 +192,7 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 	if snippetNote != "" {
 		notes = append(notes, snippetNote)
 	}
-	if n := len(result.HiddenCallers); n > 0 {
-		notes = append(notes, fmt.Sprintf("hidden_callers (%d) are unconfirmed text references, not counted in total_affected, blast_radius or risk_score", n))
-	}
+	notes = append(notes, hiddenNotes(result)...)
 	if n := callgraph.WarmNote(cg.Warm, cg.WarmCause); n != "" {
 		notes = append(notes, n)
 	}
@@ -605,7 +605,7 @@ func impactCounts(output impactOutput, hotspotCallers []string) impactCountsOutp
 		TotalAffected:          output.TotalAffected,
 		DirectCallersCount:     len(output.DirectCallers),
 		TransitiveCallersCount: len(output.TransitiveCallers),
-		HiddenCallersCount:     len(output.HiddenCallers),
+		HiddenCallersCount:     max(output.HiddenFound, len(output.HiddenCallers)),
 		AffectedPackages:       output.AffectedPackages,
 		CommunitiesCrossed:     output.CommunitiesCrossed,
 		BlastRadius:            output.BlastRadius,
@@ -809,4 +809,24 @@ func directCallersTruncationNote(shown, total, head, size int, tail []impact.Aff
 		note += fmt.Sprintf(". Page order is stable within one tier only (this response: tier=%q); if the tier changes between pages, page again from offset=0", tier)
 	}
 	return note
+}
+
+// hiddenNotes repeats the hidden_* counts for the rungs that drop those fields.
+// Counts come first: the compact counts rung clips each note.
+func hiddenNotes(r *impact.Result) (notes []string) {
+	counts := func(m map[string]int) string {
+		var parts []string
+		for _, k := range slices.Sorted(maps.Keys(m)) {
+			parts = append(parts, fmt.Sprintf("%s %d", k, m[k]))
+		}
+		return strings.Join(parts, ", ")
+	}
+	cut := map[bool]string{true: "; search cut short"}[r.HiddenTruncated]
+	if dropped := counts(r.HiddenDropped); dropped+cut != "" || r.HiddenFound > len(r.HiddenCallers) {
+		notes = append(notes, fmt.Sprintf("hidden_callers: %d of %d listed; left out: %s%s", len(r.HiddenCallers), r.HiddenFound, cmp.Or(dropped, "none"), cut))
+	}
+	if kinds := counts(r.HiddenTotals); kinds != "" {
+		notes = append(notes, "hidden_callers are unconfirmed candidates ("+kinds+"), not counted in total_affected, blast_radius or risk_score")
+	}
+	return notes
 }
