@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.87.1](https://github.com/anatolykoptev/vaelor/compare/v1.87.0...v1.87.1) (2026-12-31)
+
+
+### Performance
+
+* **review:** keep the warm graph when only inert artifacts are untracked ([#1163](https://github.com/anatolykoptev/vaelor/issues/1163)) ([581f85b](https://github.com/anatolykoptev/vaelor/commit/581f85b4b2a3e01a617e9ae0fceb5f6b8aed735f)), closes [#1150](https://github.com/anatolykoptev/vaelor/issues/1150) [#1152](https://github.com/anatolykoptev/vaelor/issues/1152)
+
 ## [1.87.0](https://github.com/anatolykoptev/vaelor/compare/v1.86.1...v1.87.0) (2026-12-31)
 
 
