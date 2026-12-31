@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.91.0](https://github.com/anatolykoptev/vaelor/compare/v1.90.1...v1.91.0) (2026-12-31)
+
+
+### Added
+
+* **research:** search the code of opted-in private repositories ([#1204](https://github.com/anatolykoptev/vaelor/issues/1204)) ([a16573c](https://github.com/anatolykoptev/vaelor/commit/a16573c33b792c5e27b5b057fcab9fb443de3667)), closes [#1198](https://github.com/anatolykoptev/vaelor/issues/1198)
+
 ## [1.90.1](https://github.com/anatolykoptev/vaelor/compare/v1.90.0...v1.90.1) (2026-12-31)
 
 
