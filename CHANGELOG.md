@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.87.6](https://github.com/anatolykoptev/vaelor/compare/v1.87.5...v1.87.6) (2026-12-31)
+
+
+### Fixed
+
+* **parser:** parse JSX in .js, .mjs and .cjs files ([#1186](https://github.com/anatolykoptev/vaelor/issues/1186)) ([8e3dc31](https://github.com/anatolykoptev/vaelor/commit/8e3dc31b0bad44ce88b15dc6bd9e7c395d7509a6)), closes [#1183](https://github.com/anatolykoptev/vaelor/issues/1183)
+
 ## [1.87.5](https://github.com/anatolykoptev/vaelor/compare/v1.87.4...v1.87.5) (2026-12-31)
 
 
