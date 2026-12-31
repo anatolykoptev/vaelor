@@ -229,12 +229,8 @@ func BuildDepGraph(ctx context.Context, input DepGraphInput) (string, error) {
 		return resolve(buildImportGraph(root, results, input.IncludeStdlib))
 	}
 
-	var graph importGraph
-	if input.Focus == "" {
-		graph = parse(files)
-	} else {
-		graph = focusedImportGraph(root, files, input.Focus, max(input.MaxDepth, 1), parse)
-	}
+	// An empty focus matches every file: all packages are parsed in one level.
+	graph := focusedImportGraph(root, files, input.Focus, max(input.MaxDepth, 1), parse)
 	// A cancelled parse leaves files out: no graph is better than a partial one.
 	if err := ctx.Err(); err != nil {
 		return "", err
