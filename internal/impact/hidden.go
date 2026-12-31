@@ -1,6 +1,7 @@
 package impact
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -8,12 +9,17 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
 	"github.com/anatolykoptev/vaelor/internal/oxcodes"
+	"github.com/anatolykoptev/vaelor/internal/parser"
 )
 
-const maxHiddenCallerSearch = 30
+const (
+	maxHiddenCandidates = 200 // text matches examined
+	maxHiddenCallers    = 30  // entries listed
+)
 
 // dropConfirmedCalls removes the text matches that only repeat a call edge the
 // graph already has. A match on such a line stays when the line also mentions
@@ -56,87 +62,70 @@ type HiddenCaller struct {
 	File       string  `json:"file"`
 	Line       int     `json:"line"`
 	Text       string  `json:"text"`
-	Confidence float64 `json:"confidence"` // 0.4-0.6
+	Confidence float64 `json:"confidence"` // 0.2-0.9, by the evidence
 }
 
-// FindHiddenCallers searches for string references to a symbol that
-// the call graph might have missed (callbacks, config, reflection).
-func FindHiddenCallers(ctx context.Context, client *oxcodes.Client, root, symbolName, language string) []HiddenCaller {
-	if client == nil {
-		return nil
+// FindHiddenCallers searches for uses of target that the call graph might have
+// missed (callbacks, registration tables, dispatch by name). A match is listed
+// only when the code at that place can refer to target; the rest are counted by
+// reason in dropped. symbols supply the class hierarchy for receiver checks.
+// truncated reports that the search itself returned only part of the matches.
+func FindHiddenCallers(ctx context.Context, client *oxcodes.Client, root string, target *parser.Symbol, symbols []*parser.Symbol) (hidden []HiddenCaller, dropped map[string]int, truncated bool) {
+	if client == nil || target == nil || target.Name == "" {
+		return nil, nil, false
 	}
-
-	// Search 1: symbol name in function bodies (catches callback registration).
-	// Skip when language is empty: ox-codes /search/scoped requires a non-empty language
-	// and returns 400 otherwise. The omitempty JSON tag on ScopedSearchInput.Language
-	// prevents sending "language":"" over the wire, but we also guard here to avoid
-	// a wasted round-trip and the resulting "scoped search failed" log noise.
-	var scopedResult *oxcodes.SearchResponse
-	if language != "" {
-		var err error
-		scopedResult, err = client.SearchScoped(ctx, oxcodes.ScopedSearchInput{
-			Root:          root,
-			Pattern:       symbolName,
-			Scope:         "function_bodies",
-			Language:      language,
-			MaxResults:    maxHiddenCallerSearch,
-			CaseSensitive: true,
-		})
-		if err != nil {
-			slog.Warn("impact: ox-codes scoped search failed", "symbol", symbolName, "err", err)
-			// Continue with string literal search below.
-		}
-	}
-
-	// Search 2: symbol as string literal (catches reflection, config).
-	stringResult, err := client.Search(ctx, oxcodes.SearchInput{
+	// One plain search: comments, strings and code are told apart here.
+	found, err := client.Search(ctx, oxcodes.SearchInput{
 		Root:          root,
-		Pattern:       `"` + symbolName + `"`,
-		MaxResults:    maxHiddenCallerSearch,
+		Pattern:       wordPattern(target.Name),
+		IsRegex:       true,
+		MaxResults:    maxHiddenCandidates,
 		CaseSensitive: true,
 	})
 	if err != nil {
-		slog.Warn("impact: ox-codes string search failed", "symbol", symbolName, "err", err)
-		// Continue with scoped results only.
+		slog.Warn("impact: ox-codes search failed", "symbol", target.Name, "err", err)
+		return nil, nil, false
 	}
 
-	// Merge and deduplicate by file:line.
-	seen := make(map[string]struct{})
-	var hidden []HiddenCaller
-
-	// Scoped results have higher confidence — pattern appears in function body.
-	if scopedResult != nil {
-		for _, m := range scopedResult.Matches {
-			key := m.File + ":" + fmt.Sprint(m.Line)
-			if _, ok := seen[key]; ok {
-				continue
-			}
-			seen[key] = struct{}{}
-			hidden = append(hidden, HiddenCaller{
-				File:       m.File,
-				Line:       m.Line,
-				Text:       m.Text,
-				Confidence: 0.6,
-			})
+	c := newClassifier(ctx, root, target, symbols)
+	defer c.close()
+	seen := make(map[string]bool)
+	dropped = make(map[string]int)
+	for _, m := range found.Matches {
+		key := m.File + ":" + fmt.Sprint(m.Line)
+		if seen[key] {
+			continue
 		}
-	}
-
-	// String literal results have lower confidence — might be documentation.
-	if stringResult != nil {
-		for _, m := range stringResult.Matches {
-			key := m.File + ":" + fmt.Sprint(m.Line)
-			if _, ok := seen[key]; ok {
-				continue
-			}
-			seen[key] = struct{}{}
-			hidden = append(hidden, HiddenCaller{
-				File:       m.File,
-				Line:       m.Line,
-				Text:       m.Text,
-				Confidence: 0.4,
-			})
+		seen[key] = true
+		confidence, reason := c.classify(m)
+		if reason != "" {
+			dropped[reason]++
+			continue
 		}
+		hidden = append(hidden, HiddenCaller{File: m.File, Line: m.Line, Text: m.Text, Confidence: confidence})
 	}
+	return hidden, dropped, found.Truncated
+}
 
+// wordPattern matches name as a whole word. \b only works next to a word
+// character, so a name such as Ruby's save! keeps that end open.
+func wordPattern(name string) string {
+	p := regexp.QuoteMeta(name)
+	if r, _ := utf8.DecodeRuneInString(name); isWordRune(r) {
+		p = `\b` + p
+	}
+	if r, _ := utf8.DecodeLastRuneInString(name); isWordRune(r) {
+		p += `\b`
+	}
+	return p
+}
+
+// limitHidden keeps the strongest maxHiddenCallers entries and counts the rest.
+func limitHidden(hidden []HiddenCaller, dropped map[string]int) []HiddenCaller {
+	slices.SortStableFunc(hidden, func(a, b HiddenCaller) int { return cmp.Compare(b.Confidence, a.Confidence) })
+	if len(hidden) > maxHiddenCallers {
+		dropped["over_limit"] += len(hidden) - maxHiddenCallers
+		hidden = hidden[:maxHiddenCallers]
+	}
 	return hidden
 }

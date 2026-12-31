@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -192,6 +193,9 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 	}
 	if n := len(result.HiddenCallers); n > 0 {
 		notes = append(notes, fmt.Sprintf("hidden_callers (%d) are unconfirmed text references, not counted in total_affected, blast_radius or risk_score", n))
+	}
+	if n := hiddenDroppedNote(result.HiddenDropped, result.HiddenTruncated); n != "" {
+		notes = append(notes, n)
 	}
 	if n := callgraph.WarmNote(cg.Warm, cg.WarmCause); n != "" {
 		notes = append(notes, n)
@@ -807,6 +811,25 @@ func directCallersTruncationNote(shown, total, head, size int, tail []impact.Aff
 		shown, total, omitted, where)
 	if tier != "enhanced" {
 		note += fmt.Sprintf(". Page order is stable within one tier only (this response: tier=%q); if the tier changes between pages, page again from offset=0", tier)
+	}
+	return note
+}
+
+// hiddenDroppedNote says which text matches hidden_callers leaves out, so the
+// rungs and renderings without the hidden_dropped field still report them.
+func hiddenDroppedNote(dropped map[string]int, truncated bool) string {
+	var parts []string
+	total := 0
+	for _, reason := range slices.Sorted(maps.Keys(dropped)) {
+		parts = append(parts, fmt.Sprintf("%s %d", reason, dropped[reason]))
+		total += dropped[reason]
+	}
+	var note string
+	if total > 0 {
+		note = fmt.Sprintf("%d text matches left out of hidden_callers (%s)", total, strings.Join(parts, ", "))
+	}
+	if truncated {
+		note = strings.TrimPrefix(note+"; the text search returned only part of its matches", "; ")
 	}
 	return note
 }

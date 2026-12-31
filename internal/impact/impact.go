@@ -23,9 +23,11 @@ const (
 // Options configures the impact analysis.
 type Options struct {
 	MaxDepth int
-	OxCodes  *oxcodes.Client  // optional: enables hidden caller search
-	Root     string           // required when OxCodes is set
-	Language string           // optional: limit search to this language
+	OxCodes  *oxcodes.Client // optional: enables hidden caller search
+	Root     string          // required when OxCodes is set
+	// Language is set by callers but not read: the text search spans all files
+	// and each match is judged by its own file's syntax.
+	Language string
 	Refs     graphx.CrossRefs // optional: enables TESTED_BY edge lookup
 	Repo     string           // required when Refs is set (repo key for graph queries)
 
@@ -60,16 +62,20 @@ type Result struct {
 	// Target is the exact declaration used for caller traversal. File-only hits have none.
 	Target *parser.Symbol `json:"-" xml:"-"`
 
-	Symbol             string           `json:"symbol"`
-	Found              bool             `json:"found"`
-	DirectCallers      []AffectedSymbol `json:"direct_callers"`
-	TransitiveCallers  []AffectedSymbol `json:"transitive_callers"`
-	HiddenCallers      []HiddenCaller   `json:"hidden_callers,omitempty"`
-	TotalAffected      int              `json:"total_affected"`
-	AffectedPackages   []string         `json:"affected_packages"`
-	CommunitiesCrossed int              `json:"communities_crossed"`
-	BlastRadius        string           `json:"blast_radius"` // none, low, medium, high
-	RiskScore          float64          `json:"risk_score"`
+	Symbol            string           `json:"symbol"`
+	Found             bool             `json:"found"`
+	DirectCallers     []AffectedSymbol `json:"direct_callers"`
+	TransitiveCallers []AffectedSymbol `json:"transitive_callers"`
+	HiddenCallers     []HiddenCaller   `json:"hidden_callers,omitempty"`
+	// HiddenDropped counts the text matches left out of HiddenCallers, by reason.
+	HiddenDropped map[string]int `json:"hidden_dropped,omitempty"`
+	// HiddenTruncated means the text search returned only part of its matches.
+	HiddenTruncated    bool     `json:"hidden_truncated,omitempty"`
+	TotalAffected      int      `json:"total_affected"`
+	AffectedPackages   []string `json:"affected_packages"`
+	CommunitiesCrossed int      `json:"communities_crossed"`
+	BlastRadius        string   `json:"blast_radius"` // none, low, medium, high
+	RiskScore          float64  `json:"risk_score"`
 	// TestsCovering are test functions that directly cover the target symbol.
 	// Populated when the graph has TESTED_BY edges; empty otherwise.
 	TestsCovering []graphx.SymbolRef `json:"tests_covering,omitempty"`
@@ -123,8 +129,14 @@ func Analyze(ctx context.Context, cg *callgraph.CallGraph, symbolName string, op
 	result.TotalAffected = len(result.DirectCallers) + len(result.TransitiveCallers)
 
 	if opts.OxCodes != nil && opts.Root != "" {
-		hidden := FindHiddenCallers(ctx, opts.OxCodes, opts.Root, symbolName, opts.Language)
-		result.HiddenCallers = dropConfirmedCalls(hidden, callerIndex[target], target.Name, opts.Root)
+		hidden, dropped, truncated := FindHiddenCallers(ctx, opts.OxCodes, opts.Root, target, cg.Symbols)
+		found := len(hidden)
+		hidden = dropConfirmedCalls(hidden, callerIndex[target], target.Name, opts.Root)
+		if n := found - len(hidden); n > 0 {
+			dropped["already_listed"] += n
+		}
+		result.HiddenCallers = limitHidden(hidden, dropped)
+		result.HiddenDropped, result.HiddenTruncated = dropped, truncated
 	}
 
 	for pkg := range pkgSet {
