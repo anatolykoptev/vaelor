@@ -131,10 +131,12 @@ type DepGraphInput struct {
 	// Format controls output format: json, dot, mermaid.
 	Format string
 
-	// Focus limits the graph to a specific package.
+	// Focus limits the graph to what the matching packages import. It takes a
+	// path prefix, a glob or keywords, see ingest.MatchFocus.
 	Focus string
 
-	// MaxDepth limits traversal depth from the focus node.
+	// MaxDepth is how many imports away from the focused packages the graph
+	// reaches: 1 shows their direct imports. 0 means 1. Ignored without Focus.
 	MaxDepth int
 
 	// IncludeStdlib includes standard library imports. Default false.
@@ -198,23 +200,40 @@ func AnalyzeRepo(ctx context.Context, input RepoAnalysisInput, deps Deps) (*Repo
 
 // BuildDepGraph constructs and renders the dependency graph for a repository.
 func BuildDepGraph(ctx context.Context, input DepGraphInput) (string, error) {
-	ingestResult, err := ingest.IngestRepo(ctx, ingest.IngestOpts{
+	// The whole repository is listed even with a focus: an import that leaves
+	// the focus has to resolve, and depth has to have somewhere to go.
+	opts := ingest.IngestOpts{
 		Root:         input.Root,
-		Focus:        input.Focus,
 		MaxFileBytes: defaultMaxFileBytes,
 		ExcludeTests: true,
-	})
+	}
+	ingestResult, err := ingest.IngestRepo(ctx, opts)
 	if err != nil {
 		return "", fmt.Errorf("ingest repo: %w", err)
 	}
+	files := ingestResult.Files
+	// The walk cap can cut focused files that a focused walk still reaches.
+	if input.Focus != "" && ingestResult.SkippedReasons["max_files"] > 0 {
+		opts.Focus = input.Focus
+		focused, err := ingest.IngestRepo(ctx, opts)
+		if err != nil {
+			return "", fmt.Errorf("ingest focus: %w", err)
+		}
+		files = mergeFiles(files, focused.Files)
+	}
 
-	parseResults := parseFilesParallel(ctx, ingestResult.Files, false, nil)
+	root := ingestResult.Root
+	resolve := localImportResolver(root, files)
+	parse := func(files []*ingest.File) importGraph {
+		results := parseFilesParallel(ctx, files, false, nil)
+		return resolve(buildImportGraph(root, results, input.IncludeStdlib))
+	}
 
-	graph := buildImportGraph(ingestResult.Root, parseResults, input.IncludeStdlib)
-	graph = resolveLocalImports(graph, ingestResult.Root, parseResults)
-
-	if input.Focus != "" {
-		graph = filterGraph(graph, input.Focus, input.MaxDepth)
+	// An empty focus matches every file: all packages are parsed in one level.
+	graph := focusedImportGraph(root, files, input.Focus, max(input.MaxDepth, 1), parse)
+	// A cancelled parse leaves files out: no graph is better than a partial one.
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 
 	format := input.Format
