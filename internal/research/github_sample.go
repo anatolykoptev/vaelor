@@ -45,7 +45,13 @@ func inspectProject(ctx context.Context, client githubSource, t githubTarget, q 
 			return p, nil
 		}
 	}
-	if meta == nil || meta.Private || !strings.EqualFold(meta.FullName, t.repo) {
+	access, _ := client.(researchClient)
+	if meta != nil && hidden(access, meta) {
+		// Say what a missing repository says.
+		p.Issue = sourceIssue(errMissing)
+		return p, nil
+	}
+	if meta == nil || !strings.EqualFold(meta.FullName, t.repo) {
 		p.Issue = "public repository identity not confirmed"
 		return p, nil
 	}
@@ -53,6 +59,7 @@ func inspectProject(ctx context.Context, client githubSource, t githubTarget, q 
 		p.Issue = "archived repository"
 		return p, nil
 	}
+	p.Private = meta.Private || meta.Visibility == "private" || meta.Visibility == "internal"
 	p.License = meta.License.SPDXID
 	p.PushedAt = meta.PushedAt
 	tree, err := client.SourceTree(ctx, t.repo, t.pin)
@@ -66,6 +73,9 @@ func inspectProject(ctx context.Context, client githubSource, t githubTarget, q 
 	}
 	p.Commit = tree.Commit
 	examples := p.scanTree(ctx, client, tree, q)
+	for i := range examples {
+		examples[i].Private = p.Private
+	}
 	return p, examples
 }
 

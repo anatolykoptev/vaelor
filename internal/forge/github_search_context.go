@@ -104,9 +104,10 @@ func (g *GitHubForge) FileAtCommit(ctx context.Context, repo, commit, filePath s
 	}
 	apiURL := fmt.Sprintf("%s/repos/%s/contents/%s?ref=%s", g.apiBase, repo, escapeContentPath(filePath), commit)
 
-	// Only the credential-free client uses the public raw host. Normal
-	// authenticated GitHub API clients keep their original contents route.
-	if g.rawBase != "" {
+	// The public raw host never receives a token, so a listed private owner
+	// is read through the API like any authenticated GitHub API client.
+	owner, _, _ := strings.Cut(repo, "/")
+	if g.rawBase != "" && !g.MayReadPrivate(owner) {
 		apiURL = g.rawBase + "/" + repo + "/" + commit + "/" + escapeContentPath(filePath)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)

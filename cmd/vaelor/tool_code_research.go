@@ -10,7 +10,6 @@ import (
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
 	"github.com/anatolykoptev/vaelor/internal/codegraph"
 	"github.com/anatolykoptev/vaelor/internal/embeddings"
-	"github.com/anatolykoptev/vaelor/internal/forge"
 	"github.com/anatolykoptev/vaelor/internal/research"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -68,7 +67,7 @@ func handleCodeResearch(
 	analyzeDeps analyze.Deps, semDeps *SemanticDeps,
 ) (*mcp.CallToolResult, error) {
 	if input.githubMode() {
-		return githubResearchResult(ctx, input, analyzeDeps, forge.NewPublicGitHub()), nil
+		return githubResearchResult(ctx, input, analyzeDeps, researchGitHub()), nil
 	}
 	if input.Repo == "" {
 		return errResult(shortMissingRepoMsg(ctx, semStore(semDeps), analyzeDeps.LocalRepoDirs)), nil
