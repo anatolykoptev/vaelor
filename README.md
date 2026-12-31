@@ -260,11 +260,11 @@ Set `LLM_API_BASE` + `LLM_API_KEY` + `LLM_MODEL` to run every tool at full capab
 
 ### Model search phrases
 
-GitHub research (`vaelor research --github-query`, or `code_research` with `github_query`) builds repository searches from the words of the description. A plain description can miss the technical term, so an optional small model can name it. It is off until both settings are present, and it does not use the `LLM_*` settings. Any OpenAI-compatible server works, for example a local Ollama:
+GitHub research (`vaelor research --github-query`, or `code_research` with `github_query`) builds repository searches from the words of the description. A plain description can miss the technical term, so an optional small model can name it. It is off until both settings are present, and it does not use the `LLM_*` settings. Any OpenAI-compatible server can serve it:
 
 ```bash
-export RESEARCH_LLM_BASE=http://127.0.0.1:11434/v1
-export RESEARCH_LLM_MODEL=qwen3:1.7b
+export RESEARCH_LLM_BASE=http://127.0.0.1:8000/v1   # your server
+export RESEARCH_LLM_MODEL=your-small-model
 vaelor research --github-query "limit how many requests each client can make per minute" --github-language go
 ```
 
@@ -272,7 +272,8 @@ vaelor research --github-query "limit how many requests each client can make per
 - The existing searches run first and unchanged. At most two model phrases are added, listed in `queries` and again in `model_queries`.
 - The wait is capped at 5 seconds. A slow, unavailable or unusable model leaves the search as it was, with one warning.
 - No model is asked when `--github-repo` names the repositories.
-- Use a model with reasoning turned off. The answer is limited to 120 tokens.
+- Use a model with reasoning turned off: the answer is limited to 120 tokens, and no setting here turns reasoning off. The tested setup is LFM3-1.7B 8-bit on a local OpenAI-compatible server with thinking disabled.
+- A run can then use four repository searches instead of two, so GitHub's anonymous limit of 10 searches a minute is reached sooner.
 
 ## Architecture
 

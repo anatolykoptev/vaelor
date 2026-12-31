@@ -250,3 +250,27 @@ func TestStuckModelIsReportedAsATimeout(t *testing.T) {
 		t.Fatalf("phrases = %v, warning = %q", phrases, warning)
 	}
 }
+
+// A reasoning model can spend the whole token budget and answer 200 with no
+// content. That is an unusable answer, not an unavailable model.
+func TestEmptyModelAnswerIsUnusableNotUnavailable(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":""},"finish_reason":"length"}]}`)
+	}))
+	defer srv.Close()
+	_, warning := askPhrases(t.Context(), NewPhraseSource(srv.URL, "", "small"), "public")()
+	if warning != "model search phrases skipped: the answer was unusable (empty, check that model reasoning is off)" {
+		t.Fatalf("warning = %q", warning)
+	}
+}
+
+func TestModelRequestHasAFiveSecondCeiling(t *testing.T) {
+	t.Parallel()
+	askPhrases(t.Context(), func(ctx context.Context, _ string) (string, error) {
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 5*time.Second {
+			t.Errorf("model request deadline = %v, set %v", time.Until(deadline), ok)
+		}
+		return `["ok"]`, nil
+	}, "public")()
+}
