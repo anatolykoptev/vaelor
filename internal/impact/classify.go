@@ -2,6 +2,7 @@ package impact
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"path/filepath"
 	"slices"
@@ -19,31 +20,17 @@ import (
 // Kinds of a listed match, strongest first.
 const (
 	kindCode     = "code"     // a call or a value
-	kindString   = "string"   // a literal that is exactly the name
 	kindUnparsed = "unparsed" // no syntax tree to judge it by
+	kindString   = "string"   // the name in a literal without spaces
+	kindImport   = "import"   // an import, use or re-export line
 )
 
-// Reasons a match is left out: the syntax proves it is not a reference.
-const (
-	dropComment    = "comment"
-	dropProse      = "prose"
-	dropString     = "string"
-	dropSubstring  = "substring"
-	dropDefinition = "definition"
-	dropImport     = "import"
-)
-
-// Larger files and minified lines are not parsed.
-const (
+const ( // larger files and minified lines are not parsed
 	maxParseFileBytes = 1 << 20
 	maxParseLineBytes = 5000
 )
 
-var (
-	proseExts = []string{".md", ".mdx", ".rst", ".txt", ".adoc"}
-	// Template files are not valid input for the grammar their handler names.
-	templateExts = []string{".astro", ".svelte", ".vue", ".html"}
-)
+var proseExts, templateExts = []string{".md", ".rst", ".txt", ".adoc"}, []string{".astro", ".svelte", ".vue", ".html"}
 
 type sourceFile struct {
 	src   []byte
@@ -91,13 +78,17 @@ func (c *classifier) load(path string) *sourceFile {
 	p := sitter.NewParser()
 	defer p.Close()
 	p.SetLanguage(h.Capabilities().SitterLanguage)
-	if tree, err := p.ParseCtx(c.ctx, nil, data); err == nil {
+	// A tree with errors proves nothing about any line.
+	if tree, err := p.ParseCtx(c.ctx, nil, data); err == nil && !tree.RootNode().HasError() {
 		f.tree = tree
+	} else if tree != nil {
+		tree.Close()
 	}
 	return f
 }
 
-// classify returns the kind of a match, or the reason to drop it.
+// classify returns the kind of a match, or why its syntax proves it is no
+// reference.
 func (c *classifier) classify(path string, m oxcodes.SearchMatch) (kind, reason string) {
 	f := c.load(path)
 	line := []byte(m.Text)
@@ -107,9 +98,9 @@ func (c *classifier) classify(path string, m oxcodes.SearchMatch) (kind, reason 
 	columns := wordColumns(line, c.target.Name)
 	switch {
 	case len(columns) == 0:
-		return "", dropSubstring
-	case slices.Contains(proseExts, filepath.Ext(path)):
-		return "", dropProse
+		return "", "substring"
+	case slices.Contains(proseExts, filepath.Ext(path)) && filepath.Base(path) != "CMakeLists.txt":
+		return "", "prose"
 	case f.tree == nil:
 		return kindUnparsed, ""
 	}
@@ -122,13 +113,10 @@ func (c *classifier) classify(path string, m oxcodes.SearchMatch) (kind, reason 
 			return kindUnparsed, ""
 		}
 		k, why := c.grade(f, path, node)
-		if k == kindCode {
-			return k, ""
-		}
-		if k != "" {
+		if kindConfidence[k] > kindConfidence[kind] {
 			kind = k
 		}
-		reason = why
+		reason = cmp.Or(why, reason)
 	}
 	if kind != "" {
 		return kind, ""
@@ -139,65 +127,72 @@ func (c *classifier) classify(path string, m oxcodes.SearchMatch) (kind, reason 
 // grade weighs one occurrence by the syntax around it.
 func (c *classifier) grade(f *sourceFile, path string, node *sitter.Node) (kind, reason string) {
 	var str, child *sitter.Node
-	code := false
+	code, imported := false, false
 	for n := node; n != nil; child, n = n, n.Parent() {
 		t := n.Type()
 		switch {
 		case strings.Contains(t, "comment"):
-			return "", dropComment
-		// An alias or a re-export keeps the target reachable under this file.
-		case t == "aliased_import", t == "export_specifier", t == "use_as_clause",
-			t == "import_specifier" && n.ChildByFieldName("alias") != nil:
-			return kindCode, ""
-		case strings.Contains(t, "import") && t != "import", t == "use_declaration", t == "using_directive":
-			if filepath.Base(path) == "__init__.py" || strings.HasPrefix(n.Content(f.src), "pub ") {
+			if strings.HasPrefix(n.Content(f.src), "//go:linkname") {
 				return kindCode, ""
 			}
-			return "", dropImport
+			return "", "comment"
+		case strings.Contains(t, "import") && t != "import", strings.Contains(t, "use_declaration"),
+			strings.HasPrefix(t, "using_"), t == "export_specifier":
+			imported = true
 		case strings.Contains(t, "interpolat"), strings.Contains(t, "substitution"):
 			code = code || str == nil
-		case strings.Contains(t, "string") && t != "predefined_type", t == "jsx_text", t == "heredoc_body":
+		// The innermost literal around the name decides.
+		case str == nil && !code && isLiteral(t):
 			// PHP puts an embedded expression straight under the string.
-			if str == nil && child != nil && child.IsNamed() && !isStringText(child.Type()) {
+			if child != nil && child.IsNamed() && !isStringPart(child.Type()) {
 				code = true
-			}
-			if !code {
+			} else {
 				str = n
 			}
 		}
 	}
-	if str != nil {
-		text := strings.TrimLeft(str.Content(f.src), "rRbBuUfF@$#:")
-		if strings.Trim(text, "\"'`") == c.target.Name {
-			return kindString, ""
-		}
-		return "", dropString
-	}
-	if path == c.target.File && c.declaresTarget(node) {
-		return "", dropDefinition
+	switch {
+	case imported:
+		return kindImport, ""
+	case str != nil && strings.ContainsFunc(str.Content(f.src), unicode.IsSpace):
+		return "", "string"
+	case str != nil:
+		return kindString, ""
+	case path == c.target.File && c.declaresTarget(node):
+		return "", "definition"
 	}
 	return kindCode, ""
 }
 
-// declaresTarget reports whether node is the name in the target's declaration.
+func isStringPart(nodeType string) bool {
+	return slices.ContainsFunc([]string{"content", "fragment", "value", "text", "escape"},
+		func(part string) bool { return strings.Contains(nodeType, part) })
+}
+
+func isLiteral(nodeType string) bool {
+	if nodeType == "jsx_text" || nodeType == "heredoc_body" {
+		return true
+	}
+	return strings.Contains(nodeType, "string") && nodeType != "predefined_type" && !isStringPart(nodeType)
+}
+
+// declaresTarget tells the declaration's name from a recursive use of it.
 func (c *classifier) declaresTarget(node *sitter.Node) bool {
-	row := node.StartPoint().Row + 1
-	p := node.Parent()
+	row, p := node.StartPoint().Row+1, node.Parent()
 	if p == nil || row < c.target.StartLine || row > max(c.target.EndLine, c.target.StartLine) {
 		return false
 	}
-	for _, field := range []string{"name", "declarator"} {
-		if n := p.ChildByFieldName(field); n != nil && n.StartByte() == node.StartByte() {
-			return !strings.Contains(p.Type(), "call") && !strings.Contains(p.Type(), "invocation")
-		}
-	}
 	// Kotlin names a function without a field.
-	return p.Type() == "function_declaration" && row == c.target.StartLine
-}
-
-func isStringText(nodeType string) bool {
-	return slices.ContainsFunc([]string{"content", "fragment", "text", "escape", "string"},
-		func(part string) bool { return strings.Contains(nodeType, part) })
+	if p.Type() == "function_declaration" && row == c.target.StartLine {
+		return true
+	}
+	named := slices.ContainsFunc([]string{"name", "declarator"}, func(field string) bool {
+		n := p.ChildByFieldName(field)
+		return n != nil && n.StartByte() == node.StartByte()
+	})
+	return named && !strings.Contains(p.Type(), "invocation") && slices.ContainsFunc(
+		[]string{"declaration", "definition", "declarator", "item", "spec", "method"},
+		func(part string) bool { return strings.Contains(p.Type(), part) })
 }
 
 // wordColumns returns the byte offsets where name stands as a whole word.

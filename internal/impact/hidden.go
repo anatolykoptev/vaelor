@@ -62,7 +62,7 @@ type HiddenCaller struct {
 	File       string  `json:"file"`
 	Line       int     `json:"line"`
 	Text       string  `json:"text"`
-	Kind       string  `json:"kind"`       // code, string or unparsed
+	Kind       string  `json:"kind"`       // code, unparsed, string or import
 	Confidence float64 `json:"confidence"` // by kind, higher when one declaration has the name
 
 	near int // how close the file is to the target's
@@ -71,13 +71,11 @@ type HiddenCaller struct {
 // FindHiddenCallers searches for uses of target that the call graph might have
 // missed (callbacks, registration tables, dispatch by name). A match is left
 // out only when its syntax proves it is no reference; dropped counts those by
-// reason. No receiver or type is guessed. truncated reports that only part of
-// the matches was examined.
+// reason. truncated reports that only part of the matches was examined.
 func FindHiddenCallers(ctx context.Context, client *oxcodes.Client, root string, target *parser.Symbol, symbols []*parser.Symbol) (hidden []HiddenCaller, dropped map[string]int, truncated bool) {
 	if client == nil || target == nil || target.Name == "" {
 		return nil, nil, false
 	}
-	// One plain search: comments, strings and code are told apart here.
 	found, err := client.Search(ctx, oxcodes.SearchInput{
 		Root:          root,
 		Pattern:       wordPattern(target.Name),
@@ -113,7 +111,7 @@ func FindHiddenCallers(ctx context.Context, client *oxcodes.Client, root string,
 			dropped[reason]++
 			continue
 		}
-		h := HiddenCaller{File: m.File, Line: m.Line, Text: truncateSnippetLine(m.Text), Kind: kind,
+		h := HiddenCaller{File: m.File, Line: m.Line, Text: m.Text, Kind: kind,
 			Confidence: math.Round((kindConfidence[kind]+bonus)*10) / 10}
 		switch {
 		case path == target.File:
@@ -126,7 +124,8 @@ func FindHiddenCallers(ctx context.Context, client *oxcodes.Client, root string,
 	return hidden, dropped, found.Truncated
 }
 
-var kindConfidence = map[string]float64{kindCode: 0.6, kindString: 0.4, kindUnparsed: 0.2}
+// The confidence of a kind also orders the list.
+var kindConfidence = map[string]float64{kindCode: 0.6, kindUnparsed: 0.5, kindString: 0.4, kindImport: 0.2}
 
 // wordPattern matches name as a whole word. \b only works next to a word
 // character, so a name such as Ruby's save! keeps that end open.
@@ -141,16 +140,20 @@ func wordPattern(name string) string {
 	return p
 }
 
-// rankHidden orders candidates by closeness to the target, then by kind, and
+// rankHidden orders candidates by kind, then by closeness to the target, and
 // keeps the first maxHiddenCallers. totals counts all of them by kind.
 func rankHidden(hidden []HiddenCaller) (listed []HiddenCaller, totals map[string]int) {
 	slices.SortFunc(hidden, func(a, b HiddenCaller) int {
-		return cmp.Or(cmp.Compare(b.near, a.near), cmp.Compare(kindConfidence[b.Kind], kindConfidence[a.Kind]),
+		return cmp.Or(cmp.Compare(kindConfidence[b.Kind], kindConfidence[a.Kind]), cmp.Compare(b.near, a.near),
 			cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line))
 	})
 	totals = make(map[string]int)
 	for _, h := range hidden {
 		totals[h.Kind]++
 	}
-	return hidden[:min(len(hidden), maxHiddenCallers)], totals
+	listed = hidden[:min(len(hidden), maxHiddenCallers)]
+	for i := range listed {
+		listed[i].Text = truncateSnippetLine(listed[i].Text)
+	}
+	return listed, totals
 }

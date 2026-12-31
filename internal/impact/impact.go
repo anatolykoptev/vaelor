@@ -25,8 +25,7 @@ type Options struct {
 	MaxDepth int
 	OxCodes  *oxcodes.Client // optional: enables hidden caller search
 	Root     string          // required when OxCodes is set
-	// Language is set by callers but not read: the text search spans all files
-	// and each match is judged by its own file's syntax.
+	// Language is set by callers but not read: the search spans all files.
 	Language string
 	Refs     graphx.CrossRefs // optional: enables TESTED_BY edge lookup
 	Repo     string           // required when Refs is set (repo key for graph queries)
@@ -69,7 +68,8 @@ type Result struct {
 	HiddenCallers     []HiddenCaller   `json:"hidden_callers,omitempty"`
 	// HiddenDropped counts the text matches left out of HiddenCallers, by reason.
 	HiddenDropped map[string]int `json:"hidden_dropped,omitempty"`
-	// HiddenTotals counts every candidate by kind, listed or not.
+	// HiddenFound counts every candidate, listed or not; HiddenTotals by kind.
+	HiddenFound  int            `json:"hidden_found,omitempty"`
 	HiddenTotals map[string]int `json:"hidden_totals,omitempty"`
 	// HiddenTruncated means only part of the text matches was examined.
 	HiddenTruncated    bool     `json:"hidden_truncated,omitempty"`
@@ -137,6 +137,7 @@ func Analyze(ctx context.Context, cg *callgraph.CallGraph, symbolName string, op
 		if n := found - len(hidden); n > 0 {
 			dropped["already_listed"] += n
 		}
+		result.HiddenFound = len(hidden)
 		result.HiddenCallers, result.HiddenTotals = rankHidden(hidden)
 		result.HiddenDropped, result.HiddenTruncated = dropped, truncated
 	}

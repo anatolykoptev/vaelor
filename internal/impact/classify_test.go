@@ -64,8 +64,8 @@ func TestAnalyze_HiddenCallerSyntax(t *testing.T) {
         """Transcribe: call transcribe on the file."""  # drop:string
         return self.transcribe(path)  # keep:code
 `,
-			"use.py": `from stt import transcribe  # drop:import
-from stt import transcribe as t  # keep:code
+			"use.py": `from stt import transcribe  # keep:import
+from stt import transcribe as t  # keep:import
 # transcribe the audio        # drop:comment
 log("failed to transcribe")  # drop:string
 benchmark_transcribe = None  # drop:substring
@@ -76,9 +76,10 @@ table = {"transcribe": main}  # keep:string
 getattr(engine, 'transcribe')  # keep:string
 print(f"{engine.transcribe('a')}")  # keep:code
 `,
-			"pkg/__init__.py": "from .stt import transcribe  # keep:code\n",
+			"pkg/__init__.py": "from .stt import transcribe  # keep:import\n",
 			"README.md":       "Call \"transcribe\" to start. <!-- drop:prose -->\n",
-			"doc.mdx":         "`transcribe()` starts it. <!-- drop:prose -->\n",
+			"doc.mdx":         "`transcribe()` starts it. <!-- keep:unparsed -->\n",
+			"CMakeLists.txt":  "add_test(transcribe) # keep:unparsed\n",
 			"jobs.yaml":       "handler: transcribe  # keep:unparsed\n",
 		}},
 		{"rust generic impl", "helper", 3, "a.rs", map[string]string{
@@ -91,9 +92,9 @@ impl<T> Foo<T> {
     }
 }
 `,
-			"m.rs": `use crate::a::helper; // drop:import
-use crate::a::helper as h; // keep:code
-pub use crate::a::helper; // keep:code
+			"m.rs": `use crate::a::helper; // keep:import
+use crate::a::helper as h; // keep:import
+pub use crate::a::helper; // keep:import
 `,
 		}},
 		{"go field named like a type and method value", "Save", 3, "pg.go", map[string]string{
@@ -162,16 +163,93 @@ class F {
 `}},
 		{"typescript aliases and re-exports", "helper", 1, "u.ts", map[string]string{
 			"u.ts": "export function helper() {} // drop:definition\n",
-			"b.ts": `export { helper } from './u'; // keep:code
-export { helper as h2 } from './u'; // keep:code
-import { helper as h } from './u'; // keep:code
-import { helper } from './u'; // drop:import
+			"b.ts": `export { helper } from './u'; // keep:import
+export { helper as h2 } from './u'; // keep:import
+import { helper as h } from './u'; // keep:import
+import { helper } from './u'; // keep:import
 const t = ` + "`${helper()}`" + `; // keep:code
 `,
 		}},
 		{"cgo", "c_add", 1, "a.c", map[string]string{
 			"a.c":  "int c_add(int a) { return a; } // drop:definition\n",
 			"m.go": "package a\n\nfunc x() { C.c_add(1) } // keep:code\n",
+		}},
+		{"jsx in a js file with a tree error", "helper", 1, "u.js", map[string]string{
+			"u.js": `function helper() {} // drop:definition
+`,
+			"a.js": `const a = <p>
+  Don't stop {helper()} now // keep:unparsed
+</p>;
+`,
+			"b.js": `const b = <p>It's {helper('x')} isn't it</p>; // keep:unparsed
+`,
+			"c.js": `const c = <p>
+  see http://x.y {helper()} // keep:unparsed
+</p>;
+`,
+		}},
+		{"imports of every shape", "helper", 1, "u.ts", map[string]string{
+			"u.ts": `export function helper() {} // drop:definition
+`,
+			"a.rs": `pub(crate) use inner::helper; // keep:import
+`,
+			"n.ts": `export import h = NS.helper; // keep:import
+`,
+			"t.php": `<?php
+class F {
+  use T, U { T::helper insteadof U; } // keep:import
+}
+`,
+		}},
+		{"innermost literal decides", "helper", 1, "u.ts", map[string]string{
+			"u.ts": `export function helper() {} // drop:definition
+`,
+			"a.ts": `const a = ` + "`${obj[\"helper\"]()}`" + `; // keep:string
+const b = ` + "`${call('helper')}`" + `; // keep:string
+const c = "app.mod.helper"; // keep:string
+const d = "crate::d::helper"; // keep:string
+const e = "helper the rest"; // drop:string
+`,
+			"a.py": `x = f"{getattr(self, 'helper')()}"  # keep:string
+`,
+			"a.php": `<?php
+$x = "a {$this->m['helper']}"; // keep:string
+`,
+			"a.rb": `a = %w[helper] # keep:string
+b = %w[create helper] # keep:string
+`,
+		}},
+		{"linkname comment", "helper", 3, "a.go", map[string]string{
+			"a.go": `package a
+
+func helper() {} // drop:definition
+
+//go:linkname other a.helper
+var x int
+`,
+		}},
+		{"recursion in a jsx component", "Tree", 1, "t.tsx", map[string]string{
+			"t.tsx": `function Tree() { // drop:definition
+  return <div><Tree/></div>; // keep:code
+}
+`,
+		}},
+		{"recursion in csharp", "Helper", 2, "F.cs", map[string]string{
+			"F.cs": `class F {
+  void Helper() { // drop:definition
+    this.Helper(); // keep:code
+  }
+}
+`,
+		}},
+		{"recursion in rust", "helper", 3, "a.rs", map[string]string{
+			"a.rs": `struct Foo;
+impl Foo {
+  fn helper(n: u8) { // drop:definition
+    Self::helper(n); // keep:code
+  }
+}
+`,
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -181,6 +259,9 @@ const t = ` + "`${helper()}`" + `; // keep:code
 			for file, content := range tc.files {
 				for i, line := range strings.Split(content, "\n") {
 					tag := tagRe.FindStringSubmatch(line)
+					if strings.HasPrefix(line, "//go:linkname") {
+						tag = []string{"", "keep", "code"}
+					}
 					if tag == nil {
 						continue
 					}
@@ -193,7 +274,7 @@ const t = ` + "`${helper()}`" + `; // keep:code
 				}
 			}
 
-			got := analyzeHidden(t, tc.files, parser.Symbol{Name: tc.symbol, File: tc.file, StartLine: tc.line, EndLine: tc.line}, matches)
+			got := analyzeHidden(t, tc.files, parser.Symbol{Name: tc.symbol, File: tc.file, StartLine: tc.line, EndLine: tc.line + 2}, matches)
 
 			listed := map[string]string{}
 			for _, h := range got.HiddenCallers {
@@ -219,7 +300,7 @@ func TestAnalyze_HiddenCallerRank(t *testing.T) {
 		"app/far.go":    "package app\n\nvar _ = page.render\n",
 	}
 	matches := []oxcodes.SearchMatch{
-		{File: "app/far.go", Line: 3}, {File: "lib/near.go", Line: 3}, {File: "lib/near.go", Line: 4}, {File: "lib/render.go", Line: 4},
+		{File: "app/far.go", Line: 3}, {File: "lib/imp.go", Line: 3}, {File: "lib/near.go", Line: 3}, {File: "lib/near.go", Line: 4}, {File: "lib/render.go", Line: 4},
 	}
 	for i := range maxHiddenCallers {
 		matches = append(matches, oxcodes.SearchMatch{File: "gone/z.go", Line: i + 1, Text: "render()"})
@@ -231,11 +312,11 @@ func TestAnalyze_HiddenCallerRank(t *testing.T) {
 	for _, h := range got.HiddenCallers[:4] {
 		head = append(head, fmt.Sprintf("%s:%d %.1f", h.File, h.Line, h.Confidence))
 	}
-	want := []string{"lib/render.go:4 0.9", "lib/near.go:4 0.9", "lib/near.go:3 0.7", "app/far.go:3 0.9"}
+	want := []string{"lib/render.go:4 0.9", "lib/near.go:4 0.9", "app/far.go:3 0.9", "gone/z.go:1 0.8"}
 	if !slices.Equal(head, want) {
 		t.Errorf("head = %q, want %q", head, want)
 	}
-	totals := map[string]int{"code": 3, "string": 1, "unparsed": maxHiddenCallers}
+	totals := map[string]int{"import": 1, "code": 3, "string": 1, "unparsed": maxHiddenCallers}
 	if len(got.HiddenCallers) != maxHiddenCallers || !maps.Equal(got.HiddenTotals, totals) {
 		t.Errorf("listed = %d totals = %v, want %d %v", len(got.HiddenCallers), got.HiddenTotals, maxHiddenCallers, totals)
 	}
@@ -272,5 +353,30 @@ func TestHiddenCallerWorkIsBounded(t *testing.T) {
 	hidden, _, truncated := FindHiddenCallers(ctx, oxcodes.NewClient(srv.URL), root, &parser.Symbol{Name: "get", File: path}, nil)
 	if len(hidden) != 0 {
 		t.Errorf("listed %d after cancel (truncated=%v)", len(hidden), truncated)
+	}
+}
+
+// The pattern is what keeps substrings out of the search, and dropping a
+// confirmed edge reads the whole line, not the 300 bytes that are shown.
+func TestAnalyze_HiddenCallerPatternAndLongLine(t *testing.T) {
+	t.Parallel()
+	long := "render(1); " + strings.Repeat(" ", maxSnippetLineChars) + "hook(render)"
+	for name, pattern := range map[string]string{"render": `\brender\b`, "save!": `\bsave!`} {
+		var sent oxcodes.SearchInput
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewDecoder(r.Body).Decode(&sent)
+			_ = json.NewEncoder(w).Encode(oxcodes.SearchResponse{Matches: []oxcodes.SearchMatch{{File: "page.go", Line: 2, Text: long}}})
+		}))
+		target := &parser.Symbol{Name: name, File: "/repo/render.go"}
+		caller := &parser.Symbol{Name: "page", File: "/repo/page.go"}
+		cg := &callgraph.CallGraph{Symbols: []*parser.Symbol{target}, Edges: []callgraph.CallEdge{{Caller: caller, Callee: target, Line: 2}}}
+		got := Analyze(context.Background(), cg, name, Options{Target: target, OxCodes: oxcodes.NewClient(srv.URL), Root: "/repo"})
+		srv.Close()
+		if sent.Pattern != pattern || !sent.IsRegex {
+			t.Errorf("pattern = %q regex = %v, want %q", sent.Pattern, sent.IsRegex, pattern)
+		}
+		if name == "render" && (len(got.HiddenCallers) != 1 || len(got.HiddenCallers[0].Text) > maxSnippetLineChars+len("…")) {
+			t.Errorf("hidden = %+v, want the line kept for its callback mention and cut for display", got.HiddenCallers)
+		}
 	}
 }
