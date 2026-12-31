@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
-	"github.com/anatolykoptev/vaelor/internal/compare"
 	"github.com/anatolykoptev/vaelor/internal/oxcodes"
 )
 
@@ -40,7 +39,7 @@ func (f *healthOxFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if language != "go" && language != "python" {
-		http.Error(w, "unsupported language: "+language, http.StatusInternalServerError)
+		http.Error(w, "unsupported language: "+language, http.StatusBadRequest)
 		return
 	}
 	if in["scope"] == f.failScope {
@@ -68,12 +67,18 @@ func oxHealthReport(t *testing.T, fake *healthOxFake, file string, args map[stri
 	t.Helper()
 	srv := httptest.NewServer(fake)
 	t.Cleanup(srv.Close)
+	return oxHealthReportAt(t, srv.URL, file, args)
+}
+
+// oxHealthReportAt is oxHealthReport against the ox-codes at url.
+func oxHealthReportAt(t *testing.T, url, file string, args map[string]any) string {
+	t.Helper()
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, file), []byte("package main\n\nfunc main() {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	args["repo"] = root
-	res := callCodeHealthWith(t, analyze.Deps{OxCodes: oxcodes.NewClient(srv.URL)}, args)
+	res := callCodeHealthWith(t, analyze.Deps{OxCodes: oxcodes.NewClient(url)}, args)
 	text := textContentOf(t, res)
 	if res.IsError {
 		t.Fatalf("unexpected error result: %s", text)
@@ -103,7 +108,7 @@ func TestCodeHealth_OxChecksKeepExplicitLanguage(t *testing.T) {
 	// No file matches the filter, so only the argument can supply the language.
 	for language, want := range map[string]string{
 		"python": `<oxChecks todoCount="2" unhandledErrors="3" magicNumbers="4"></oxChecks>`,
-		"cobol":  `<oxChecks><notRun check="todoCount">oxcodes: HTTP 500: unsupported language: cobol</notRun>`,
+		"cobol":  `<oxChecks><notRun check="todoCount">unsupported language</notRun>`,
 	} {
 		t.Run(language, func(t *testing.T) {
 			fake := &healthOxFake{}
@@ -120,53 +125,36 @@ func TestCodeHealth_OxCheckFailureIsNamed(t *testing.T) {
 	text := oxHealthReport(t, &healthOxFake{failScope: "comments"}, "main.go", map[string]any{})
 	wantContains(t, text,
 		`<oxChecks unhandledErrors="3" magicNumbers="4">`,
-		`<notRun check="todoCount">oxcodes: HTTP 500: scope exploded</notRun>`)
+		`<notRun check="todoCount">ox-codes returned HTTP 500</notRun>`)
 }
 
 func TestCodeHealth_OxChecksWithoutDetectableLanguage(t *testing.T) {
 	fake := &healthOxFake{}
 	text := oxHealthReport(t, fake, "notes.txt", map[string]any{})
 	wantContains(t, text,
-		`<oxChecks><notRun check="todoCount">no language given and none detected</notRun>`,
+		`<oxChecks><notRun check="todoCount">no language detected</notRun>`,
 		`<notRun check="unhandledErrors">`, `<notRun check="magicNumbers">`)
 	if got := fake.seen(); len(got) != 0 {
 		t.Errorf("ox-codes must not be called without a language, got %q", got)
 	}
 }
 
-func TestCodeHealth_SARIFNamesChecksNotRun(t *testing.T) {
-	for _, tc := range []struct {
-		name, failScope string
-		want            []string
-	}{
-		{name: "all ran"},
-		{name: "one failed", failScope: "comments", want: []string{
-			"Check todoCount did not run: oxcodes: HTTP 500: scope exploded",
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			text := oxHealthReport(t, &healthOxFake{failScope: tc.failScope}, "main.go",
-				map[string]any{"format": healthFormatSARIF})
-			var report compare.SARIFReport
-			// The tool appends a provenance footer after the JSON document.
-			if err := json.NewDecoder(strings.NewReader(text)).Decode(&report); err != nil {
-				t.Fatalf("decode SARIF: %v\n%s", err, text)
-			}
-			var got []string
-			for _, r := range report.Runs[0].Results {
-				if r.RuleID == "code-health/check-not-run" {
-					got = append(got, r.Message.Text)
-				}
-			}
-			if !slices.Equal(got, tc.want) {
-				t.Errorf("not-run results = %q, want %q", got, tc.want)
-			}
-			declared := slices.ContainsFunc(report.Runs[0].Tool.Driver.Rules, func(r compare.SARIFRule) bool {
-				return r.ID == "code-health/check-not-run"
-			})
-			if declared != (tc.want != nil) {
-				t.Errorf("rule declared = %v with results %q", declared, got)
-			}
-		})
+// The report must not echo the transport error, which carries the address.
+func TestCodeHealth_OxCheckReasonHidesAddress(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close() // nothing listens, so every request fails to connect
+	text := oxHealthReportAt(t, srv.URL, "main.go", map[string]any{})
+	wantContains(t, text, `<notRun check="todoCount">ox-codes unreachable</notRun>`)
+	if address := strings.TrimPrefix(srv.URL, "http://"); strings.Contains(text, address) {
+		t.Errorf("report leaks the ox-codes address %s:\n%s", address, text)
+	}
+}
+
+// SARIF never lists these counts, so it must not pay for the searches.
+func TestCodeHealth_SARIFRunsNoOxChecks(t *testing.T) {
+	fake := &healthOxFake{}
+	oxHealthReport(t, fake, "main.go", map[string]any{"format": healthFormatSARIF})
+	if got := fake.seen(); len(got) != 0 {
+		t.Errorf("ox-codes called %d times for a SARIF report", len(got))
 	}
 }

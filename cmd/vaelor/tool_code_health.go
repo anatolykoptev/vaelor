@@ -259,16 +259,8 @@ func computeCodeHealth(
 		metrics.Grade = compare.ComputeGrade(metrics)
 	}
 
-	// ox-codes requires a language; default to the one the report prints.
-	oxChecks := explore.RunOxCodesHealthChecks(ctx, deps.OxCodes, root, cmp.Or(input.Language, sr.snap.Language))
-
 	if input.Format == healthFormatSARIF {
 		sarifReport := compare.BuildSARIF(sr.snap.Name, metrics, nil, nil, hotspots, outliers)
-		if oxChecks != nil {
-			for _, n := range oxChecks.NotRun {
-				sarifReport.AddCheckNotRun(n.Check, n.Reason)
-			}
-		}
 		data, err := json.Marshal(sarifReport)
 		if err != nil {
 			return errResult(fmt.Sprintf("sarif marshal: %s", err)), nil
@@ -277,6 +269,8 @@ func computeCodeHealth(
 	}
 
 	recs := compare.ComputeRecommendations(metrics, outliers, 5)
+	// ox-codes requires a language; default to the one the report prints.
+	oxChecks := explore.RunOxCodesHealthChecks(ctx, deps.OxCodes, root, cmp.Or(input.Language, sr.snap.Language))
 
 	resp := buildHealthXML(sr.snap.Name, sr.snap.Language, metrics, metrics.Score, hotspots, relStats, recs, fr.fr, fr.vr, oxChecks, archMetrics, sr.snap.Partial)
 

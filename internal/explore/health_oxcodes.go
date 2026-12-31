@@ -3,8 +3,13 @@ package explore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
+	"strings"
 
+	"github.com/anatolykoptev/vaelor/internal/httputil"
 	"github.com/anatolykoptev/vaelor/internal/oxcodes"
 )
 
@@ -20,7 +25,7 @@ const (
 	CheckMagicNumbers    = "magicNumbers"
 )
 
-var errNoLanguage = errors.New("no language given and none detected")
+var errNoLanguage = errors.New("no language detected")
 
 // OxCodesHealthChecks holds additional quality indicators from ox-codes scoped search.
 type OxCodesHealthChecks struct {
@@ -74,11 +79,36 @@ func RunOxCodesHealthChecks(ctx context.Context, client *oxcodes.Client, root, l
 		}
 		if err != nil {
 			slog.Warn("health: ox-codes check did not run", "check", p.check, "err", err)
-			checks.NotRun = append(checks.NotRun, OxCodesCheckNotRun{Check: p.check, Reason: err.Error()})
+			checks.NotRun = append(checks.NotRun, OxCodesCheckNotRun{Check: p.check, Reason: notRunReason(err)})
 			continue
 		}
 		*p.count = result.TotalMatches
 	}
 
 	return checks
+}
+
+// notRunReason says why a check did not run without echoing err, which can carry
+// addresses, socket paths and server text. The full error goes to the log.
+func notRunReason(err error) string {
+	var status *httputil.StatusError
+	var netErr net.Error
+	switch {
+	case errors.Is(err, errNoLanguage):
+		return errNoLanguage.Error()
+	case errors.As(err, &status):
+		// ox-codes answers 400 with this prefix for a language it cannot parse.
+		if status.Code == http.StatusBadRequest && strings.HasPrefix(status.Body, "unsupported language:") {
+			return "unsupported language"
+		}
+		return fmt.Sprintf("ox-codes returned HTTP %d", status.Code)
+	case errors.Is(err, context.Canceled):
+		return "request cancelled"
+	case errors.As(err, &netErr) && netErr.Timeout():
+		return "ox-codes timed out"
+	case errors.As(err, &netErr):
+		return "ox-codes unreachable"
+	default:
+		return "ox-codes request failed"
+	}
 }
