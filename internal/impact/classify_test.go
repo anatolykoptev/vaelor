@@ -174,18 +174,20 @@ const t = ` + "`${helper()}`" + `; // keep:code
 			"a.c":  "int c_add(int a) { return a; } // drop:definition\n",
 			"m.go": "package a\n\nfunc x() { C.c_add(1) } // keep:code\n",
 		}},
-		{"jsx in a js file with a tree error", "helper", 1, "u.js", map[string]string{
+		{"jsx in a js file, and a js file with a tree error", "helper", 1, "u.js", map[string]string{
 			"u.js": `function helper() {} // drop:definition
 `,
 			"a.js": `const a = <p>
-  Don't stop {helper()} now // keep:unparsed
+  Don't stop {helper()} now // keep:code
 </p>;
 `,
-			"b.js": `const b = <p>It's {helper('x')} isn't it</p>; // keep:unparsed
+			"b.js": `const b = <p>It's {helper('x')} isn't it</p>; // keep:code
 `,
 			"c.js": `const c = <p>
-  see http://x.y {helper()} // keep:unparsed
+  see http://x.y {helper()} // keep:code
 </p>;
+`,
+			"broken.js": `const d = <p>{helper()}; // keep:unparsed
 `,
 		}},
 		{"imports of every shape", "helper", 1, "u.ts", map[string]string{
