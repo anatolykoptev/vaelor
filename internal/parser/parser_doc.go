@@ -1,6 +1,8 @@
 package parser
 
 import (
+	"bytes"
+	"slices"
 	"strings"
 
 	sitter "github.com/smacker/go-tree-sitter"
@@ -25,32 +27,24 @@ func extractDocComment(node *sitter.Node, source []byte) string {
 		}
 	}
 
-	// Collect consecutive comment siblings immediately preceding the declaration.
+	// Test each gap against the next comment, not the declaration.
+	// Stop before a trailing comment belonging to a previous statement.
 	var commentLines []string
-	prev := declNode.PrevNamedSibling()
-	for prev != nil && isCommentNode(prev) {
-		text := prev.Content(source)
-		commentLines = append([]string{text}, commentLines...)
-		// Only include consecutive comments (no gap lines between them).
-		if prev.EndPoint().Row+1 < declNode.StartPoint().Row {
-			// Check if the gap is just blank lines before the first collected comment.
-			if len(commentLines) == 1 {
-				commentLines = nil
-			}
+	nextRow := declNode.StartPoint().Row
+	for prev := declNode.PrevNamedSibling(); prev != nil && isCommentNode(prev); prev = prev.PrevNamedSibling() {
+		if prev.EndPoint().Row+1 < nextRow {
 			break
 		}
-		prev = prev.PrevNamedSibling()
+		start := prev.StartByte()
+		point := prev.StartPoint()
+		if len(bytes.TrimSpace(source[start-point.Column:start])) != 0 {
+			break
+		}
+		commentLines = append(commentLines, stripCommentMarker(prev.Content(source)))
+		nextRow = point.Row
 	}
-
-	if len(commentLines) == 0 {
-		return ""
-	}
-
-	cleaned := make([]string, 0, len(commentLines))
-	for _, line := range commentLines {
-		cleaned = append(cleaned, stripCommentMarker(line))
-	}
-	return strings.Join(cleaned, "\n")
+	slices.Reverse(commentLines)
+	return strings.Join(commentLines, "\n")
 }
 
 // stripCommentMarker removes leading comment syntax (// /* # ) from a single line.

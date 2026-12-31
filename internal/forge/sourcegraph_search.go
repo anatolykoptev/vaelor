@@ -144,6 +144,7 @@ func (g *GitHubForge) searchCodeSourcegraph(ctx context.Context, query string, r
 		return CodeSearchResult{}, err
 	}
 	result.Query = q
+	result.normalizeTotal()
 	return result, nil
 }
 
@@ -177,7 +178,9 @@ func (s *SourcegraphClient) collectSourcegraphResults(ctx context.Context, q str
 			break
 		}
 	}
+	// The stream emits a bounded sample, not an authoritative result count.
 	result.Total = len(result.Results)
+	result.TotalKnown = false
 	return result, nil
 }
 

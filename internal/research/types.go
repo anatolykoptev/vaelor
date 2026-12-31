@@ -33,10 +33,20 @@ type SymbolSearcher interface {
 	SearchBySymbolName(ctx context.Context, repoKey string, keywords []string, language string, limit int) ([]embeddings.SearchResult, error)
 }
 
+// LocalReadLimits contains only the process's numeric local read limits.
+// Public comparison never needs configured forge, model or authentication clients.
+type LocalReadLimits struct {
+	MaxFileBytes int64
+	MaxRepoBytes int64
+}
+
 // Input holds parameters for a code-research request.
 type Input struct {
 	// Root is the local path to the (already-cloned) repository.
 	Root string
+
+	// LocalReadLimits applies to the isolated static comparison. Zero uses its defaults.
+	LocalReadLimits LocalReadLimits
 
 	// Query is the natural-language or keyword query.
 	Query string
@@ -75,6 +85,19 @@ type Input struct {
 	// IncludeCallGraph; without a graph only direct matches are returned and
 	// Result.Warnings says so.
 	FindReuse bool
+
+	// StaticCalls, with FindReuse, resolves callers from the call sites of the
+	// request's own parse. It replaces Deps.BuildCallGraph: no second parse, no
+	// type information, no background work. Result.Warnings states the limits.
+	StaticCalls bool
+
+	// Local comparisons need literal declarations before ranking and
+	// cite calls only. General reuse also finds callbacks.
+	localComparison bool
+
+	// Only the public comparison may complete local terms from direct calls.
+	// History selectors and ordinary reuse queries keep their own semantics.
+	githubComparison bool
 
 	// FromFile is an optional, in-scope source path for dependency hints.
 	FromFile string

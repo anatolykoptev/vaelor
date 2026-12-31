@@ -67,7 +67,7 @@ func virtualToOriginal(lineMap []uint32, virtualLine uint32) uint32 {
 //
 // base.Parse is called directly (not handler.Parse) to avoid re-entering a
 // preprocessor handler's Parse and to side-step init-ordering constraints:
-// base.caps are read at call time, so they are wired even when base's handler
+// base capabilities are read at call time, so they are wired even when its handler
 // init'd after the preprocessor handler that calls this.
 //
 // path is the ORIGINAL file path — propagated into Symbol.File.

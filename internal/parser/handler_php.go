@@ -23,16 +23,15 @@ type phpHandler struct {
 var phpLang = &phpHandler{}
 
 func init() {
-	lang := php.GetLanguage()
-	phpLang.parserBase = parserBase{
-		lang: "php",
-		caps: Capabilities{
+	phpLang.parserBase = newParserBase("php", func() Capabilities {
+		lang := php.GetLanguage()
+		return Capabilities{
 			SitterLanguage: lang,
 			TagsQuery:      mustCompileQuery(phpQueryBytes, lang, "php.scm"),
 			CallsQuery:     mustCompileQuery(phpCallsQueryBytes, lang, "php_calls.scm"),
 			MapCapture:     phpLang.MapCapture,
-		},
-	}
+		}
+	})
 	registerHandler(phpLang)
 }
 

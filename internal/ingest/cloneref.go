@@ -4,7 +4,7 @@ import (
 	"sync"
 )
 
-// Clone directories under WorkspaceDir are slug-deterministic and SHARED: the
+// Clone directories under WorkspaceDir are deterministic per (slug, ref) and SHARED: the
 // reuse cache (CloneRepo stat-hit → git fetch refresh) is intentional, and
 // several tools (code_health, code_compare, impact, find_duplicates,
 // repo_analyze) may resolve the SAME slug to the SAME on-disk dir concurrently.

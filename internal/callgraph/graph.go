@@ -69,6 +69,10 @@ type CallGraph struct {
 // BuildOpts controls how parser.CallSite entries are converted into call
 // graph edges.
 type BuildOpts struct {
+	// RequireGoReceiver suppresses same-name method guesses when reporting
+	// Go callers without a subsequent type-aware resolution pass.
+	RequireGoReceiver bool
+
 	// IncludeFieldAccess keeps heuristic argref/field-access call sites even
 	// when they don't resolve to a known function symbol. Default false —
 	// unresolved CallSite.IsArgRef entries are dropped to avoid reporting
@@ -108,6 +112,10 @@ func BuildCallGraphWithOpts(symbols []*parser.Symbol, calls []parser.CallSite, o
 		cs := &calls[i]
 		caller := findCaller(byFile[cs.File], cs.Line)
 		callee := resolveCall(cs, caller, byFile, byDir, byName, gr, py)
+		if opts.RequireGoReceiver && callee != nil && callee.Language == langGo &&
+			callee.Kind == parser.KindMethod && !gr.supportsMethod(cs, callee) {
+			callee = nil
+		}
 
 		if cs.IsArgRef {
 			if callee != nil {
@@ -201,7 +209,7 @@ func resolveCall(cs *parser.CallSite, caller *parser.Symbol, byFile, byDir, byNa
 	// Unqualified language builtins never resolve cross-package (issue
 	// #793): `len(x)` is not a call to the repo's own `len` — that edge is
 	// what gave a random set.go:len thousands of phantom callers.
-	if cs.Receiver == "" && isBuiltinCallName(parser.DetectLanguageFromPath(cs.File), name) {
+	if cs.Receiver == "" && IsBuiltinCallName(parser.DetectLanguageFromPath(cs.File), name) {
 		return nil
 	}
 
