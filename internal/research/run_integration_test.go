@@ -615,10 +615,12 @@ func TestGitHubReuseWrapperAndHomonyms(t *testing.T) {
 	if err != nil || len(r.Examples) != 2 {
 		t.Fatalf("expected both declarations: %+v %v", r, err)
 	}
-	for i, want := range []string{"TestStore", "TestCache"} {
-		x := r.Examples[i]
-		if x.Test == nil || x.Test.Symbol != want || x.Caller != nil {
-			t.Fatalf("mixed references at rank %d: %+v, test=%+v", i, x, x.Test)
+	// Do not require a name-only call to establish delegation or ranking.
+	want := map[string]string{"Cache.RemoveOldest": "TestCache", "LRU.RemoveOldest": "TestStore"}
+	for _, x := range r.Examples {
+		expect, ok := want[x.Implementation.Symbol]
+		if !ok || x.Test == nil || x.Test.Symbol != expect || x.Caller != nil {
+			t.Fatalf("mixed references: %+v, test=%+v", x, x.Test)
 		}
 	}
 }
@@ -856,11 +858,10 @@ func TestGitHubReuseSourceLeads(t *testing.T) {
 	}
 	b, err := json.Marshal(result.Examples[0])
 	var ex struct {
-		Delegate *Citation
-		Inspect  []Citation `json:"calls_to_inspect"`
+		Inspect []Citation `json:"calls_to_inspect"`
 	}
-	if err != nil || json.Unmarshal(b, &ex) != nil || ex.Delegate == nil || ex.Delegate.Symbol != "Gate.wait" || !strings.HasSuffix(ex.Delegate.URL, "/gate.go#L4") {
-		t.Fatalf("missing pinned helper behind a wrapper: %s", b)
+	if err != nil || json.Unmarshal(b, &ex) != nil || strings.Contains(string(b), `"delegate":`) {
+		t.Fatalf("name-only call must be an inspection lead, not a resolved delegation: %s", b)
 	}
 	if len(ex.Inspect) != 2 || ex.Inspect[0].Symbol != "register" || ex.Inspect[1].Symbol != "wait" ||
 		!strings.HasSuffix(ex.Inspect[1].URL, "/gate.go#L3") || ex.Inspect[0].Evidence != "external_call_name_only" {
@@ -881,6 +882,35 @@ func TestGitHubReuseSourceLeads(t *testing.T) {
 		if err != nil || strings.Contains(string(raw), `"delegate":`) {
 			t.Fatalf("unsubstantiated helper: %s", raw)
 		}
+	}
+}
+
+// A recursive call and an unrelated method with the same name do not
+// establish that one declaration delegates to the other.
+func TestGitHubReuseNoUnresolvedDelegationPenalty(t *testing.T) {
+	t.Parallel()
+	client := &sourceFixture{files: map[string]string{
+		"branch.go": "package walk\ntype Branch struct{}\nfunc (b *Branch) CountNodes(depth int) int {\n if depth <= 0 { return 1 }\n return 1 + b.CountNodes(depth - 1)\n}\ntype Metrics struct{}\nfunc (m *Metrics) CountNodes() int { return 0 }\n",
+	}}
+	r, err := GitHubReuse(t.Context(), Input{}, GitHubQuery{Query: "count nodes", Symbol: "CountNodes", Repos: []string{"demo/work"}}, client)
+	if err != nil || len(r.Examples) != 2 {
+		t.Fatalf("expected both declarations: %+v (%v)", r, err)
+	}
+	seen := false
+	for _, e := range r.Examples {
+		if e.Implementation.Symbol == "Branch.CountNodes" {
+			seen = true
+			if !slices.Contains(e.Calls, "CountNodes") || strings.Contains(e.Why, "calls another site") {
+				t.Fatalf("recursive call incorrectly attributed to another declaration: %+v", e)
+			}
+		}
+		raw, err := json.Marshal(e)
+		if err != nil || strings.Contains(string(raw), `"delegate":`) {
+			t.Fatalf("unresolved delegation in public evidence: %s", raw)
+		}
+	}
+	if !seen {
+		t.Fatal("recursive implementation missing")
 	}
 }
 

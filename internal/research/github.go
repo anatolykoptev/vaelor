@@ -83,12 +83,12 @@ type ProjectScan struct {
 // Example describes one implementation. References are syntax evidence,
 // never a claim that a test passed or exercised that code at runtime.
 type Example struct {
-	Repo           string     `json:"repo"`
-	Implementation Citation   `json:"implementation"`
-	Signature      string     `json:"signature,omitempty"`
-	Why            string     `json:"why"`
-	Calls          []string   `json:"calls,omitempty"`
-	Delegate       *Citation  `json:"delegate,omitempty"`
+	Repo           string   `json:"repo"`
+	Implementation Citation `json:"implementation"`
+	Signature      string   `json:"signature,omitempty"`
+	Why            string   `json:"why"`
+	Calls          []string `json:"calls,omitempty"`
+
 	CallsToInspect []Citation `json:"calls_to_inspect,omitempty"`
 	callSites      []parser.CallSite
 	Caller         *Citation   `json:"caller,omitempty"`

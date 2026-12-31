@@ -177,7 +177,7 @@ func (p ProjectScan) examples(query reuseQuery, direct []*reuseEntry, data *anal
 		x := Example{Repo: p.Repo, Implementation: p.cite(e.rel, s, s.StartLine, s.EndLine),
 			Why: reuseReason(e, ReuseDirect, query, 0), Signature: shortText(s.Signature, maxSignatureRunes),
 			score: e.score, namedAction: e.namedAction || e.exact, source: identity(s)}
-		x.addLeads(p, data, e, query)
+		x.addLeads(data, e, query)
 		var subjectTest bool
 		sites := sampleReferences(data, e.rel, e.sym)
 		x.oppositeAction = query.oppositeAction(s.Name, sites, x.callSites)
@@ -200,14 +200,9 @@ func (p ProjectScan) examples(query reuseQuery, direct []*reuseEntry, data *anal
 		if subjectTest {
 			x.score += weightDoc
 		}
-		// Prefer the underlying implementation when a second declaration
-		// with this name calls through to it. Keep both for inspection.
-		if slices.Contains(x.Calls, s.Name) && slices.ContainsFunc(direct, func(other *reuseEntry) bool {
-			return e != other && other.sym.Name == s.Name
-		}) {
-			x.score *= 0.5
-			x.Why += ", calls another site with the same name"
-		}
+		// A matching call name alone does not identify its target: it can be
+		// recursion, a method on another receiver, or a local callable.
+		// Keep syntax evidence without penalizing the declaration.
 		out = append(out, x)
 	}
 	return out

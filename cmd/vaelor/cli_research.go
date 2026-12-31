@@ -257,8 +257,6 @@ func trimExample(e *research.Example, singleLocal bool) bool {
 		e.Signature, e.Calls = "", nil
 	case e.Caller != nil || e.Test != nil:
 		trimExampleReference(e)
-	case e.Delegate != nil:
-		e.Delegate = nil
 	case len(e.SharedCalls) == 1:
 		e.SharedCalls = nil
 	case singleLocal && e.CompareWith != "":

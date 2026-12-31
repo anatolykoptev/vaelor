@@ -40,8 +40,6 @@ func (e *Example) inspectPublic(r *GitHubReport, query reuseQuery) {
 	switch {
 	case e.Test != nil:
 		e.NextCheck = "Read the assertion in " + e.Test.Symbol + " and trace it to " + e.Implementation.Symbol + "."
-	case e.Delegate != nil:
-		e.NextCheck = "Follow the call from " + e.Implementation.Symbol + " to " + e.Delegate.Symbol + "."
 	case e.RelatedTest != nil:
 		e.NextCheck = "Check whether " + e.RelatedTest.Symbol + " exercises " + e.Implementation.Symbol + "."
 	default:
@@ -78,9 +76,6 @@ func (e *Example) compare(r *GitHubReport) float64 {
 	e.compareCalls(target)
 	e.CompareWith = target.Location()
 	e.NextCheck = e.localCheck(target)
-	if e.Delegate != nil {
-		e.NextCheck = "Inspect " + e.Delegate.Symbol + " behind " + e.Implementation.Symbol + ". " + e.NextCheck
-	}
 	return link.publicBonus()
 }
 

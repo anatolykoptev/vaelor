@@ -122,7 +122,7 @@ func DirectCallSites(symbols []*parser.Symbol, calls []parser.CallSite, s *parse
 	return sites
 }
 
-func (e *Example) addLeads(p ProjectScan, data *analyze.ResearchData, entry *reuseEntry, query reuseQuery) {
+func (e *Example) addLeads(data *analyze.ResearchData, entry *reuseEntry, query reuseQuery) {
 	calls := directSites(data, entry.rel, entry.sym)
 	// Keep the source outline short without limiting the evidence used
 	// for ranking, local comparisons and revision-specific citations.
@@ -139,7 +139,6 @@ func (e *Example) addLeads(p ProjectScan, data *analyze.ResearchData, entry *reu
 		e.callSites = append(e.callSites, c)
 	}
 	e.callSites = append(e.callSites, other...)
-	e.Delegate = p.helperLead(entry, calls, data.FileSymbols[entry.rel], query)
 }
 
 func (e *Example) compareCalls(target LocalMatch) {
@@ -172,81 +171,6 @@ func (e *Example) CallCitations(language string, include func(string) bool) []Ci
 		}
 	}
 	return citations
-}
-
-// A wrapper may score highly on its public name even when a helper owns
-// the detail in the query. Follow one conservative, same-file Go call. No
-// disk-backed resolver is used for a path supplied by a public repository.
-func (p ProjectScan) helperLead(entry *reuseEntry, calls []parser.CallSite, symbols []*parser.Symbol, query reuseQuery) *Citation {
-	s := entry.sym
-	if s.Language != "go" || len(calls) == 0 {
-		return nil
-	}
-	receiver := receiverVariable(s)
-	var best *parser.Symbol
-	score := 0
-	seen := make(map[string]bool)
-	addStems(seen, s.Body)
-	for _, site := range calls {
-		next := sameFileCallee(site, s, receiver, symbols)
-		if next == nil {
-			continue
-		}
-		words := make(map[string]bool)
-		addStems(words, next.Body)
-		hits := 0
-		for _, term := range query.terms {
-			if !seen[term.stem] && words[term.stem] {
-				hits++
-			}
-		}
-		switch {
-		case hits > score:
-			best, score = next, hits
-		case hits == score:
-			best = nil
-		}
-	}
-	if best == nil {
-		return nil
-	}
-	c := p.cite(entry.rel, best, best.StartLine, best.EndLine)
-	c.Evidence = "same_file_callee_by_name"
-	return &c
-}
-
-func sameFileCallee(site parser.CallSite, caller *parser.Symbol, receiver string, symbols []*parser.Symbol) *parser.Symbol {
-	var match *parser.Symbol
-	for _, s := range symbols {
-		if !callable(s) || s.Name != site.Name {
-			continue
-		}
-		if match != nil || s == caller {
-			return nil
-		}
-		match = s
-	}
-	if match == nil {
-		return nil
-	}
-	if site.Receiver == "" && match.Receiver == "" {
-		return match
-	}
-	if receiver != "" && site.Receiver == receiver && caller.Receiver == match.Receiver {
-		return match
-	}
-	return nil
-}
-
-func receiverVariable(s *parser.Symbol) string {
-	if s.Receiver == "" {
-		return ""
-	}
-	fn := goSignature(s)
-	if fn == nil || fn.Recv == nil || len(fn.Recv.List) != 1 || len(fn.Recv.List[0].Names) != 1 {
-		return ""
-	}
-	return fn.Recv.List[0].Names[0].Name
 }
 
 func goSignature(s *parser.Symbol) *ast.FuncDecl {
