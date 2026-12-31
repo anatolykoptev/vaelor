@@ -12,6 +12,7 @@ import (
 	"github.com/anatolykoptev/vaelor/internal/envdetect"
 	"github.com/anatolykoptev/vaelor/internal/explore"
 	"github.com/anatolykoptev/vaelor/internal/mcpmeta"
+	"github.com/anatolykoptev/vaelor/internal/oxcodes"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -58,11 +59,12 @@ const freshnessTimeout = 5 * time.Second
 // already-resolved root and composes the final result. Extracted from the
 // tool handler so both can be exercised directly in tests without going
 // through MCP request/response marshaling or repo resolution.
-func buildExploreOutput(ctx context.Context, root string, input ExploreInput) (*exploreOutput, error) {
+func buildExploreOutput(ctx context.Context, root string, input ExploreInput, ox *oxcodes.Client) (*exploreOutput, error) {
 	result, err := explore.Run(ctx, explore.Input{
 		Root:           root,
 		Language:       input.Language,
 		Focus:          input.Focus,
+		OxCodes:        ox,
 		BuildCallGraph: exploreBuildFromRepo,
 	})
 	if err != nil {
@@ -141,7 +143,7 @@ func handleExplore(ctx context.Context, input ExploreInput, deps analyze.Deps) (
 	}
 	defer cleanup()
 
-	output, err := buildExploreOutput(softCtx, root, input)
+	output, err := buildExploreOutput(softCtx, root, input, deps.OxCodes)
 	if err != nil {
 		if softCtx.Err() != nil {
 			return softDeadlineResult(

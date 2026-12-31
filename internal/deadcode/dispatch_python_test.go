@@ -1,0 +1,184 @@
+package deadcode
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/anatolykoptev/vaelor/internal/callgraph"
+	"github.com/anatolykoptev/vaelor/internal/parser"
+)
+
+// deadMethods runs the real parse and call graph over a Python fixture and
+// returns "Class.method" -> confidence for every dead method.
+func deadMethods(t *testing.T, files map[string]string) map[string]string {
+	t.Helper()
+	root := t.TempDir()
+	for name, src := range files {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cg, err := callgraph.BuildFromRepo(t.Context(), callgraph.TraceRepoInput{Root: root, Language: "python"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, d := range Analyze(cg, RepoOptions(t.Context(), cg, root, "python", nil)).DeadSymbols {
+		out[d.receiver+"."+d.Name] = d.Confidence
+	}
+	return out
+}
+
+func wantDead(t *testing.T, got map[string]string, want ...string) {
+	t.Helper()
+	var names []string
+	for name := range got {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	slices.Sort(want)
+	if !slices.Equal(names, want) {
+		t.Errorf("dead = %v, want %v", names, want)
+	}
+}
+
+func TestPythonDataclassHookIsNotDead(t *testing.T) {
+	got := deadMethods(t, map[string]string{"model.py": `
+class Order:
+    def __post_init__(self):
+        pass
+
+    def _post_init(self):
+        pass
+`})
+	wantDead(t, got, "Order._post_init")
+}
+
+func TestPythonSelfCallDispatch(t *testing.T) {
+	got := deadMethods(t, map[string]string{
+		"base.py": `
+class Saga:
+    def run(self):
+        self._step_read()
+        self._step_place()
+
+    def _step_place(self):
+        pass
+`,
+		"mixin.py": `
+class Audit:
+    def _step_audit(self):
+        pass
+`,
+		"impl.py": `
+from base import Saga
+from mixin import Audit
+
+class Middle(Saga):
+    def _step_place(self):
+        pass
+
+class Order(Middle, Audit):
+    def _step_read(self):
+        self._step_audit()
+        self._inherited()
+
+    def _never(self):
+        pass
+
+class Unrelated:
+    def _step_read(self):
+        pass
+`,
+		"helpers.py": `
+class Helpers:
+    def _inherited(self):
+        pass
+`,
+		"more.py": `
+import base
+
+class Child(base.Saga):
+    def _step_read(self):
+        self._shared()
+
+class Root:
+    def _shared(self):
+        pass
+`,
+	})
+	// Root is not in Child's hierarchy and Helpers is not in Order's, so both
+	// namesakes stay dead, as does the override in an unrelated class.
+	wantDead(t, got, "Unrelated._step_read", "Order._never", "Root._shared", "Helpers._inherited")
+}
+
+func TestPythonInheritedSelfCallIsNotDead(t *testing.T) {
+	got := deadMethods(t, map[string]string{
+		"base.py": `
+class Base:
+    def _helper(self):
+        pass
+
+    def _unused(self):
+        pass
+`,
+		"child.py": `
+from base import Base
+
+class Child(Base):
+    def run(self):
+        self._helper()
+`,
+	})
+	wantDead(t, got, "Base._unused")
+}
+
+// Two classes named Base: which one Child extends cannot be told from the name,
+// so neither candidate is reported with certainty and neither is hidden.
+func TestPythonAmbiguousBaseLowersConfidence(t *testing.T) {
+	got := deadMethods(t, map[string]string{
+		"one.py": "class Base:\n    def _helper(self):\n        pass\n",
+		"two.py": "class Base:\n    def _helper(self):\n        pass\n",
+		"child.py": `
+from one import Base
+
+class Child(Base):
+    def run(self):
+        self._helper()
+
+class Other:
+    def _helper(self):
+        pass
+`,
+	})
+	if got["Base._helper"] != ConfidenceLow {
+		t.Errorf("ambiguous base: %v, want Base._helper at %q", got, ConfidenceLow)
+	}
+	if got["Other._helper"] != ConfidenceMedium {
+		t.Errorf("unrelated class: %v, want Other._helper at %q", got, ConfidenceMedium)
+	}
+}
+
+// A typed backend replaces the tree-sitter edge with one that has no receiver.
+func TestPythonTypedSelfCallReachesOverride(t *testing.T) {
+	method := func(name, class string, line uint32) *parser.Symbol {
+		return &parser.Symbol{
+			Name: name, Receiver: class, Kind: parser.KindMethod, Language: "python",
+			File: "/r/a.py", StartLine: line, EndLine: line + 1,
+		}
+	}
+	run, hook, override := method("_run", "Base", 2), method("_hook", "Base", 4), method("_hook", "Child", 8)
+	got := Analyze(&callgraph.CallGraph{
+		Symbols: []*parser.Symbol{
+			{Name: "Base", Kind: parser.KindClass, Language: "python", File: "/r/a.py"},
+			run, hook, override,
+		},
+		Edges:    []callgraph.CallEdge{{Caller: run, Callee: hook, CalleeName: "_hook"}},
+		TypeRels: []parser.TypeRelationship{{Subject: "Child", Target: "Base", Kind: parser.RelExtends, File: "/r/a.py"}},
+	}, Options{})
+	if got.DeadCount != 1 || got.DeadSymbols[0].Name != "_run" {
+		t.Errorf("dead = %+v, want only _run", got.DeadSymbols)
+	}
+}
