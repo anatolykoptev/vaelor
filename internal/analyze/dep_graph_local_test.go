@@ -3,6 +3,7 @@ package analyze
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -96,6 +97,15 @@ func TestDepGraphResolvesOnlyRealLocalImports(t *testing.T) {
 			"cmd/app":   {"shop"},
 			"tools/gen": {"example.com/toolsmith"},
 		}},
+		{"module declared twice", map[string]string{
+			"a/go.mod":       "module example.com/demo\n",
+			"a/util/util.go": "package util\n\nimport \"example.com/demo/x\"\n\nvar X = x.X\n",
+			"b/go.mod":       "module (\n\texample.com/demo\n)\n",
+			"b/x/x.go":       "package x\n\nimport \"example.com/demo/util\"\n\nvar X = util.X\n",
+		}, map[string][]string{
+			"a/util": {"example.com/demo/x"},
+			"b/x":    {"example.com/demo/util"},
+		}},
 		{"relative imports to, from and beside root files", map[string]string{
 			"main.ts":     "import { u } from \"./lib/util\";\nexport const m = u;\n",
 			"index.ts":    "import { m } from \"./main\";\nexport const i = m;\n",
@@ -120,5 +130,20 @@ func TestDepGraphResolvesOnlyRealLocalImports(t *testing.T) {
 				t.Errorf("graph = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// A go.mod in a checkout is untrusted: a link can point outside it or at a device.
+func TestDepGraphDoesNotFollowGoModLinks(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "outside.mod"), "module example.com/shop\n")
+	root := filepath.Join(dir, "shop")
+	writeFile(t, filepath.Join(root, "app", "a.go"), "package app\n\nimport \"example.com/shop/lib\"\n\nvar X = lib.X\n")
+	if err := os.Symlink(filepath.Join(dir, "outside.mod"), filepath.Join(root, "go.mod")); err != nil {
+		t.Skip("no symlink support:", err)
+	}
+	if out := depGraph(t, root, "json"); !strings.Contains(out, "example.com/shop/lib") {
+		t.Errorf("read go.mod through a link out of the checkout: %s", out)
 	}
 }

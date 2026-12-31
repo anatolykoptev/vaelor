@@ -3,13 +3,13 @@ package analyze
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 
+	"github.com/anatolykoptev/vaelor/internal/fsutil"
 	"github.com/anatolykoptev/vaelor/internal/goutil"
 	"github.com/anatolykoptev/vaelor/internal/importresolve"
 )
@@ -81,7 +81,7 @@ func resolveLocalImports(graph importGraph, root string, results []fileParseResu
 		}
 		for mod := dep; mod != "." && mod != "/"; mod = path.Dir(mod) {
 			if dir, ok := modules[mod]; ok {
-				return filepath.Join(dir, strings.TrimPrefix(dep, mod)), true
+				return filepath.Join(dir, strings.TrimPrefix(dep, mod)), dir != ""
 			}
 		}
 		return "", false
@@ -105,7 +105,7 @@ func resolveLocalImports(graph importGraph, root string, results []fileParseResu
 }
 
 // goModuleDirs maps each module path declared by a go.mod in dirs or their
-// parents to its directory relative to root.
+// parents to its directory relative to root, or to "" when two declare it.
 func goModuleDirs(root string, dirs map[string]struct{}) map[string]string {
 	modules := make(map[string]string)
 	seen := make(map[string]struct{})
@@ -115,9 +115,15 @@ func goModuleDirs(root string, dirs map[string]struct{}) map[string]string {
 				break
 			}
 			seen[dir] = struct{}{}
-			if data, err := os.ReadFile(filepath.Join(root, dir, "go.mod")); err == nil {
-				if m := goModuleLine.FindSubmatch(data); m != nil {
-					modules[string(m[1])] = dir
+			rel := filepath.Join(dir, "go.mod")
+			data, err := fsutil.ReadRepoFile(root, rel, maxGoModBytes)
+			fsutil.ReportRefusal("dep_graph.go_mod", rel, err)
+			if m := goModuleLine.FindSubmatch(data); m != nil {
+				mod := string(m[1])
+				if _, dup := modules[mod]; dup {
+					modules[mod] = "" // two candidates: keep the import path
+				} else {
+					modules[mod] = dir
 				}
 			}
 			if dir == "." {
@@ -128,7 +134,9 @@ func goModuleDirs(root string, dirs map[string]struct{}) map[string]string {
 	return modules
 }
 
-var goModuleLine = regexp.MustCompile(`(?m)^module[ \t]+"?([^\s"]+)`)
+const maxGoModBytes = 1 << 20
+
+var goModuleLine = regexp.MustCompile(`(?m)^module\s*\(?\s*"?([^\s"()]+)`)
 
 // filterGraph returns a subgraph reachable from focus within maxDepth hops.
 // maxDepth <= 0 means no limit.
