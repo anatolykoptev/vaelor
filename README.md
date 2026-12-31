@@ -69,6 +69,16 @@ Walks `Router.ServeHTTP` through the routing path with cycle detection — no Do
 
 No `LLM_API_KEY` yet? Most tools still run: they skip only the narrative and ranking layer. See [LLM dependency](#llm-dependency) for exactly what degrades and what doesn't.
 
+### Research public code before writing your own
+
+`vaelor research` and the `code_research` MCP tool find public GitHub implementations for a task description, pin them to a commit and, on request, compare them with your checkout. Only the explicit `--github-*` options leave your machine.
+
+```sh
+vaelor research --github-query 'How do I retry failed requests with exponential backoff?'
+```
+
+See [Research public implementations](docs/research.md) for repository filters, local comparison and how to read the evidence.
+
 ## What it does
 
 ### Understand a codebase
@@ -224,6 +234,7 @@ Reaching a remote host uses the system `ssh` binary directly; Vaelor doesn't mai
 | `WORKSPACE_DIR` | `/tmp/go-code-workspace` | Temp directory for cloned repos |
 | `MAX_FILE_KB` | `512` | Max file size to parse (KB) |
 | `MAX_REPO_MB` | `200` | Max repo size to accept (MB) |
+| `MAX_WALK_FILES` | `10000` | Max files collected per repo walk; raise for large monorepos |
 | `REDIS_URL` | *(optional)* | Redis URL for the L2 parse/LLM cache |
 | `DATABASE_URL` | *(optional)* | PostgreSQL DSN for the Apache AGE code graph (required for `code_graph`, the learnings loop, and the graph signals above) |
 | `EMBED_URL` | *(optional)* | Embedding server endpoint (required for `semantic_search`) |

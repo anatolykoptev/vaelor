@@ -1,0 +1,366 @@
+package research
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/anatolykoptev/vaelor/internal/analyze"
+	"github.com/anatolykoptev/vaelor/internal/forge"
+	"github.com/anatolykoptev/vaelor/internal/parser"
+)
+
+const (
+	// GitHubReuseMode identifies the public research response and its errors.
+	GitHubReuseMode = "github_reuse"
+	callByName      = "call_by_name"
+	// ViaCallerByName requires keeping both references in a compact response.
+	ViaCallerByName = "via_caller_by_name"
+	githubMaxRepos  = 3
+	githubTimeout   = 30 * time.Second
+)
+
+// GitHubQuery is the entire outbound search input. The checkout, local
+// symbol, task text and local code are never inputs to repository discovery.
+type GitHubQuery struct {
+	Query    string
+	Language string
+	Repos    []string
+	Symbol   string
+	Path     string
+	Limit    int
+}
+
+type githubSource interface {
+	SearchRepos(context.Context, string, string) (forge.RepoSearchPage, error)
+	FetchRepoMeta(context.Context, string) (*forge.RepoMeta, error)
+	SourceTree(context.Context, string, string) (forge.SourceTree, error)
+	FileAtCommit(context.Context, string, string, string) (string, error)
+}
+
+type GitHubReport struct {
+	linkQuery reuseQuery
+	Mode      string        `json:"mode"`
+	Local     []LocalMatch  `json:"local"`
+	Queries   []string      `json:"queries,omitempty"`
+	Projects  []ProjectScan `json:"projects"`
+	Examples  []Example     `json:"examples"`
+	Warnings  []string      `json:"warnings,omitempty"`
+	Truncated bool          `json:"truncated,omitempty"`
+}
+
+type LocalMatch struct {
+	File      string `json:"file"`
+	Line      int    `json:"line"`
+	Symbol    string `json:"symbol"`
+	Why       string `json:"why"`
+	Caller    string `json:"caller,omitempty"`
+	Test      string `json:"test_candidate,omitempty"`
+	TestLink  string `json:"test_evidence,omitempty"`
+	Language  string `json:"language,omitempty"`
+	source    sourceIdentity
+	named     bool
+	scoped    bool
+	callNames map[string]parser.CallSite
+}
+
+type ProjectScan struct {
+	Repo      string `json:"repo"`
+	Commit    string `json:"commit,omitempty"`
+	License   string `json:"license,omitempty"`
+	PushedAt  string `json:"pushed_at,omitempty"`
+	Files     int    `json:"files_read"`
+	Eligible  int    `json:"eligible"`
+	Failed    int    `json:"failed,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+	Issue     string `json:"issue,omitempty"`
+}
+
+// Example describes one implementation. References are syntax evidence,
+// never a claim that a test passed or exercised that code at runtime.
+type Example struct {
+	Repo           string   `json:"repo"`
+	Implementation Citation `json:"implementation"`
+	Signature      string   `json:"signature,omitempty"`
+	Why            string   `json:"why"`
+	Calls          []string `json:"calls,omitempty"`
+
+	CallsToInspect []Citation `json:"calls_to_inspect,omitempty"`
+	callSites      []parser.CallSite
+	Caller         *Citation   `json:"caller,omitempty"`
+	Test           *Citation   `json:"test,omitempty"`
+	RelatedTest    *Citation   `json:"related_test,omitempty"`
+	CompareWith    string      `json:"compare_with,omitempty"`
+	LinkBasis      string      `json:"link_basis,omitempty"`
+	SharedTerms    []string    `json:"shared_terms,omitempty"`
+	SharedCalls    []CallMatch `json:"shared_calls,omitempty"`
+	Action         string      `json:"action"`
+	Limitations    []string    `json:"limitations,omitempty"`
+	NextCheck      string      `json:"next_check,omitempty"`
+	score          float64
+	namedAction    bool
+	oppositeAction bool
+	source         sourceIdentity
+}
+
+type Citation struct {
+	Symbol   string `json:"symbol"`
+	URL      string `json:"url"`
+	Evidence string `json:"evidence,omitempty"`
+}
+
+type githubTarget struct {
+	repo, pin string
+	public    *forge.RepoMeta
+}
+
+func (q *GitHubQuery) validate() ([]githubTarget, error) {
+	q.Query = strings.TrimSpace(q.Query)
+	q.Symbol = strings.TrimSpace(q.Symbol)
+	q.Language = strings.ToLower(strings.TrimSpace(q.Language))
+	if q.Limit == 0 {
+		q.Limit = githubMaxRepos
+	}
+	switch {
+	case q.Query == "" || len(q.Query) > 240 || strings.ContainsAny(q.Query, "\r\n\x00"):
+		return nil, errors.New("github_query requires a short, public search phrase")
+	case q.Path != "" && !q.validPath():
+		return nil, errors.New("github_path needs one public repository and one relative source file")
+	case len(q.Symbol) > 120 || strings.ContainsAny(q.Symbol, "\r\n\x00"):
+		return nil, errors.New("invalid github_symbol")
+	case q.Language != "" && !slices.Contains(parser.SupportedLanguages(), q.Language):
+		return nil, errors.New("unsupported github_language")
+	case len(q.Repos) > githubMaxRepos || q.Limit < 1 || q.Limit > githubMaxRepos:
+		return nil, errors.New("select at most three GitHub repositories and one to three examples")
+	}
+	return parseTargets(q.Repos)
+}
+
+func (q GitHubQuery) validPath() bool {
+	const maxPathBytes = 1024
+	return len(q.Repos) == 1 && len(q.Path) <= maxPathBytes && fs.ValidPath(q.Path) &&
+		q.Path != "." && !strings.ContainsAny(q.Path, "\\\r\n\x00") && !sampleTestFile(q.Path)
+}
+
+func parseTargets(repos []string) ([]githubTarget, error) {
+	var targets []githubTarget
+	for _, raw := range repos {
+		name, sha, pinned := strings.Cut(raw, "@")
+		slug, err := forge.NormalizeGitHubRepo(name)
+		if err != nil || slug != name || !fs.ValidPath(name) || (pinned && !forge.IsCommitSHA(sha)) {
+			return nil, errors.New("use owner/repo optionally followed by @ and a full commit SHA")
+		}
+		for _, t := range targets {
+			if strings.EqualFold(t.repo, slug) {
+				return nil, errors.New("duplicate GitHub repository")
+			}
+		}
+		targets = append(targets, githubTarget{repo: slug, pin: strings.ToLower(sha)})
+	}
+	return targets, nil
+}
+
+// GitHubReuse compares local candidates with a bounded sample of public
+// implementations. External files are parsed from memory and never executed.
+func GitHubReuse(ctx context.Context, local Input, public GitHubQuery, client githubSource) (*GitHubReport, error) {
+	targets, err := public.validate()
+	if err != nil {
+		return nil, err
+	}
+	out := &GitHubReport{Local: []LocalMatch{}, Projects: []ProjectScan{}, Examples: []Example{}}
+	if local != (Input{}) {
+		local.githubComparison = true
+		out, err = LocalReuseReport(ctx, local)
+		if err != nil {
+			return nil, err
+		}
+	}
+	out.Mode = GitHubReuseMode
+	localWarnings := len(out.Warnings)
+	external, cancel := context.WithTimeout(ctx, githubTimeout)
+	defer cancel()
+	if len(targets) == 0 {
+		public.Query = taskVocabulary(public.Query)
+		targets = out.discover(external, public, client)
+	}
+	for _, t := range targets {
+		if external.Err() != nil {
+			break
+		}
+		scan, examples := inspectProject(external, client, t, public)
+		out.Projects = append(out.Projects, scan)
+		out.Examples = append(out.Examples, examples...)
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if external.Err() != nil {
+		out.Warnings = append(out.Warnings, "GitHub time budget exhausted")
+	}
+	// The local description can disambiguate a link only after all public
+	// requests have finished. It must never affect a request to the forge.
+	out.linkQuery = parseReuseQuery(public.Query + " " + local.Query)
+	out.linkQuery.joined = joinedTerms(public.Query, local.Query)
+	out.preferLocalScope(local.Query)
+	out.selectExamples(public, local == (Input{}))
+	switch {
+	case len(out.Projects) == 0:
+		if len(out.Warnings) == localWarnings {
+			out.Warnings = append(out.Warnings, "no public repositories matched the search")
+		}
+	case len(out.Examples) == 0:
+		out.Warnings = append(out.Warnings, "no implementation verified in sampled files")
+	}
+	return out, nil
+}
+
+// LocalReuseReport builds the local side of a comparison without
+// creating a forge client or sending any search terms off the host.
+func LocalReuseReport(ctx context.Context, local Input) (*GitHubReport, error) {
+	if local.Root == "" || strings.TrimSpace(local.Query) == "" {
+		return nil, errors.New("a local root and query are required")
+	}
+	local.StaticCalls, local.IncludeTests = true, true
+	local.localComparison = true
+	limits := local.LocalReadLimits
+	result, data, err := runReuseSearch(ctx, local, Deps{AnalyzeDeps: analyze.Deps{
+		MaxFileBytes: limits.MaxFileBytes,
+		MaxRepoBytes: limits.MaxRepoBytes,
+	}})
+	if err != nil {
+		return nil, err
+	}
+	out := &GitHubReport{Mode: "local_history", Projects: []ProjectScan{}, Examples: []Example{}, Warnings: result.Warnings}
+	out.Local = localMatches(result.Reuse, strings.TrimSpace(local.Query), data)
+	if !local.githubComparison {
+		out.Local = out.Local[:min(len(out.Local), githubMaxRepos)]
+	}
+	if len(out.Local) == 0 {
+		out.Warnings = append(out.Warnings, "no strong local match in scope")
+	}
+	return out, nil
+}
+
+func literalTarget(query string, s *parser.Symbol) bool {
+	if query == s.Name || (s.Receiver != "" && query == qualifiedName(s.Receiver, s.Name)) {
+		return true
+	}
+	if s.Language != "rust" || s.Receiver == "" {
+		return false
+	}
+	// Shorthand can match several impls. Keep every literal candidate so
+	// Keep ambiguous local targets visible until the comparison can evaluate them.
+	owner, ok := strings.CutSuffix(query, "::"+s.Name)
+	return ok && owner != "" && (owner == s.Receiver || owner == parser.RustImplType(s.Receiver))
+}
+
+// A short identifier can be a stopword, and test helpers can fill all
+// ranked slots. Keep exact declarations from the same parse ahead of the
+// cap so an ambiguous name cannot silently become a unique history target.
+func preferLiteralTargets(query string, entries, ranked []*reuseEntry) []*reuseEntry {
+	var exact []*reuseEntry
+	for _, e := range entries {
+		if literalTarget(query, e.sym) && callable(e.sym) && !sampleTestFile(e.rel) && !e.sym.HasTestAttribute() {
+			exact = append(exact, e)
+		}
+	}
+	if len(exact) == 0 {
+		return ranked
+	}
+	sortReuse(exact, func(e *reuseEntry) float64 { return e.score })
+	for _, e := range ranked {
+		if !literalTarget(query, e.sym) {
+			exact = append(exact, e)
+		}
+	}
+	return exact
+}
+
+// Include test files in the same local parse for caller evidence, never
+// as implementations to reuse. Do not open another checkout or run a test.
+func localMatches(candidates []ReuseCandidate, query string, data *analyze.ResearchData) []LocalMatch {
+	matches := []LocalMatch{}
+	parsed := parseReuseQuery(query)
+	for _, c := range candidates {
+		if sampleTestFile(c.File) || !callable(c.Symbol) || c.Symbol.HasTestAttribute() {
+			continue
+		}
+		target := LocalMatch{
+			File: c.File, Line: c.Line, Symbol: qualifiedName(c.Receiver, c.Name),
+			Why: c.Reason, Language: c.Symbol.Language, source: identity(c.Symbol), named: literalTarget(query, c.Symbol),
+		}
+		target.callNames = make(map[string]parser.CallSite)
+		for _, call := range directSites(data, c.File, c.Symbol) {
+			target.callNames[call.Name] = call
+		}
+		target.linkLocalCalls(c.Callers, data, parsed)
+		matches = append(matches, target)
+	}
+	return matches
+}
+
+func qualifiedName(receiver, name string) string {
+	if receiver != "" {
+		return receiver + "." + name
+	}
+	return name
+}
+
+func (out *GitHubReport) discover(ctx context.Context, q GitHubQuery, client githubSource) []githubTarget {
+	var ranked [][]forge.RepoSearchResult
+	queries := discoveryPhrases(q.Query)
+	if len(queries) == 0 {
+		out.Warnings = append(out.Warnings, "no searchable public terms, describe the operation or technology")
+		return nil
+	}
+	for i, phrase := range queries {
+		if ctx.Err() != nil {
+			break
+		}
+		if i == 1 && len(ranked) != 0 {
+			phrase = followupPhrase(queries[0], phrase, ranked[0])
+		}
+		query := phrase + " is:public archived:false fork:false"
+		if q.Language != "" {
+			query += " language:" + q.Language
+		}
+		out.Queries = append(out.Queries, query)
+		page, err := client.SearchRepos(ctx, query, "")
+		if err != nil {
+			out.Warnings = append(out.Warnings, "repository search: "+sourceIssue(err))
+			if forge.IsGitHubAccessLimited(err) {
+				break
+			}
+			continue
+		}
+		if page.Incomplete {
+			out.Warnings = append(out.Warnings, "GitHub reported incomplete repository search results")
+		}
+		ranked = append(ranked, page.Results)
+	}
+	query := parseReuseQuery(q.Query)
+	query.joined = joinedTerms(q.Query)
+	return mergeTargets(ranked, query)
+}
+
+func sourceIssue(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return "request timed out or cancelled"
+	}
+	if forge.IsGitHubAccessLimited(err) || strings.Contains(err.Error(), "rate limit") || strings.Contains(err.Error(), "403") || strings.Contains(err.Error(), "429") {
+		return "GitHub rate or access limit"
+	}
+	return "GitHub source unavailable"
+}
+
+func shortText(s string, limit int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if utf8.RuneCountInString(s) <= limit {
+		return s
+	}
+	return string([]rune(s)[:limit]) + "…"
+}

@@ -45,12 +45,16 @@ func (s *StreamResponse) Next() (StreamChunk, bool) {
 		return StreamChunk{}, false
 	}
 	for s.scanner.Scan() {
-		line := s.scanner.Text()
-		if !strings.HasPrefix(line, "data: ") {
+		data, ok := strings.CutPrefix(s.scanner.Text(), "data:")
+		if !ok {
 			continue
 		}
-		data := strings.TrimPrefix(line, "data: ")
-		if data == "[DONE]" {
+		// SSE removes at most one optional space after the field separator.
+		data = strings.TrimPrefix(data, " ")
+		switch data {
+		case "":
+			continue
+		case "[DONE]":
 			s.done = true
 			return StreamChunk{}, false
 		}

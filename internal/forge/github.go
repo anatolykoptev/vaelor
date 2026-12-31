@@ -52,6 +52,7 @@ const (
 type GitHubForge struct {
 	token   string
 	apiBase string
+	rawBase string // only on anonymous public clients
 	http    *http.Client
 	cache   *kitcache.Cache
 	// sg is the optional Sourcegraph fallback engine for code search.

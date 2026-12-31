@@ -3,6 +3,7 @@ package parser
 import (
 	"context"
 	_ "embed"
+	"sync"
 
 	sitter "github.com/smacker/go-tree-sitter"
 
@@ -12,21 +13,10 @@ import (
 //go:embed queries/markup_refs.scm
 var markupRefsQueryBytes []byte
 
-// markupRefsQuery is the bare-top-level-identifier query used ONLY by the markup
-// {expr} reparse path. It is compiled once at startup by buildMarkupRefsQuery,
-// which handler_tsx.go's init() calls immediately after wiring tsxLang's
-// capabilities — so a malformed query fails fast at program start (like every
-// sibling handler's mustCompileQuery in init), not lazily on the first .astro
-// file, and the compile is guaranteed to see a non-nil TSX grammar without
-// depending on cross-file init ordering.
-var markupRefsQuery *sitter.Query
-
-// buildMarkupRefsQuery compiles markupRefsQuery against the TSX grammar. Called
-// from handler_tsx.go's init() as its last statement (tsxLang.caps is set by
-// then, within the same init, so ordering is guaranteed).
-func buildMarkupRefsQuery() {
-	markupRefsQuery = mustCompileQuery(markupRefsQueryBytes, tsxLang.Capabilities().SitterLanguage, "markup_refs.scm")
-}
+// Only the markup {expr} reparse path needs this additional TSX query.
+var markupRefsQuery = sync.OnceValue(func() *sitter.Query {
+	return mustCompileQuery(markupRefsQueryBytes, tsxLang.Capabilities().SitterLanguage, "markup_refs.scm")
+})
 
 // remapCallLines rewrites each call site's Line from virtual to original-file
 // coordinates via the shared virtualToOriginal helper, dropping sites that map to
@@ -120,7 +110,7 @@ func markupExprReparse(ctx context.Context, path string, vs *preproc.VirtualSour
 	// tsx_calls.scm: calls, member-calls, argrefs (incl. JSX-expression argrefs).
 	// markup_refs.scm: bare top-level identifiers ({count}) for React parity.
 	calls := runCallQuery(tsxLang.Capabilities().CallsQuery, root, vs.Code, path)
-	calls = append(calls, runCallQuery(markupRefsQuery, root, vs.Code, path)...)
+	calls = append(calls, runCallQuery(markupRefsQuery(), root, vs.Code, path)...)
 
 	return remapCallLines(calls, vs.LineMap), nil
 }

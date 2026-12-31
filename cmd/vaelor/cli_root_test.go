@@ -31,6 +31,7 @@ func TestCLI_AllSubcommandsRegistered(t *testing.T) {
 	root := newRootCmd(cfg)
 
 	expectedSubcommands := []string{
+		"research",
 		"index-designs",
 		"review-delta",
 		"status",

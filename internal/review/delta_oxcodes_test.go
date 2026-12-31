@@ -24,7 +24,6 @@ import (
 func TestEnrichTestedSetViaOxCodes_UsesFunctionBodiesScope(t *testing.T) {
 	t.Parallel()
 
-	var gotScope string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/search/scoped" {
 			t.Errorf("expected /search/scoped, got %s", r.URL.Path)
@@ -34,22 +33,27 @@ func TestEnrichTestedSetViaOxCodes_UsesFunctionBodiesScope(t *testing.T) {
 		}
 		defer func() { _ = r.Body.Close() }()
 
-		var body map[string]any
+		var body oxcodes.ScopedSearchInput
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Fatalf("decode request body: %v", err)
+			t.Errorf("decode request body: %v", err)
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
 		}
-		if s, ok := body["scope"].(string); ok {
-			gotScope = s
+		if body.Scope != "function_bodies" {
+			t.Errorf("expected scope function_bodies, got %q", body.Scope)
 		}
-
-		resp := oxcodes.SearchResponse{
-			Matches:      []oxcodes.SearchMatch{},
-			TotalMatches: 0,
-			Truncated:    false,
-			DurationMS:   0,
+		// An ordinary caller may precede a genuine test, or be the only match.
+		matches := []oxcodes.SearchMatch{{File: "/repo/service.go"}}
+		switch body.Pattern {
+		case "EnsureGraph":
+			matches = append(matches, oxcodes.SearchMatch{File: "/repo/service_test.go"})
+		case "load_config":
+			matches = []oxcodes.SearchMatch{{File: "/repo/config.py"}}
+		default:
+			t.Errorf("unexpected pattern %q", body.Pattern)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(resp)
+		_ = json.NewEncoder(w).Encode(oxcodes.SearchResponse{Matches: matches, TotalMatches: len(matches)})
 	}))
 	defer srv.Close()
 
@@ -59,14 +63,15 @@ func TestEnrichTestedSetViaOxCodes_UsesFunctionBodiesScope(t *testing.T) {
 			Symbol:     &parser.Symbol{Name: "EnsureGraph", Language: "go", File: "/repo/service.go"},
 			ChangeType: ChangeModified,
 		},
+		{
+			Symbol:     &parser.Symbol{Name: "load_config", Language: "python", File: "/repo/config.py"},
+			ChangeType: ChangeModified,
+		},
 	}
 	testedSet := map[string]bool{}
 	enrichTestedSetViaOxCodes(context.Background(), client, "/repo", changed, testedSet)
 
-	if gotScope == "" {
-		t.Fatal("no /search/scoped request was received")
-	}
-	if gotScope != "function_bodies" {
-		t.Errorf("expected scope %q, got %q", "function_bodies", gotScope)
+	if got, _ := computeUntestedSymbols(changed, testedSet, nil); len(got) != 1 || got[0] != "load_config" {
+		t.Errorf("only load_config lacks a test, got untested %v (evidence %v)", got, testedSet)
 	}
 }
