@@ -37,8 +37,8 @@ type GitHubQuery struct {
 	Path     string
 	Limit    int
 	Phrases  PhraseSource
-	// codeSearchLimit shortens codeSearchTimeout in tests.
-	codeSearchLimit time.Duration
+	// Tests shorten codeSearchTimeout and privateSearchTimeout with these.
+	codeSearchLimit, privateSearchLimit time.Duration
 }
 
 type githubSource interface {
@@ -416,7 +416,7 @@ func (out *GitHubReport) discover(ctx context.Context, q GitHubQuery, client git
 	}
 	targets := mergeTargets(ranked, query, suggestedQueries...)
 	if access != nil && len(queries) > 0 && plain {
-		pages, rejected := out.searchPrivate(ctx, q.Language, queries[0], access)
+		pages, rejected := out.searchPrivate(ctx, q, queries[0], access)
 		code := out.searchPrivateCode(ctx, q, queries[0], added, rejected, access)
 		targets = append(targets, privateTargets(code, mergeTargets(pages, query, suggestedQueries...))...)
 	}
