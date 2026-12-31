@@ -59,7 +59,7 @@ type IngestOpts struct {
 	MaxRepoBytes int64
 
 	// MaxFiles is the maximum number of files to keep from the walk.
-	// 0 means use the default cap (maxWalkFiles).
+	// 0 means use the walk cap (see walkFilesFromEnv).
 	MaxFiles int
 
 	// FollowSymlinks controls whether symlinks are followed.
@@ -98,14 +98,10 @@ const maxWalkDepth = 20
 // walk. Override with the MAX_WALK_FILES env var.
 const defaultMaxWalkFiles = 10_000
 
-// maxWalkFiles is the effective walk cap: MAX_WALK_FILES when set to a
-// positive integer, else defaultMaxWalkFiles. Large monorepos exceed the
-// default — the walk stops at the cap in directory order, so files past it are
-// never seen and a file_glob that only matches them returns zero files.
-var maxWalkFiles = walkFilesFromEnv()
-
-// walkFilesFromEnv reads MAX_WALK_FILES. Empty, non-numeric, or non-positive
-// values fall back to defaultMaxWalkFiles (with a WARN for malformed values).
+// walkFilesFromEnv returns the walk cap: MAX_WALK_FILES when set to a positive
+// integer, else defaultMaxWalkFiles (with a WARN for malformed values). Large
+// monorepos exceed the default: files past the cap, in directory order, are
+// dropped, so a file_glob that only matches them returns zero files.
 func walkFilesFromEnv() int {
 	val := strings.TrimSpace(os.Getenv("MAX_WALK_FILES"))
 	if val == "" {
@@ -121,13 +117,14 @@ func walkFilesFromEnv() int {
 }
 
 // effectiveMaxFiles returns the file cap for a walk. optsMaxFiles<=0 means
-// use the default maxWalkFiles; otherwise it caps to the requested value (not
+// use the walk cap; otherwise it caps to the requested value (not
 // exceeding the safe default when the caller asks for more).
 func effectiveMaxFiles(optsMaxFiles int) int {
-	if optsMaxFiles > 0 && optsMaxFiles < maxWalkFiles {
+	walkCap := walkFilesFromEnv()
+	if optsMaxFiles > 0 && optsMaxFiles < walkCap {
 		return optsMaxFiles
 	}
-	return maxWalkFiles
+	return walkCap
 }
 
 // IngestRepo walks a local repository directory and returns all source files
