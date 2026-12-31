@@ -167,13 +167,10 @@ func (s *Symbol) LineCount() int {
 	return int(s.EndLine-s.StartLine) + 1
 }
 
-const testAttributeName = "test"
-
 // HasTestAttribute includes test-only declarations such as Rust cfg(test) helpers.
 func (s *Symbol) HasTestAttribute() bool {
 	if s.Language == rustLang.Language() {
-		testOnly, _ := s.rustTestFlags()
-		return testOnly
+		return s.hasRustTestAttribute()
 	}
 	for _, attr := range s.Attributes {
 		if strings.Contains(attr, testAttributeName) {

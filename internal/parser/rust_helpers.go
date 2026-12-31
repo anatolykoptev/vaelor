@@ -141,20 +141,12 @@ func nodeIndex(node, parent *sitter.Node) int {
 	return -1
 }
 
-// IsRustTest requires an explicit test attribute. A cfg(test) helper can
-// live in test-only code without being a runnable test.
-func (s *Symbol) IsRustTest() bool {
-	if s.Language != rustLang.Language() || s.Kind != KindFunction {
-		return false
-	}
-	_, runnable := s.rustTestFlags()
-	return runnable
-}
+const rustTestAttributeName = "test"
 
 // Match attribute paths, not arbitrary text in docs or cfg(not(test)).
 // Only recognize a direct test predicate. Nested cfg conditions can also
 // enable the declaration in a production build.
-func (s *Symbol) rustTestFlags() (testOnly, runnable bool) {
+func (s *Symbol) hasRustTestAttribute() bool {
 	for _, attr := range s.Attributes {
 		attr = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(attr, "#["), "]"))
 		path, args, _ := strings.Cut(attr, "(")
@@ -164,18 +156,18 @@ func (s *Symbol) rustTestFlags() (testOnly, runnable bool) {
 			continue
 		}
 		path = strings.TrimSpace(path)
-		if path == "cfg" && strings.TrimSpace(strings.TrimSuffix(args, ")")) == testAttributeName {
-			testOnly = true
+		if path == "cfg" && strings.TrimSpace(strings.TrimSuffix(args, ")")) == rustTestAttributeName {
+			return true
 		}
 		if i := strings.LastIndex(path, "::"); i >= 0 {
 			path = strings.TrimSpace(path[i+2:])
 		}
 		switch path {
-		case testAttributeName, "rstest", "test_case", "wasm_bindgen_test":
-			return true, true
+		case rustTestAttributeName, "rstest", "test_case", "wasm_bindgen_test":
+			return true
 		}
 	}
-	return testOnly, false
+	return false
 }
 
 // RustImplType reduces a parser receiver ("Trait for Type<T>") to "Type".

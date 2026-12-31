@@ -76,16 +76,16 @@ impl Handler for Config {
 	}
 
 	for _, tc := range []struct {
-		name               string
-		testOnly, runnable bool
+		name     string
+		testOnly bool
 	}{
-		{"in_production", false, false}, {"document", false, false},
-		{"reference", false, false}, {"configured", true, true},
-		{"shared", false, false}, {"matrix", true, true}, {"case", true, true},
-		{"test_helper", true, false}, {"test_something", true, true}, {"test_async", true, true},
+		{"in_production", false}, {"document", false},
+		{"reference", false}, {"configured", true},
+		{"shared", false}, {"matrix", true}, {"case", true},
+		{"test_helper", true}, {"test_something", true}, {"test_async", true},
 	} {
 		sym := byName[tc.name]
-		if sym == nil || sym.HasTestAttribute() != tc.testOnly || sym.IsRustTest() != tc.runnable {
+		if sym == nil || sym.HasTestAttribute() != tc.testOnly {
 			t.Errorf("Rust test classification for %s: %+v", tc.name, sym)
 		}
 	}
