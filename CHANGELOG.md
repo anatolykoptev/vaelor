@@ -2,6 +2,20 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.86.1](https://github.com/anatolykoptev/vaelor/compare/v1.86.0...v1.86.1) (2026-12-31)
+
+
+### Fixed
+
+* **ingest:** give each ref its own clone directory and reject option-like refs ([#1161](https://github.com/anatolykoptev/vaelor/issues/1161)) ([3c6680d](https://github.com/anatolykoptev/vaelor/commit/3c6680d6e5fd34f1d2637d8be9f7e728ba3e25f2)), closes [#927](https://github.com/anatolykoptev/vaelor/issues/927) [#965](https://github.com/anatolykoptev/vaelor/issues/965)
+
+## [1.86.0](https://github.com/anatolykoptev/vaelor/compare/v1.85.2...v1.86.0) (2026-12-31)
+
+
+### Added
+
+* **ingest:** make the repo walk file cap configurable via MAX_WALK_FILES ([#964](https://github.com/anatolykoptev/vaelor/issues/964)) ([84fa575](https://github.com/anatolykoptev/vaelor/commit/84fa57584de798ce626b1e16e3d16fefbb1b043b))
+
 ## [1.85.2](https://github.com/anatolykoptev/vaelor/compare/v1.85.1...v1.85.2) (2026-12-31)
 
 
