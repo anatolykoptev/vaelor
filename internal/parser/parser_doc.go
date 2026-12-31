@@ -32,7 +32,12 @@ func extractDocComment(node *sitter.Node, source []byte) string {
 	var commentLines []string
 	nextRow := declNode.StartPoint().Row
 	for prev := declNode.PrevNamedSibling(); prev != nil && isCommentNode(prev); prev = prev.PrevNamedSibling() {
-		if prev.EndPoint().Row+1 < nextRow {
+		end := prev.EndPoint()
+		// Rust doc comments include their newline and end at column 0 of the next line.
+		if end.Column == 0 && end.Row > prev.StartPoint().Row {
+			end.Row--
+		}
+		if end.Row+1 < nextRow {
 			break
 		}
 		start := prev.StartByte()
