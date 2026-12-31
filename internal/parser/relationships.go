@@ -45,7 +45,7 @@ func ExtractRelationships(path string, source []byte, opts ParseOpts) ([]TypeRel
 		return nil, nil
 	}
 
-	root, closeTree, err := parseTree(opts.Ctx, caps.SitterLanguage, source, opts.Parser)
+	caps, root, closeTree, err := parseSource(opts.Ctx, caps, path, source, opts.Parser)
 	if err != nil {
 		return nil, err
 	}

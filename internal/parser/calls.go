@@ -84,7 +84,7 @@ func ExtractCalls(path string, source []byte, opts ParseOpts) ([]CallSite, error
 		}
 		calls = append(calls, scCalls...)
 	} else if caps := handler.Capabilities(); caps.CallsQuery != nil {
-		root, closeTree, err := parseTree(opts.Ctx, caps.SitterLanguage, source, opts.Parser)
+		caps, root, closeTree, err := parseSource(opts.Ctx, caps, path, source, opts.Parser)
 		if err != nil {
 			return nil, err
 		}

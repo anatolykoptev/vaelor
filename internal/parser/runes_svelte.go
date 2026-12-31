@@ -74,7 +74,7 @@ func parseSvelteWithRunes(path string, vs *preproc.VirtualSource, lang string, o
 	defer closeTree()
 
 	// Ordinary tags-query symbols (+ optional type relationships) from the tree.
-	result := base.buildResult(root, vs.Code, path, opts)
+	result := base.buildResult(base.Capabilities(), root, vs.Code, path, opts)
 
 	// Rune symbols from the SAME tree, still in virtual coordinates.
 	var runeSyms []*Symbol

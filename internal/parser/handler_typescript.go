@@ -121,12 +121,21 @@ func (h *typescriptHandler) mapFunction(node *sitter.Node, source []byte) *Symbo
 	}
 }
 
+// declarationName returns a declaration's name node. TypeScript calls the field
+// "name"; most Flow declarations call it "id".
+func declarationName(node *sitter.Node) *sitter.Node {
+	if name := node.ChildByFieldName("name"); name != nil {
+		return name
+	}
+	return node.ChildByFieldName("id")
+}
+
 // resolveFunctionName extracts the function name from a function_declaration,
 // lexical_declaration (arrow function), or export_statement wrapping one of those.
 func (h *typescriptHandler) resolveFunctionName(node *sitter.Node, source []byte) string {
 	switch node.Type() {
-	case "function_declaration":
-		nameNode := node.ChildByFieldName("name")
+	case "function_declaration", "declare_function", "component_declaration", "hook_declaration":
+		nameNode := declarationName(node)
 		if nameNode == nil {
 			return ""
 		}
@@ -160,7 +169,7 @@ func findArrowFunctionName(node *sitter.Node, source []byte) string {
 }
 
 func (h *typescriptHandler) mapClass(node *sitter.Node, source []byte) *Symbol {
-	nameNode := node.ChildByFieldName("name")
+	nameNode := declarationName(node)
 	if nameNode == nil {
 		return nil
 	}
@@ -175,7 +184,7 @@ func (h *typescriptHandler) mapClass(node *sitter.Node, source []byte) *Symbol {
 }
 
 func (h *typescriptHandler) mapInterface(node *sitter.Node, source []byte) *Symbol {
-	nameNode := node.ChildByFieldName("name")
+	nameNode := declarationName(node)
 	if nameNode == nil {
 		return nil
 	}
@@ -190,7 +199,7 @@ func (h *typescriptHandler) mapInterface(node *sitter.Node, source []byte) *Symb
 }
 
 func (h *typescriptHandler) mapTypeAlias(node *sitter.Node, source []byte) *Symbol {
-	nameNode := node.ChildByFieldName("name")
+	nameNode := declarationName(node)
 	if nameNode == nil {
 		return nil
 	}

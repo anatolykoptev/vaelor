@@ -19,6 +19,8 @@ import (
 	"github.com/smacker/go-tree-sitter/typescript/tsx"
 	"github.com/smacker/go-tree-sitter/typescript/typescript"
 	"github.com/smacker/gum"
+
+	codeparser "github.com/anatolykoptev/vaelor/internal/parser"
 )
 
 // maxDiffChanges is the maximum number of human-readable change descriptions to include.
@@ -67,12 +69,14 @@ func ComputeASTDiff(bodyA, bodyB, language string) *DiffSummary {
 
 	srcA := []byte(bodyA)
 	srcB := []byte(bodyB)
+	ctx := context.Background()
+	if strings.EqualFold(language, "javascript") {
+		lang = codeparser.JavaScriptGrammar(ctx, srcA, srcB)
+	}
 
 	parser := sitter.NewParser()
 	defer parser.Close()
 	parser.SetLanguage(lang)
-
-	ctx := context.Background()
 
 	treeA, err := parser.ParseCtx(ctx, nil, srcA)
 	if err != nil || treeA == nil {
@@ -123,6 +127,7 @@ func lookupLanguage(language string) *sitter.Language {
 		return python.GetLanguage()
 	case "javascript":
 		// The TSX grammar: JSX is legal in JavaScript files (#1183).
+		// ComputeASTDiff switches to Flow for bodies TSX cannot read.
 		return tsx.GetLanguage()
 	case "typescript":
 		return typescript.GetLanguage()

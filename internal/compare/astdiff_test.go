@@ -143,3 +143,19 @@ func TestComputeASTDiff_JavaScriptJSX(t *testing.T) {
 		t.Errorf("Changes = %q, want %q", diff.Changes, want)
 	}
 }
+
+// Flow bodies are read with the Flow grammar. TSX reads this annotation as an
+// ERROR node, so the diff would report that instead of the parameter change.
+func TestComputeASTDiff_Flow(t *testing.T) {
+	bodyA := "function f(cb: Input => Value): void {\n  cb(1);\n}"
+	bodyB := "function f(cb: Input => Other): void {\n  cb(1);\n}"
+
+	diff := ComputeASTDiff(bodyA, bodyB, "javascript")
+	if diff == nil {
+		t.Fatal("expected a diff")
+	}
+	want := []string{"update type_identifier to Other"}
+	if diff.TotalChanges != 1 || len(diff.Changes) != 1 {
+		t.Fatalf("changes = %d %q, want %q", diff.TotalChanges, diff.Changes, want)
+	}
+}
