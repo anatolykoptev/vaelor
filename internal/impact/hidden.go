@@ -100,7 +100,6 @@ func FindHiddenCallers(ctx context.Context, client *oxcodes.Client, root string,
 	}
 	c := &classifier{ctx: ctx, root: root, target: target, files: map[string]*sourceFile{}}
 	defer c.close()
-	imports := importPattern(target.File)
 	dropped = make(map[string]int)
 	for _, m := range found.Matches {
 		if ctx.Err() != nil {
@@ -119,10 +118,8 @@ func FindHiddenCallers(ctx context.Context, client *oxcodes.Client, root string,
 			Confidence: math.Round((kindConfidence[kind]+bonus)*10) / 10}
 		switch {
 		case path == target.File:
-			h.near = 3
-		case filepath.Dir(path) == filepath.Dir(target.File):
 			h.near = 2
-		case imports.Match(c.load(path).src):
+		case filepath.Dir(path) == filepath.Dir(target.File):
 			h.near = 1
 		}
 		hidden = append(hidden, h)

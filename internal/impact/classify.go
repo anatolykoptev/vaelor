@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -199,14 +198,6 @@ func (c *classifier) declaresTarget(node *sitter.Node) bool {
 func isStringText(nodeType string) bool {
 	return slices.ContainsFunc([]string{"content", "fragment", "text", "escape", "string"},
 		func(part string) bool { return strings.Contains(nodeType, part) })
-}
-
-// importPattern matches a line that imports the target's file or package.
-func importPattern(target string) *regexp.Regexp {
-	base := filepath.Base(target)
-	names := regexp.QuoteMeta(strings.TrimSuffix(base, filepath.Ext(base))) + "|" +
-		regexp.QuoteMeta(filepath.Base(filepath.Dir(target)))
-	return regexp.MustCompile(`(?m)^\s*(?:import|from|use|#include)\b.*\b(?:` + names + `)\b|["'][^"'\n]*/(?:` + names + `)(?:\.\w+)?["']`)
 }
 
 // wordColumns returns the byte offsets where name stands as a whole word.

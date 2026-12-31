@@ -214,14 +214,12 @@ const t = ` + "`${helper()}`" + `; // keep:code
 func TestAnalyze_HiddenCallerRank(t *testing.T) {
 	t.Parallel()
 	files := map[string]string{
-		"lib/render.go":  "package lib\n\nfunc render() {}\nvar _ = render\n",
-		"lib/near.go":    "package lib\n\nvar _ = \"render\"\nvar _ = render\n",
-		"app/imports.go": "package app\n\nimport \"x/lib\"\n\nvar _ = lib.render\n",
-		"app/far.go":     "package app\n\nvar _ = page.render\n",
+		"lib/render.go": "package lib\n\nfunc render() {}\nvar _ = render\n",
+		"lib/near.go":   "package lib\n\nvar _ = \"render\"\nvar _ = render\n",
+		"app/far.go":    "package app\n\nvar _ = page.render\n",
 	}
 	matches := []oxcodes.SearchMatch{
-		{File: "app/far.go", Line: 3}, {File: "app/imports.go", Line: 5},
-		{File: "lib/near.go", Line: 3}, {File: "lib/near.go", Line: 4}, {File: "lib/render.go", Line: 4},
+		{File: "app/far.go", Line: 3}, {File: "lib/near.go", Line: 3}, {File: "lib/near.go", Line: 4}, {File: "lib/render.go", Line: 4},
 	}
 	for i := range maxHiddenCallers {
 		matches = append(matches, oxcodes.SearchMatch{File: "gone/z.go", Line: i + 1, Text: "render()"})
@@ -230,14 +228,14 @@ func TestAnalyze_HiddenCallerRank(t *testing.T) {
 
 	got := analyzeHidden(t, files, target, matches)
 	var head []string
-	for _, h := range got.HiddenCallers[:5] {
+	for _, h := range got.HiddenCallers[:4] {
 		head = append(head, fmt.Sprintf("%s:%d %.1f", h.File, h.Line, h.Confidence))
 	}
-	want := []string{"lib/render.go:4 0.9", "lib/near.go:4 0.9", "lib/near.go:3 0.7", "app/imports.go:5 0.9", "app/far.go:3 0.9"}
+	want := []string{"lib/render.go:4 0.9", "lib/near.go:4 0.9", "lib/near.go:3 0.7", "app/far.go:3 0.9"}
 	if !slices.Equal(head, want) {
 		t.Errorf("head = %q, want %q", head, want)
 	}
-	totals := map[string]int{"code": 4, "string": 1, "unparsed": maxHiddenCallers}
+	totals := map[string]int{"code": 3, "string": 1, "unparsed": maxHiddenCallers}
 	if len(got.HiddenCallers) != maxHiddenCallers || !maps.Equal(got.HiddenTotals, totals) {
 		t.Errorf("listed = %d totals = %v, want %d %v", len(got.HiddenCallers), got.HiddenTotals, maxHiddenCallers, totals)
 	}
