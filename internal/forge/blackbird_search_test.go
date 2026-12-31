@@ -349,8 +349,8 @@ func TestBlackbirdSearchHappyPath(t *testing.T) {
 	if r.Repo != "a/b" || r.Engine != "blackbird" {
 		t.Errorf("bad result: %+v", r)
 	}
-	if res.Total != 1 {
-		t.Errorf("Total = %d, want 1", res.Total)
+	if res.Total != 1 || res.TotalKnown {
+		t.Errorf("blackbird result count is an observed lower bound: %+v", res)
 	}
 }
 
@@ -498,5 +498,22 @@ func TestAutoBlackbirdSkippedWhenFull(t *testing.T) {
 	}
 	if bbCalls.Load() != 0 {
 		t.Errorf("blackbird called %d times despite full GitHub result", bbCalls.Load())
+	}
+}
+
+func TestBlackbirdBoundedAndFilteredTotalsAreUnknown(t *testing.T) {
+	payload := strings.Replace(testRouteJSON(), `"result_count":1`, `"result_count":20`, 1)
+	g := autoBlackbirdFixture(t, bbFetchResult{Status: 200, Payload: payload}, nil, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/a/b" {
+			_, _ = w.Write([]byte(`{"stargazers_count":1}`))
+			return
+		}
+		http.Error(w, "unexpected", 500)
+	})
+	for _, tc := range []struct{ minStars, want int }{{0, 1}, {10, 0}} {
+		result, err := g.SearchCode(t.Context(), "hit", nil, SearchCodeOptions{Engine: "blackbird", MaxResults: 1, MinStars: tc.minStars})
+		if err != nil || len(result.Results) != tc.want || result.TotalKnown || result.Total != tc.want {
+			t.Fatalf("bounded/filtered web count is not a known total (minStars=%d): %+v (%v)", tc.minStars, result, err)
+		}
 	}
 }

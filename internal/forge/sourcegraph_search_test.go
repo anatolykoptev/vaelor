@@ -228,8 +228,8 @@ data: {}
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(res.Results) != 1 {
-		t.Fatalf("len(results) = %d", len(res.Results))
+	if len(res.Results) != 1 || res.TotalKnown || res.Total != 1 {
+		t.Fatalf("bounded stream must not assert an exact total: %+v", res)
 	}
 	r := res.Results[0]
 	if r.Engine != "sourcegraph" || r.Repo != "gorilla/mux" {
@@ -313,7 +313,7 @@ data: {}
 
 	ghMux := http.NewServeMux()
 	ghMux.HandleFunc("GET /search/code", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `{"total_count":2,"incomplete_results":true,"items":[{"name":"a.go","path":"a.go","html_url":"https://github.com/o/r/blob/m/a.go","repository":{"full_name":"o/r"},"text_matches":[{"fragment":"needle x","matches":[{"text":"needle","indices":[0,6]}]}]}]}`)
+		fmt.Fprint(w, `{"total_count":2,"incomplete_results":false,"items":[{"name":"a.go","path":"a.go","html_url":"https://github.com/o/r/blob/m/a.go","repository":{"full_name":"o/r"},"text_matches":[{"fragment":"needle x","matches":[{"text":"needle","indices":[0,6]}]}]}]}`)
 	})
 	gh := autoSourcegraphFixture(ghMux, sse)
 
@@ -322,8 +322,8 @@ data: {}
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(res.Results) != 2 {
-		t.Fatalf("len(results) = %d, want 2 (merged, not duplicated)", len(res.Results))
+	if len(res.Results) != 2 || res.TotalKnown || res.Total != 2 {
+		t.Fatalf("overlapping providers cannot establish their union total: %+v", res)
 	}
 	first := res.Results[0]
 	if first.Engine != "github" {
@@ -369,5 +369,17 @@ func TestSearchCode_SourcegraphEngineNotConfigured(t *testing.T) {
 	_, err := gh.SearchCode(context.Background(), "x", nil, SearchCodeOptions{Engine: "sourcegraph"})
 	if err == nil {
 		t.Error("expected error when sourcegraph not configured")
+	}
+}
+
+func TestSourcegraphBoundedSampleTotalIsUnknown(t *testing.T) {
+	t.Parallel()
+	sse := "event: matches\ndata: " + `[{"type":"content","path":"first.go","repository":"github.com/o/r","lineMatches":[{"line":"needle one","lineNumber":1,"offsetAndLengths":[[0,6]]}]},{"type":"content","path":"second.go","repository":"github.com/o/r","lineMatches":[{"line":"needle two","lineNumber":2,"offsetAndLengths":[[0,6]]}]}]` + "\n\nevent: done\ndata: {}\n"
+	sg := sgStreamServer(t, sse)
+	gh := newTestGitHubForge(t, http.NewServeMux())
+	gh.sg = newTestSourcegraph(sg)
+	result, err := gh.SearchCode(t.Context(), "needle", nil, SearchCodeOptions{Engine: "sourcegraph", MaxResults: 1})
+	if err != nil || len(result.Results) != 1 || result.TotalKnown || result.Total != 1 {
+		t.Fatalf("bounded Sourcegraph sample claimed a complete total: %+v (%v)", result, err)
 	}
 }

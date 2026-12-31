@@ -111,11 +111,22 @@ type CodeResult struct {
 
 // CodeSearchResult is the full result of a code search.
 type CodeSearchResult struct {
-	Results      []CodeResult
-	Total        int
-	TotalUnknown bool // The provider did not supply a total and the page cannot establish one.
-	Query        string
-	Incomplete   bool
+	Results []CodeResult
+	Total   int
+	// TotalKnown requires positive producer evidence for a total in this
+	// result's scope. Old cache records default to false.
+	TotalKnown bool
+	Query      string
+	Incomplete bool
+}
+
+// normalizeTotal preserves a numeric observed lower bound for records without
+// positive count provenance, including JSON cached before TotalKnown existed.
+func (r *CodeSearchResult) normalizeTotal() {
+	if !r.TotalKnown || r.Total < len(r.Results) {
+		r.TotalKnown = false
+		r.Total = len(r.Results)
+	}
 }
 
 // SearchCodeOptions holds optional server-side filters for code search.

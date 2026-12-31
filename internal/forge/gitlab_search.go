@@ -21,33 +21,36 @@ func (g *GitLabForge) SearchCode(ctx context.Context, query string, repos []stri
 	if len(opts) > 0 {
 		opt = opts[0]
 	}
-	out := CodeSearchResult{Query: query}
+	out := CodeSearchResult{Query: query, TotalKnown: true}
+	seenRepos := make(map[string]bool)
 	perPage := opt.PerPage
 	if perPage <= 0 {
 		perPage = glSearchPerPage
 	}
 	page := max(1, opt.Page)
 	for idx, repo := range repos {
+		if seenRepos[repo] {
+			out.TotalKnown = false
+		}
+		seenRepos[repo] = true
 		hits, err := g.searchCodeInRepo(ctx, repo, query, perPage, page)
 		if err != nil {
 			return CodeSearchResult{}, err
 		}
 		out.Results = append(out.Results, hits.Results...)
 		out.Incomplete = out.Incomplete || hits.Incomplete
-		out.TotalUnknown = out.TotalUnknown || hits.TotalUnknown
+		out.TotalKnown = out.TotalKnown && hits.TotalKnown
 		out.Total += hits.Total
 		if opt.MaxResults > 0 && len(out.Results) >= opt.MaxResults {
 			if idx+1 < len(repos) {
-				out.TotalUnknown = true
+				out.TotalKnown = false
 			}
-			out.Incomplete = out.Incomplete || out.TotalUnknown || len(out.Results) > opt.MaxResults
+			out.Incomplete = out.Incomplete || !out.TotalKnown || len(out.Results) > opt.MaxResults
 			out.Results = out.Results[:opt.MaxResults]
 			break
 		}
 	}
-	if out.TotalUnknown {
-		out.Total = 0
-	}
+	out.normalizeTotal()
 	limitGitLabContent(&out, opt.MaxTotalChars)
 	return out, nil
 }
@@ -124,12 +127,12 @@ func gitLabCodePage(results []CodeResult, header http.Header, perPage, page int)
 	more := header.Get("X-Next-Page") != ""
 	total, err := strconv.Atoi(header.Get("X-Total"))
 	if err == nil && total >= len(results) {
-		return CodeSearchResult{Results: results, Total: total, Incomplete: more || page > 1 || total > len(results)}
+		return CodeSearchResult{Results: results, Total: total, TotalKnown: true, Incomplete: more || page > 1 || total > len(results)}
 	}
 	if more || page > 1 || len(results) >= perPage {
-		return CodeSearchResult{Results: results, TotalUnknown: true, Incomplete: true}
+		return CodeSearchResult{Results: results, Total: len(results), Incomplete: true}
 	}
-	return CodeSearchResult{Results: results, Total: len(results)}
+	return CodeSearchResult{Results: results, Total: len(results), TotalKnown: true}
 }
 
 // SearchIssues implements Forge.

@@ -37,7 +37,7 @@ func callSearchTool(t *testing.T, server *mcp.Server, name string, arguments any
 
 func TestSearchDocumentUnknownTotalAndOversizeRow(t *testing.T) {
 	t.Parallel()
-	page := forge.CodeSearchResult{Query: "needle", TotalUnknown: true, Incomplete: true, Results: []forge.CodeResult{{Repo: "demo/app", Path: "main.go", Engine: "gitlab", Content: "needle"}}}
+	page := forge.CodeSearchResult{Query: "needle", Incomplete: true, Results: []forge.CodeResult{{Repo: "demo/app", Path: "main.go", Engine: "gitlab", Content: "needle"}}}
 	res := codeSearchJSON(t.Context(), page)
 	var out map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(resultText(res)), &out); err != nil || string(out["total"]) != "1" || string(out["total_known"]) != "false" || string(out["count"]) != "1" || string(out["incomplete_results"]) != "true" {
@@ -54,20 +54,22 @@ func TestSearchDocumentUnknownTotalAndOversizeRow(t *testing.T) {
 func TestGitHubCodeSearchTotalBackwardCompatible(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		total     int
-		unknown   bool
-		rows      int
-		wantTotal int
-		wantKnown bool
+		name       string
+		total      int
+		unknown    bool
+		incomplete bool
+		rows       int
+		wantTotal  int
+		wantKnown  bool
 	}{
-		{"provider total", 12, false, 2, 12, true},
-		{"unknown total", 0, true, 2, 2, false},
-		{"fallback has more hits", 1, false, 2, 2, false},
-		{"unknown empty page", 0, true, 0, 0, false},
+		{"provider total", 12, false, false, 2, 12, true},
+		{"unknown total", 0, true, false, 2, 2, false},
+		{"fallback has more hits", 1, false, false, 2, 2, false},
+		{"unknown empty page", 0, true, false, 0, 0, false},
+		{"incomplete provider", 12, false, true, 2, 2, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			result := forge.CodeSearchResult{Query: "term", Total: tc.total, TotalUnknown: tc.unknown}
+			result := forge.CodeSearchResult{Query: "term", Total: tc.total, TotalKnown: !tc.unknown, Incomplete: tc.incomplete}
 			for i := 0; i < tc.rows; i++ {
 				result.Results = append(result.Results, forge.CodeResult{Repo: "demo/work", Path: "main.go", Engine: "github"})
 			}
@@ -84,7 +86,7 @@ func TestGitHubCodeSearchTotalBackwardCompatible(t *testing.T) {
 			if err := json.Unmarshal(raw, &legacy); err != nil {
 				t.Fatalf("legacy integer decoder failed: %v", err)
 			}
-			if err := json.Unmarshal(raw, &current); err != nil || legacy.Total != tc.wantTotal || legacy.Count != tc.rows || current.TotalKnown != tc.wantKnown || (!tc.wantKnown && !current.IncompleteResults) {
+			if err := json.Unmarshal(raw, &current); err != nil || legacy.Total != tc.wantTotal || legacy.Count != tc.rows || current.TotalKnown != tc.wantKnown || ((!tc.wantKnown || tc.wantTotal > tc.rows) && !current.IncompleteResults) {
 				t.Fatalf("bad numeric total contract: %s (%v)", raw, err)
 			}
 			var fields map[string]json.RawMessage

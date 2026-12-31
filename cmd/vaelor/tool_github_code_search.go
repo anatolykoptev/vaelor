@@ -74,7 +74,7 @@ func registerGithubCodeSearch(server *mcp.Server, _ Config, deps analyze.Deps) {
 			"those are broader searches that rank pages and findings, this matches code with GitHub search syntax. " +
 			"Also prefer it over `web_url_read` when you have a GitHub search URL. " +
 			"Supports GitHub search syntax: 'func resize language:python', 'className path:src/'. " +
-			"total is always a number; total_known=false means it is the number of observed hits, a lower bound rather than a provider total. " +
+			"total is always a number; total_known=false means it counts observed result rows before output trimming, not a verified provider total. " +
 			"Requires GITHUB_TOKEN for higher rate limits.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input GithubCodeSearchInput) (*mcp.CallToolResult, error) {
 		return handleGithubCodeSearch(ctx, input, deps)
@@ -145,7 +145,7 @@ func codeSearchJSON(ctx context.Context, result forge.CodeSearchResult) *mcp.Cal
 	// Preserve the v1.85 numeric total contract. A partial page may have no
 	// provider total; fallback engines can add hits beyond that count.
 	// In either case report a lower bound, not a fabricated exact total.
-	out.TotalKnown = !result.TotalUnknown && result.Total >= len(result.Results)
+	out.TotalKnown = result.TotalKnown && !result.Incomplete && result.Total >= len(result.Results)
 	out.Total = len(result.Results)
 	if out.TotalKnown {
 		out.Total = result.Total
@@ -170,7 +170,7 @@ func codeSearchJSON(ctx context.Context, result forge.CodeSearchResult) *mcp.Cal
 	return searchDocument(ctx, len(rows), func(n int) any {
 		out.Results = rows[:n]
 		out.Count = n
-		out.IncompleteResults = result.Incomplete || !out.TotalKnown || n < len(rows)
+		out.IncompleteResults = result.Incomplete || !out.TotalKnown || n < len(rows) || out.Total > n
 		return out
 	})
 }

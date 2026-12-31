@@ -25,8 +25,9 @@ func (f *fakeGitHubCodeSearchForge) FetchREADME(ctx context.Context, slug string
 
 func (f *fakeGitHubCodeSearchForge) SearchCode(ctx context.Context, query string, repos []string, opts ...forge.SearchCodeOptions) (forge.CodeSearchResult, error) {
 	return forge.CodeSearchResult{
-		Query: query,
-		Total: 1,
+		Query:      query,
+		Total:      1,
+		TotalKnown: true,
 		Results: []forge.CodeResult{
 			{
 				Name:    "main.go",

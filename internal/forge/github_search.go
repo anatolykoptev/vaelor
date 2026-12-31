@@ -79,6 +79,7 @@ func (g *GitHubForge) SearchCode(ctx context.Context, query string, repos []stri
 		result = CodeSearchResult{}
 	}
 	result.Query = q
+	result.normalizeTotal()
 
 	if engine == "auto" && g.sg != nil {
 		result = g.supplementFromSourcegraph(ctx, result, query, repos, opt, maxResults, perPage)
@@ -138,6 +139,12 @@ func mergeCodeSearchExtras(dst CodeSearchResult, extras []CodeResult, want int) 
 			break
 		}
 	}
+	// Supplemental indexes can overlap, even if this particular page
+	// contains distinct files. The union total is not their sum.
+	if len(extras) > 0 {
+		dst.TotalKnown = false
+		dst.Total = len(dst.Results)
+	}
 	return dst
 }
 
@@ -160,7 +167,6 @@ func (g *GitHubForge) supplementFromBlackbird(ctx context.Context, result CodeSe
 	if len(extra.Results) == 0 {
 		return result
 	}
-	result.Total += extra.Total
 	return mergeCodeSearchExtras(result, extra.Results, want)
 }
 
@@ -184,13 +190,12 @@ func (g *GitHubForge) supplementFromSourcegraph(ctx context.Context, result Code
 		return result
 	}
 
-	result.Total += extra.Total
 	return mergeCodeSearchExtras(result, extra.Results, want)
 }
 
 // ghCodeSearchResponse is the GitHub Code Search API response.
 type ghCodeSearchResponse struct {
-	TotalCount        int                `json:"total_count"`
+	TotalCount        *int               `json:"total_count"`
 	IncompleteResults bool               `json:"incomplete_results"`
 	Items             []ghCodeSearchItem `json:"items"`
 }
@@ -226,6 +231,7 @@ type ghCodeSearchTextMatch struct {
 func (g *GitHubForge) collectCodeSearchResults(ctx context.Context, q, sort, order string, perPage, page, maxResults, minStars int, terms []string, maxFragmentChars, maxTotalChars, contextLines, contextResults int) (CodeSearchResult, error) {
 	var result CodeSearchResult
 	currentPage := page
+	firstPage := true
 	seen := make(map[uint64]struct{})
 
 	for {
@@ -238,11 +244,18 @@ func (g *GitHubForge) collectCodeSearchResults(ctx context.Context, q, sort, ord
 			return CodeSearchResult{}, err
 		}
 
-		if result.Total == 0 {
-			result.Total = data.TotalCount
+		if firstPage {
+			if data.TotalCount != nil && *data.TotalCount >= 0 {
+				result.Total = *data.TotalCount
+				result.TotalKnown = minStars <= 0
+			}
+			firstPage = false
+		} else if data.TotalCount == nil || *data.TotalCount != result.Total {
+			result.TotalKnown = false
 		}
 		if data.IncompleteResults {
 			result.Incomplete = true
+			result.TotalKnown = false
 		}
 
 		if len(data.Items) == 0 {
@@ -254,11 +267,17 @@ func (g *GitHubForge) collectCodeSearchResults(ctx context.Context, q, sort, ord
 			return CodeSearchResult{}, err
 		}
 
+		if len(pageResults) != len(data.Items) {
+			// The provider total does not include local filtering.
+			result.TotalKnown = false
+		}
+
 		// Dedupe results whose fragments are identical modulo whitespace —
 		// vendored/copied files surface the same snippet across repos.
 		for _, r := range pageResults {
 			h := contentFingerprint(r.Content)
 			if _, dup := seen[h]; dup {
+				result.TotalKnown = false
 				continue
 			}
 			seen[h] = struct{}{}
@@ -281,6 +300,7 @@ func (g *GitHubForge) collectCodeSearchResults(ctx context.Context, q, sort, ord
 		currentPage++
 	}
 
+	result.normalizeTotal()
 	g.expandCodeSearchContext(ctx, result.Results, terms, contextLines, contextResults)
 	return result, nil
 }

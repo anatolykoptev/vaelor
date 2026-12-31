@@ -347,7 +347,7 @@ func TestGitLabSearchCodePageBounds(t *testing.T) {
 			_, _ = w.Write([]byte(`[{"filename":"main.go","path":"main.go","data":"a界b","ref":"dev"}]`))
 		})}
 		got, err := g.SearchCode(t.Context(), "term", []string{"owner/repo"}, SearchCodeOptions{PerPage: 1, MaxTotalChars: 3})
-		if err != nil || !got.Incomplete || len(got.Results) != 1 || got.Results[0].Content != "a" || got.TotalUnknown != (total == "") || (total != "" && got.Total != 3) {
+		if err != nil || !got.Incomplete || len(got.Results) != 1 || got.Results[0].Content != "a" || got.TotalKnown != (total != "") || (total != "" && got.Total != 3) {
 			t.Fatalf("page total %q: %+v, %v", total, got, err)
 		}
 	}
