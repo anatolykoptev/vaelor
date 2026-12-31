@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.87.2](https://github.com/anatolykoptev/vaelor/compare/v1.87.1...v1.87.2) (2026-12-31)
+
+
+### Fixed
+
+* **dead_code:** find stored scores and stop flagging called Python hooks ([#1162](https://github.com/anatolykoptev/vaelor/issues/1162)) ([c15d87a](https://github.com/anatolykoptev/vaelor/commit/c15d87a7ead48a8d5cda11e4060cc908493eec37)), closes [#1149](https://github.com/anatolykoptev/vaelor/issues/1149) [#972](https://github.com/anatolykoptev/vaelor/issues/972)
+
 ## [1.87.1](https://github.com/anatolykoptev/vaelor/compare/v1.87.0...v1.87.1) (2026-12-31)
 
 
