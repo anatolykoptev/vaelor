@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -603,6 +604,9 @@ func loadConfig() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	if _, err := forge.ParseResearchOwners(env.Str("RESEARCH_GITHUB_PRIVATE_OWNERS", "")); err != nil {
+		return Config{}, fmt.Errorf("RESEARCH_GITHUB_PRIVATE_OWNERS: %w", err)
+	}
 	mode, err := parseFusionMode(env.Str("ANALYZE_RANK_FUSION_MODE", string(analyze.FusionModeMinmax)))
 	if err != nil {
 		return Config{}, err
@@ -982,4 +986,25 @@ func parsePathMappings(raw string) []analyze.PathMapping {
 // LLM_API_BASE never starts receiving search text on its own.
 func researchPhrases() research.PhraseSource {
 	return research.NewPhraseSource(env.Str("RESEARCH_LLM_BASE", ""), env.Str("RESEARCH_LLM_API_KEY", ""), env.Str("RESEARCH_LLM_MODEL", ""))
+}
+
+// researchGitHub is the client for public GitHub research. It takes only its
+// own settings, never GITHUB_TOKEN, GH_TOKEN or the GitHub App.
+func researchGitHub() *forge.GitHubForge {
+	// loadConfig has already rejected a malformed list at startup.
+	owners, _ := forge.ParseResearchOwners(env.Str("RESEARCH_GITHUB_PRIVATE_OWNERS", ""))
+	return forge.NewResearchGitHub(env.Str("RESEARCH_GITHUB_TOKEN", ""), owners)
+}
+
+// Name the setting that lifts the anonymous limit to someone who has a token
+// configured for other work.
+func hintResearchToken(r *research.GitHubReport, client *forge.GitHubForge) {
+	if client.Authenticated() || (env.Str("GITHUB_TOKEN", "") == "" && env.Str("GH_TOKEN", "") == "") {
+		return
+	}
+	limited := func(s string) bool { return strings.Contains(s, "GitHub rate or access limit") }
+	if slices.ContainsFunc(r.Warnings, limited) ||
+		slices.ContainsFunc(r.Projects, func(p research.ProjectScan) bool { return limited(p.Issue) }) {
+		r.Warnings = append(r.Warnings, "research ignores GITHUB_TOKEN; set RESEARCH_GITHUB_TOKEN to raise the anonymous limit")
+	}
 }

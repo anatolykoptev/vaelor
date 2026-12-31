@@ -233,6 +233,8 @@ Reaching a remote host uses the system `ssh` binary directly; Vaelor doesn't mai
 | `RESEARCH_LLM_BASE` | *(off)* | OpenAI-compatible base URL that suggests extra repository searches, see [Model search phrases](#model-search-phrases) |
 | `RESEARCH_LLM_MODEL` | *(off)* | Model name on that endpoint. Both this and the base URL are required |
 | `RESEARCH_LLM_API_KEY` | *(optional)* | Key for that endpoint, not needed for a local server |
+| `RESEARCH_GITHUB_TOKEN` | *(off)* | Token for GitHub research only, see [Research token](#research-token) |
+| `RESEARCH_GITHUB_PRIVATE_OWNERS` | *(off)* | Owners whose private repositories research may read, `owner` or `owner=token` |
 | `GITHUB_TOKEN` | *(optional)* | Higher API rate limits, private repos |
 | `WORKSPACE_DIR` | `/tmp/go-code-workspace` | Temp directory for cloned repos |
 | `MAX_FILE_KB` | `512` | Max file size to parse (KB) |
@@ -274,6 +276,26 @@ vaelor research --github-query "limit how many requests each client can make per
 - No model is asked when `--github-repo` names the repositories.
 - Use a model with reasoning turned off: the answer is limited to 120 tokens, and no setting here turns reasoning off. The tested setup is LFM3-1.7B 8-bit on a local OpenAI-compatible server with thinking disabled.
 - A run can then use four repository searches instead of two, so GitHub's anonymous limit of 10 searches a minute is reached sooner.
+
+### Research token
+
+GitHub research is anonymous by default: 60 requests an hour and 10 searches a minute. It never uses `GITHUB_TOKEN`, `GH_TOKEN` or the GitHub App. Set `RESEARCH_GITHUB_TOKEN` to raise the limit. For public research a fine-grained token with "Public repositories (read-only)" access and no other permission is enough.
+
+The token is sent only to `https://api.github.com`, redirects are not followed, and a rejected token is reported without falling back to anonymous access. Only public repositories are read, even if the token can see more.
+
+To also search and read private repositories, list their owners:
+
+```bash
+# owner uses RESEARCH_GITHUB_TOKEN. owner=token uses its own token, for that owner only.
+export RESEARCH_GITHUB_PRIVATE_OWNERS="my-user,my-org=$MY_ORG_TOKEN"
+```
+
+- Such a token needs read-only access to Contents and Metadata of those repositories. A GitHub App installation token covers one owner, so give each its own entry.
+- At most five owners are used. Each distinct token adds one repository search.
+- A `github_query` with anything other than letters, digits, spaces and `- _ . , + # / ' ?` (search syntax such as `:` or `@`, quotes, parentheses) is searched anonymously and without private repositories.
+- Private results are ranked apart from public ones, appear in `private_examples`, and carry `"private": true`. Do not copy them into public work.
+- Private repositories of any other owner are reported like missing ones.
+- On a shared MCP server, **every client that can call the tool can read those private repositories.**
 
 ## Architecture
 

@@ -31,12 +31,14 @@ func newResearchCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: researchCommandName, Short: "Find public GitHub implementations and optionally compare local code",
 		Long: "Describe the task with --github-query. Optionally supply --repo to compare local code. No clone or external code execution. " +
+			"GitHub is read anonymously unless RESEARCH_GITHUB_TOKEN is set. Private repositories are read only " +
+			"for owners in RESEARCH_GITHUB_PRIVATE_OWNERS and are marked private. " +
 			"A model is asked only when RESEARCH_LLM_BASE and RESEARCH_LLM_MODEL are set, and receives only --github-query. " +
 			"Only --github-* fields select external sources. Keep --github-query public. Output is JSON. " +
 			"Missing examples are inconclusive. Check project issues, file counts and warnings.",
 		Args: cobra.NoArgs, SilenceUsage: true, SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runResearch(cmd.Context(), cmd.OutOrStdout(), in, forge.NewPublicGitHub())
+			return runResearch(cmd.Context(), cmd.OutOrStdout(), in, researchGitHub())
 		},
 	}
 	flags := cmd.Flags()
@@ -68,7 +70,8 @@ func (in CodeResearchInput) githubMode() bool {
 }
 
 // Keep the local root on the ordinary MCP validation and path-mapping path.
-// Never turn a local slug into a clone or inherit credentials for public search.
+// Never turn a local slug into a clone, or inherit the server's GitHub
+// credentials: only the RESEARCH_GITHUB_* settings reach the research client.
 func githubResearchResult(ctx context.Context, in CodeResearchInput, deps analyze.Deps, client *forge.GitHubForge) *mcp.CallToolResult {
 	limits := research.LocalReadLimits{
 		MaxFileBytes: deps.MaxFileBytes,
@@ -149,6 +152,7 @@ func collectResearch(ctx context.Context, in CodeResearchInput, client *forge.Gi
 	if err != nil {
 		return nil, err
 	}
+	hintResearchToken(report, client)
 	// Cancellation of the whole research request must reach its caller.
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -190,16 +194,19 @@ func fitGitHubReport(r *research.GitHubReport, limit int) ([]byte, error) {
 // secondary row before losing the test or the call that connects them.
 func shrinkResearchReport(r *research.GitHubReport) bool {
 	switch {
+	case len(r.PrivateExamples) > 1:
+		r.PrivateExamples = r.PrivateExamples[:len(r.PrivateExamples)-1]
 	case len(r.Examples) > 1:
 		r.Examples = r.Examples[:len(r.Examples)-1]
 	case dropUnlinkedMatch(r):
 		return true
 	case len(r.Queries) > 0:
 		r.Queries, r.ModelQueries = nil, nil
-	case len(r.Projects) > 1 && len(r.Examples) == 1:
-		// The highest-ranked example may belong to the last project.
-		r.Projects = slices.DeleteFunc(r.Projects, func(p research.ProjectScan) bool { return p.Repo != r.Examples[0].Repo })
-	case len(r.Examples) == 1 && trimExample(&r.Examples[0], len(r.Local) == 1):
+	case dropExtraProjects(r):
+		return true
+	case len(r.Examples) == 1 && trimExample(&r.Examples[0], r.Local):
+		return true
+	case len(r.PrivateExamples) == 1 && trimExample(&r.PrivateExamples[0], r.Local):
 		return true
 	default:
 		return trimLocalEvidence(r)
@@ -228,6 +235,24 @@ func trimLocalMatch(m *research.LocalMatch) bool {
 	return false
 }
 
+// The top public and the top private example, whose rows stay.
+func topExamples(r *research.GitHubReport) []research.Example {
+	return slices.Concat(r.Examples[:min(len(r.Examples), 1)], r.PrivateExamples[:min(len(r.PrivateExamples), 1)])
+}
+
+// The highest-ranked example may belong to the last project.
+func dropExtraProjects(r *research.GitHubReport) bool {
+	top := topExamples(r)
+	if len(top) == 0 {
+		return false
+	}
+	before := len(r.Projects)
+	r.Projects = slices.DeleteFunc(r.Projects, func(p research.ProjectScan) bool {
+		return !slices.ContainsFunc(top, func(e research.Example) bool { return e.Repo == p.Repo })
+	})
+	return len(r.Projects) < before
+}
+
 // Keep the comparison target visible.
 func dropUnlinkedMatch(r *research.GitHubReport) bool {
 	if len(r.Local) < 2 {
@@ -235,7 +260,7 @@ func dropUnlinkedMatch(r *research.GitHubReport) bool {
 	}
 	for i := len(r.Local) - 1; i >= 0; i-- {
 		name := r.Local[i].Location()
-		if len(r.Examples) > 0 && name == r.Examples[0].CompareWith {
+		if slices.ContainsFunc(topExamples(r), func(e research.Example) bool { return e.CompareWith == name }) {
 			continue
 		}
 		r.Local = slices.Delete(r.Local, i, i+1)
@@ -244,7 +269,7 @@ func dropUnlinkedMatch(r *research.GitHubReport) bool {
 	return false
 }
 
-func trimExample(e *research.Example, singleLocal bool) bool {
+func trimExample(e *research.Example, local []research.LocalMatch) bool {
 	switch {
 	case e.NextCheck != "" || len(e.SharedTerms) > 0:
 		e.NextCheck, e.SharedTerms = "", nil
@@ -260,7 +285,7 @@ func trimExample(e *research.Example, singleLocal bool) bool {
 		trimExampleReference(e)
 	case len(e.SharedCalls) == 1:
 		e.SharedCalls = nil
-	case singleLocal && e.CompareWith != "":
+	case len(local) == 1 && e.CompareWith == local[0].Location() && e.CompareWith != "":
 		// The one remaining local row already names this target.
 		e.CompareWith = ""
 	default:
