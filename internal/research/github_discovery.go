@@ -38,6 +38,7 @@ func taskVocabulary(text string) string {
 // Use the user's literal search for short technical phrases. For prose,
 // split on grammatical boundaries so that "how do I ..." cannot consume
 // the repository budget. Only the explicitly public text enters this pass.
+// An optional model adds phrases afterwards from that same public text.
 func discoveryPhrases(text string) []string {
 	words := strings.Fields(text)
 	if strings.ContainsAny(text, "\":") {
@@ -249,7 +250,7 @@ func topicPhrase(groups [][]string) string {
 
 // Fuse ranks only after validating and deduplicating the candidates.
 // A result repeated by a provider cannot promote itself by repetition.
-func mergeTargets(pages [][]forge.RepoSearchResult, query reuseQuery) []githubTarget {
+func mergeTargets(pages [][]forge.RepoSearchResult, query reuseQuery, suggested ...reuseQuery) []githubTarget {
 	repos := make(map[string]forge.RepoSearchResult)
 	lists := make([][]string, len(pages))
 	for i, hits := range pages {
@@ -269,7 +270,13 @@ func mergeTargets(pages [][]forge.RepoSearchResult, query reuseQuery) []githubTa
 	// simply by appearing twice.
 	ranked := rerank.RRF(githubMaxRepos, lists...)
 	for i, hit := range ranked {
-		ranked[i].Score *= projectRelevance(query, repos[hit.ID])
+		// A model phrase names the kind of library in other words than the
+		// description. Score it on its own, so it can only raise a project.
+		relevance := projectRelevance(query, repos[hit.ID])
+		for _, q := range suggested {
+			relevance = max(relevance, projectRelevance(q, repos[hit.ID]))
+		}
+		ranked[i].Score *= relevance
 	}
 	slices.SortStableFunc(ranked, func(a, b rerank.Fused) int { return cmp.Compare(b.Score, a.Score) })
 	includeTopicContext(ranked, repos, query)

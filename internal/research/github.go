@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
@@ -26,6 +27,7 @@ const (
 
 // GitHubQuery is the entire outbound search input. The checkout, local
 // symbol, task text and local code are never inputs to repository discovery.
+// The optional Phrases model receives Query alone.
 type GitHubQuery struct {
 	Query    string
 	Language string
@@ -33,6 +35,7 @@ type GitHubQuery struct {
 	Symbol   string
 	Path     string
 	Limit    int
+	Phrases  PhraseSource
 }
 
 type githubSource interface {
@@ -44,13 +47,15 @@ type githubSource interface {
 
 type GitHubReport struct {
 	linkQuery reuseQuery
-	Mode      string        `json:"mode"`
-	Local     []LocalMatch  `json:"local"`
-	Queries   []string      `json:"queries,omitempty"`
-	Projects  []ProjectScan `json:"projects"`
-	Examples  []Example     `json:"examples"`
-	Warnings  []string      `json:"warnings,omitempty"`
-	Truncated bool          `json:"truncated,omitempty"`
+	Mode      string       `json:"mode"`
+	Local     []LocalMatch `json:"local"`
+	Queries   []string     `json:"queries,omitempty"`
+	// ModelQueries lists the entries of Queries that a model suggested.
+	ModelQueries []string      `json:"model_queries,omitempty"`
+	Projects     []ProjectScan `json:"projects"`
+	Examples     []Example     `json:"examples"`
+	Warnings     []string      `json:"warnings,omitempty"`
+	Truncated    bool          `json:"truncated,omitempty"`
 }
 
 type LocalMatch struct {
@@ -183,9 +188,17 @@ func GitHubReuse(ctx context.Context, local Input, public GitHubQuery, client gi
 	localWarnings := len(out.Warnings)
 	external, cancel := context.WithTimeout(ctx, githubTimeout)
 	defer cancel()
+	var modelWarning string
 	if len(targets) == 0 {
+		suggested := askPhrases(external, public.Phrases, public.Query)
 		public.Query = taskVocabulary(public.Query)
-		targets = out.discover(external, public, client)
+		var phrases []string
+		targets, phrases, modelWarning = out.discover(external, public, client, suggested)
+		// Source code is written in Latin script. A description without any
+		// cannot rank examples, so rank them by the model phrases instead.
+		if len(phrases) > 0 && !strings.ContainsFunc(public.Query, func(r rune) bool { return unicode.Is(unicode.Latin, r) }) {
+			public.Query = strings.Join(phrases, " ")
+		}
 	}
 	for _, t := range targets {
 		if external.Err() != nil {
@@ -214,6 +227,9 @@ func GitHubReuse(ctx context.Context, local Input, public GitHubQuery, client gi
 		}
 	case len(out.Examples) == 0:
 		out.Warnings = append(out.Warnings, "no implementation verified in sampled files")
+	}
+	if modelWarning != "" {
+		out.Warnings = append(out.Warnings, modelWarning)
 	}
 	return out, nil
 }
@@ -310,20 +326,15 @@ func qualifiedName(receiver, name string) string {
 	return name
 }
 
-func (out *GitHubReport) discover(ctx context.Context, q GitHubQuery, client githubSource) []githubTarget {
+// discover runs the phrases taken from the description first and unchanged,
+// then at most two distinct model phrases. It returns the added phrases and
+// a warning when the model could not help.
+func (out *GitHubReport) discover(ctx context.Context, q GitHubQuery, client githubSource, suggested func() ([]string, string)) ([]githubTarget, []string, string) {
 	var ranked [][]forge.RepoSearchResult
-	queries := discoveryPhrases(q.Query)
-	if len(queries) == 0 {
-		out.Warnings = append(out.Warnings, "no searchable public terms, describe the operation or technology")
-		return nil
-	}
-	for i, phrase := range queries {
-		if ctx.Err() != nil {
-			break
-		}
-		if i == 1 && len(ranked) != 0 {
-			phrase = followupPhrase(queries[0], phrase, ranked[0])
-		}
+	var searched []string
+	limited := false
+	search := func(phrase string) string {
+		searched = append(searched, strings.TrimSuffix(phrase, " in:readme"))
 		query := phrase + " is:public archived:false fork:false"
 		if q.Language != "" {
 			query += " language:" + q.Language
@@ -332,19 +343,53 @@ func (out *GitHubReport) discover(ctx context.Context, q GitHubQuery, client git
 		page, err := client.SearchRepos(ctx, query, "")
 		if err != nil {
 			out.Warnings = append(out.Warnings, "repository search: "+sourceIssue(err))
-			if forge.IsGitHubAccessLimited(err) {
-				break
-			}
-			continue
+			limited = forge.IsGitHubAccessLimited(err)
+			return query
 		}
 		if page.Incomplete {
 			out.Warnings = append(out.Warnings, "GitHub reported incomplete repository search results")
 		}
 		ranked = append(ranked, page.Results)
+		return query
+	}
+	queries := discoveryPhrases(q.Query)
+	for i, phrase := range queries {
+		if ctx.Err() != nil || limited {
+			break
+		}
+		if i == 1 && len(ranked) != 0 {
+			phrase = followupPhrase(queries[0], phrase, ranked[0])
+		}
+		search(phrase)
+	}
+	var added []string
+	var warning string
+	if !limited {
+		var phrases []string
+		phrases, warning = suggested()
+		for _, phrase := range phrases {
+			if len(added) == maxModelPhrases || ctx.Err() != nil || limited {
+				break
+			}
+			if slices.ContainsFunc(searched, func(s string) bool { return strings.EqualFold(s, phrase) }) {
+				continue
+			}
+			added = append(added, phrase)
+			out.ModelQueries = append(out.ModelQueries, search(phrase))
+		}
+	}
+	if len(queries) == 0 && len(added) == 0 {
+		out.Warnings = append(out.Warnings, "no searchable public terms, describe the operation or technology")
+		return nil, nil, warning
 	}
 	query := parseReuseQuery(q.Query)
 	query.joined = joinedTerms(q.Query)
-	return mergeTargets(ranked, query)
+	suggestedQueries := make([]reuseQuery, len(added))
+	for i, phrase := range added {
+		suggestedQueries[i] = parseReuseQuery(phrase)
+		suggestedQueries[i].joined = joinedTerms(phrase)
+	}
+	return mergeTargets(ranked, query, suggestedQueries...), added, warning
 }
 
 func sourceIssue(err error) string {
