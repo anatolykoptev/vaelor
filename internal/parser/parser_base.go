@@ -34,6 +34,10 @@ type Capabilities struct {
 	// capture a zero-value copy and miss any subsequent field writes on the
 	// singleton.
 	MapCapture func(captureName string, node *sitter.Node, src []byte) *Symbol
+
+	// Alternate, when set, names a second grammar worth trying for a path whose
+	// source this grammar parses with errors. See parseSource.
+	Alternate func(path string) (Capabilities, bool)
 }
 
 // parserBase is a composable base for LanguageHandler implementations.
@@ -67,35 +71,35 @@ func (p *parserBase) Capabilities() Capabilities {
 // If SitterLanguage is nil, it falls back to regex-based tokenization.
 // Handlers that need custom preprocessing should embed parserBase and override Parse.
 func (p *parserBase) Parse(path string, src []byte, opts ParseOpts) (*ParseResult, error) {
-	lang := p.Capabilities().SitterLanguage
-	if lang == nil {
+	caps := p.Capabilities()
+	if caps.SitterLanguage == nil {
 		return fallbackParse(path, src, p.lang), nil
 	}
 
-	root, closeTree, err := parseTree(opts.Ctx, lang, src, opts.Parser)
+	caps, root, closeTree, err := parseSource(opts.Ctx, caps, path, src, opts.Parser)
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
 	defer closeTree()
 
-	return p.buildResult(root, src, path, opts), nil
+	return p.buildResult(caps, root, src, path, opts), nil
 }
 
 // buildResult runs the TagsQuery (and, when requested, the RelationshipsQuery)
 // against an already-parsed tree root and returns the populated ParseResult.
+// caps must belong to the grammar that parsed root.
 // Split out of Parse so ONE parsed tree can drive both the tags query and an
 // extra AST walk without re-parsing: the Svelte single-parse path
 // (parseSvelteWithRunes) calls this and then walks the SAME root for rune
 // symbols before closing the tree, eliminating the former double parse of the
 // .svelte <script> bytes (issue #401).
-func (p *parserBase) buildResult(root *sitter.Node, src []byte, path string, opts ParseOpts) *ParseResult {
+func (p *parserBase) buildResult(caps Capabilities, root *sitter.Node, src []byte, path string, opts ParseOpts) *ParseResult {
 	result := &ParseResult{
 		File:     path,
 		Language: p.lang,
 		Symbols:  make([]*Symbol, 0),
 		Imports:  make([]string, 0),
 	}
-	caps := p.Capabilities()
 	runQueryWithCaps(result, caps, root, src, path, opts)
 	if opts.IncludeTypeRels && caps.RelationshipsQuery != nil {
 		result.TypeRels = runRelQuery(caps.RelationshipsQuery, root, src, path, p.lang)

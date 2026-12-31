@@ -15,6 +15,7 @@ var tsxCallsQueryBytes []byte
 // cannot parse it (#1183).
 // Reuses the TypeScript tags/rels queries (all TS node types exist in TSX grammar)
 // but uses a separate calls query with JSX-specific patterns.
+// A JavaScript file it cannot read cleanly is retried with the Flow grammar.
 type tsxHandler struct {
 	parserBase
 }
@@ -30,6 +31,7 @@ func init() {
 			CallsQuery:         mustCompileQuery(tsxCallsQueryBytes, lang, "tsx_calls.scm"),
 			RelationshipsQuery: mustCompileQuery(tsRelsQueryBytes, lang, "typescript_rels.scm (tsx)"),
 			MapCapture:         tsxLang.MapCapture,
+			Alternate:          flowAlternate,
 		}
 	})
 	registerHandler(tsxLang)

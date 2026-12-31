@@ -1,10 +1,13 @@
 package compare
 
 import (
+	"context"
 	"slices"
 	"testing"
 
 	"github.com/smacker/gum"
+
+	"github.com/anatolykoptev/vaelor/internal/parser"
 )
 
 func TestComputeASTDiff_Modified(t *testing.T) {
@@ -141,5 +144,44 @@ func TestComputeASTDiff_JavaScriptJSX(t *testing.T) {
 	}
 	if want := "update identifier(helper) to renamed"; !slices.Contains(diff.Changes, want) {
 		t.Errorf("Changes = %q, want %q", diff.Changes, want)
+	}
+}
+
+// Flow bodies are read with the Flow grammar, which names a type "identifier".
+// TSX reads this body with an error and calls it "type_identifier".
+func TestComputeASTDiff_Flow(t *testing.T) {
+	bodyA := "function f(x: Before): void {\n  let y: Input => Value = x;\n}"
+	bodyB := "function f(x: After): void {\n  let y: Input => Value = x;\n}"
+
+	diff := ComputeASTDiff(bodyA, bodyB, "javascript")
+	if diff == nil {
+		t.Fatal("expected a diff")
+	}
+	want := []string{"update identifier(Before) to After"}
+	if !slices.Equal(diff.Changes, want) {
+		t.Fatalf("changes = %q, want %q", diff.Changes, want)
+	}
+}
+
+// A .tsx symbol's language is "typescript", whose grammar cannot read JSX.
+func TestAnnotateASTDiffs_TSX(t *testing.T) {
+	symbol := func(text string) *parser.Symbol {
+		return &parser.Symbol{
+			Language: "typescript",
+			File:     "a.tsx",
+			Body:     "function A() {\n  return <p>Don't stop {" + text + "} now</p>;\n}",
+		}
+	}
+	matches := []SymbolMatch{{MatchType: MatchModified, SymbolA: symbol("one"), SymbolB: symbol("two")}}
+
+	annotateASTDiffs(context.Background(), matches)
+
+	diff := matches[0].Diff
+	if diff == nil {
+		t.Fatal("expected a diff")
+	}
+	want := []string{"update identifier(one) to two"}
+	if !slices.Equal(diff.Changes, want) {
+		t.Fatalf("changes = %q, want %q", diff.Changes, want)
 	}
 }
