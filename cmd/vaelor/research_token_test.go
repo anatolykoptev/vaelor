@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
 	"github.com/anatolykoptev/vaelor/internal/research"
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -170,8 +172,12 @@ func (f *fakeGitHub) RoundTrip(req *http.Request) (*http.Response, error) {
 // research runs the CLI command with the given settings against the fake.
 func (f *fakeGitHub) research(t *testing.T, env map[string]string, args ...string) (research.GitHubReport, string) {
 	t.Helper()
-	for _, key := range []string{"GITHUB_TOKEN", "GH_TOKEN", "RESEARCH_GITHUB_TOKEN", "RESEARCH_GITHUB_PRIVATE_OWNERS", "RESEARCH_LLM_BASE", "RESEARCH_LLM_MODEL", "RESEARCH_LLM_API_KEY"} {
-		t.Setenv(key, env[key])
+	for _, key := range []string{"GITHUB_TOKEN", "GH_TOKEN", "RESEARCH_GITHUB_TOKEN", "RESEARCH_GITHUB_PRIVATE_OWNERS", "RESEARCH_GITHUB_HELPER", "RESEARCH_LLM_BASE", "RESEARCH_LLM_MODEL", "RESEARCH_LLM_API_KEY"} {
+		value, set := env[key]
+		t.Setenv(key, value)
+		if !set { // a present but empty credential would keep the helper off
+			require.NoError(t, os.Unsetenv(key))
+		}
 	}
 	savedTransport, savedLog := http.DefaultTransport, slog.Default()
 	var logs, out bytes.Buffer

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
@@ -989,11 +990,22 @@ func researchPhrases() research.PhraseSource {
 }
 
 // researchGitHub is the client for public GitHub research. It takes only its
-// own settings, never GITHUB_TOKEN, GH_TOKEN or the GitHub App.
-func researchGitHub() *forge.GitHubForge {
+// own settings, never GITHUB_TOKEN, GH_TOKEN or the GitHub App. The credential
+// helper runs only for a request that reads GitHub.
+func researchGitHub(ctx context.Context, in CodeResearchInput) *forge.GitHubForge {
 	// loadConfig has already rejected a malformed list at startup.
-	owners, _ := forge.ParseResearchOwners(env.Str("RESEARCH_GITHUB_PRIVATE_OWNERS", ""))
-	return forge.NewResearchGitHub(env.Str("RESEARCH_GITHUB_TOKEN", ""), owners)
+	owners, _ := forge.ParseResearchOwners(env.Str(researchOwnersEnv, ""))
+	token, failure := env.Str(researchTokenEnv, ""), ""
+	if in.githubMode() {
+		if t, o, f := researchHelperCredentials(ctx); t != "" || len(o) > 0 || f != "" {
+			token, owners, failure = t, o, f
+		}
+	}
+	client := forge.NewResearchGitHub(token, owners)
+	if failure != "" {
+		client.AddResearchNote(failure)
+	}
+	return client
 }
 
 // Name the setting that lifts the anonymous limit to someone who has a token

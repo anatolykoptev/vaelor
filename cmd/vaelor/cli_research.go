@@ -33,12 +33,13 @@ func newResearchCommand() *cobra.Command {
 		Long: "Describe the task with --github-query. Optionally supply --repo to compare local code. No clone or external code execution. " +
 			"GitHub is read anonymously unless RESEARCH_GITHUB_TOKEN is set. Private repositories are read only " +
 			"for owners in RESEARCH_GITHUB_PRIVATE_OWNERS and are marked private. " +
+			"RESEARCH_GITHUB_HELPER can name an executable that prints both settings for each request. " +
 			"A model is asked only when RESEARCH_LLM_BASE and RESEARCH_LLM_MODEL are set, and receives only --github-query. " +
 			"Only --github-* fields select external sources. Keep --github-query public. Output is JSON. " +
 			"Missing examples are inconclusive. Check project issues, file counts and warnings.",
 		Args: cobra.NoArgs, SilenceUsage: true, SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runResearch(cmd.Context(), cmd.OutOrStdout(), in, researchGitHub())
+			return runResearch(cmd.Context(), cmd.OutOrStdout(), in, researchGitHub(cmd.Context(), in))
 		},
 	}
 	flags := cmd.Flags()

@@ -162,6 +162,12 @@ func (g *GitHubForge) ResearchNotes() []string {
 	return g.research.notes
 }
 
+// AddResearchNote adds a warning to the reports of a client from
+// NewResearchGitHub.
+func (g *GitHubForge) AddResearchNote(note string) {
+	g.research.notes = append(g.research.notes, note)
+}
+
 // CodeHit is one file that GitHub code search matched.
 type CodeHit struct {
 	Repo, Path string

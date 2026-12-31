@@ -94,6 +94,7 @@
 | `LLM_MODEL` | `cerebras-gpt-oss-120b` | Fresh-deploy fallback only; prod always overrides via `LLM_MODEL` (fleet llm.env) |
 | `RESEARCH_LLM_BASE` / `RESEARCH_LLM_MODEL` / `RESEARCH_LLM_API_KEY` | off | Optional small model adding repository search phrases to GitHub research. Separate from `LLM_*`; see README |
 | `RESEARCH_GITHUB_TOKEN` / `RESEARCH_GITHUB_PRIVATE_OWNERS` | off | Credentials for GitHub research only, and the owners whose private repositories it may read (`owner` or `owner=token`); see README |
+| `RESEARCH_GITHUB_HELPER` | off | Absolute path of an executable that prints those two settings for each GitHub research request; not run when either is set; see README |
 | `GITHUB_TOKEN` | optional | Higher rate limits + private repos |
 | `GITHUB_SEARCH_REPOS` | optional | Default repos for quick-mode code search |
 | `WORKSPACE_DIR` | `/tmp/go-code-workspace` | Temp clone location |
