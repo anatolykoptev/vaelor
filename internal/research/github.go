@@ -342,12 +342,12 @@ func (out *GitHubReport) discover(ctx context.Context, q GitHubQuery, client git
 	var ranked [][]forge.RepoSearchResult
 	var searched []string
 	limited := false
-	// The caller's text can carry a qualifier such as repo:owner/name, and
-	// GitHub answers it differently when the token can see that repository.
-	// Such a text is searched anonymously and never in private.
-	qualified := strings.Contains(q.Query, ":")
+	// GitHub reads some punctuation as search syntax ("repo:o/n", "@o/n") and
+	// answers differently when the token can see the repository. Only plain
+	// text is searched with a token or in private.
+	plain := plainText(q.Query)
 	searchCtx := ctx
-	if qualified {
+	if !plain {
 		searchCtx = forge.WithoutResearchToken(ctx)
 	}
 	search := func(phrase string) string {
@@ -408,7 +408,7 @@ func (out *GitHubReport) discover(ctx context.Context, q GitHubQuery, client git
 		suggestedQueries[i].joined = joinedTerms(phrase)
 	}
 	targets := mergeTargets(ranked, query, suggestedQueries...)
-	if access, ok := client.(researchClient); ok && len(queries) > 0 && !qualified {
+	if access, ok := client.(researchClient); ok && len(queries) > 0 && plain {
 		pages := out.searchPrivate(ctx, q.Language, queries[0], access)
 		targets = append(targets, mergeTargets(pages, query, suggestedQueries...)...)
 	}

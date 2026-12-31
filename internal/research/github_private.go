@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/anatolykoptev/vaelor/internal/forge"
 )
@@ -33,6 +34,14 @@ func hidden(access researchClient, meta *forge.RepoMeta) bool {
 		meta.Visibility == "" && (access == nil || !access.Authenticated()))
 	owner, _, _ := strings.Cut(meta.FullName, "/")
 	return !public && (access == nil || !access.MayReadPrivate(owner))
+}
+
+// plainText allows letters, digits, spaces and the punctuation of technical
+// names. It lists what is safe, not the known forms of search syntax.
+func plainText(text string) bool {
+	return !strings.ContainsFunc(text, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsSpace(r) && !strings.ContainsRune("-_.,+#/'", r)
+	})
 }
 
 // searchPrivate adds one search for each token, limited to its owners, with
