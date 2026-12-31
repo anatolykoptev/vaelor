@@ -17,7 +17,8 @@ import (
 )
 
 // healthOxFake stands in for ox-codes /search/scoped. Like the real service it
-// answers 422 when language is missing. failScope makes one check fail.
+// answers 422 when language is missing and fails on a language it does not know.
+// failScope makes one check fail.
 type healthOxFake struct {
 	mu        sync.Mutex
 	languages []string
@@ -36,6 +37,10 @@ func (f *healthOxFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 	if !ok {
 		http.Error(w, "missing field `language`", http.StatusUnprocessableEntity)
+		return
+	}
+	if language != "go" && language != "python" {
+		http.Error(w, "unsupported language: "+language, http.StatusInternalServerError)
 		return
 	}
 	if in["scope"] == f.failScope {
@@ -95,11 +100,19 @@ func TestCodeHealth_OxChecksUseDetectedLanguage(t *testing.T) {
 }
 
 func TestCodeHealth_OxChecksKeepExplicitLanguage(t *testing.T) {
-	fake := &healthOxFake{}
 	// No file matches the filter, so only the argument can supply the language.
-	oxHealthReport(t, fake, "main.go", map[string]any{"language": "python"})
-	if got := fake.seen(); !slices.Equal(got, []string{"python", "python", "python"}) {
-		t.Errorf("languages sent = %q, want python three times", got)
+	for language, want := range map[string]string{
+		"python": `<oxChecks todoCount="2" unhandledErrors="3" magicNumbers="4"></oxChecks>`,
+		"cobol":  `<oxChecks><notRun check="todoCount">oxcodes: HTTP 500: unsupported language: cobol</notRun>`,
+	} {
+		t.Run(language, func(t *testing.T) {
+			fake := &healthOxFake{}
+			text := oxHealthReport(t, fake, "main.go", map[string]any{"language": language})
+			wantContains(t, text, want)
+			if got := fake.seen(); !slices.Equal(got, []string{language, language, language}) {
+				t.Errorf("languages sent = %q, want %s three times", got, language)
+			}
+		})
 	}
 }
 
