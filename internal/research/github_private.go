@@ -1,11 +1,13 @@
 package research
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/anatolykoptev/go-kit/rerank"
@@ -47,9 +49,11 @@ func plainText(text string) bool {
 }
 
 // searchPrivate adds one search for each token, limited to its owners, with
-// the same public phrase. A failing owner does not stop the others.
-func (out *GitHubReport) searchPrivate(ctx context.Context, language, phrase string, access researchClient) [][]forge.RepoSearchResult {
+// the same public phrase. A failing owner does not stop the others. It also
+// returns the groups whose token GitHub rejected.
+func (out *GitHubReport) searchPrivate(ctx context.Context, language, phrase string, access researchClient) ([][]forge.RepoSearchResult, map[int]bool) {
 	var pages [][]forge.RepoSearchResult
+	rejected := make(map[int]bool)
 	for i, owners := range access.PrivateOwnerGroups() {
 		if ctx.Err() != nil {
 			break
@@ -65,6 +69,7 @@ func (out *GitHubReport) searchPrivate(ctx context.Context, language, phrase str
 		page, err := access.SearchPrivateRepos(ctx, query, i)
 		if err != nil {
 			out.Warnings = append(out.Warnings, "private search for "+strings.Join(owners, ", ")+": "+sourceIssue(err))
+			rejected[i] = rejectedToken(err)
 			continue
 		}
 		pages = append(pages, slices.DeleteFunc(slices.Clone(page.Results), func(r forge.RepoSearchResult) bool {
@@ -72,32 +77,45 @@ func (out *GitHubReport) searchPrivate(ctx context.Context, language, phrase str
 			return !r.Private || !slices.ContainsFunc(owners, func(o string) bool { return strings.EqualFold(o, owner) })
 		}))
 	}
-	return pages
+	return pages, rejected
 }
 
 const notPlainWarning = "private repositories were not searched: the query has characters " +
 	"other than letters, digits, spaces and - _ . , + # / ' ?"
 
+// Hanging code searches must leave time to read what the other searches found.
+const codeSearchTimeout = 8 * time.Second
+
 // searchPrivateCode searches the code of each owner group for the phrase of the
 // description and for the first model phrase. It returns the matching private
-// repositories with their files, best first. A group stops at its first failure.
-func (out *GitHubReport) searchPrivateCode(ctx context.Context, language, phrase string, model []string, access researchClient) []githubTarget {
+// repositories with their files, best first. A group stops at its first failure,
+// and a group with a rejected token is not searched. One deadline covers all.
+func (out *GitHubReport) searchPrivateCode(ctx context.Context, q GitHubQuery, phrase string, model []string, rejected map[int]bool, access researchClient) []githubTarget {
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(q.codeSearchLimit, codeSearchTimeout))
+	defer cancel()
 	phrases := []string{strings.ToLower(strings.TrimSuffix(phrase, " in:readme"))}
 	phrases = append(phrases, model[:min(len(model), 1)]...)
 	var lists [][]string
 	found := make(map[string]*githubTarget)
 	incomplete := false
 	for i, owners := range access.PrivateOwnerGroups() {
+		if rejected[i] {
+			continue
+		}
+		failed := func(err error) {
+			out.Warnings = append(out.Warnings, "private code search for "+strings.Join(owners, ", ")+": "+sourceIssue(err))
+		}
 		for n, text := range phrases {
-			if ctx.Err() != nil {
+			if err := ctx.Err(); err != nil {
+				failed(err)
 				break
 			}
 			query := text
 			for _, owner := range owners {
 				query += " user:" + owner
 			}
-			if language != "" {
-				query += " language:" + language
+			if q.Language != "" {
+				query += " language:" + q.Language
 			}
 			out.Queries = append(out.Queries, query)
 			if n > 0 {
@@ -105,7 +123,7 @@ func (out *GitHubReport) searchPrivateCode(ctx context.Context, language, phrase
 			}
 			hits, partial, err := access.SearchPrivateCode(ctx, query, i)
 			if err != nil {
-				out.Warnings = append(out.Warnings, "private code search for "+strings.Join(owners, ", ")+": "+sourceIssue(err))
+				failed(err)
 				break
 			}
 			incomplete = incomplete || partial
@@ -139,16 +157,22 @@ func (out *GitHubReport) searchPrivateCode(ctx context.Context, language, phrase
 }
 
 // privateTargets fills the private slots by turns from code search and from
-// repository search, so that neither can push out the other.
+// repository search, so that neither can push out the other. A repository that
+// both found keeps the matched files, whichever entry took its place.
 func privateTargets(code, named []githubTarget) []githubTarget {
 	var out []githubTarget
 	for i := 0; i < max(len(code), len(named)); i++ {
 		for _, list := range [][]githubTarget{code, named} {
-			if i >= len(list) || len(out) == githubMaxRepos ||
-				slices.ContainsFunc(out, func(t githubTarget) bool { return strings.EqualFold(t.repo, list[i].repo) }) {
+			if i >= len(list) {
 				continue
 			}
-			out = append(out, list[i])
+			at := slices.IndexFunc(out, func(t githubTarget) bool { return strings.EqualFold(t.repo, list[i].repo) })
+			switch {
+			case at >= 0 && len(list[i].matched) > 0:
+				out[at].matched = list[i].matched
+			case at < 0 && len(out) < githubMaxRepos:
+				out = append(out, list[i])
+			}
 		}
 	}
 	return out

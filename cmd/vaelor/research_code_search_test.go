@@ -177,6 +177,24 @@ func TestResearchCodeSearchLimitKeepsRepositoryResults(t *testing.T) {
 	}
 }
 
+func TestResearchRejectedOwnerTokenWarnsOnce(t *testing.T) {
+	f := &fakeGitHub{}
+	r, _ := f.research(t, map[string]string{"RESEARCH_GITHUB_PRIVATE_OWNERS": "gone=" + deadToken + ",mine=" + ownerToken})
+	var warned []string
+	for _, w := range r.Warnings {
+		if strings.Contains(w, "for gone") {
+			warned = append(warned, w)
+		}
+	}
+	if !slices.Equal(warned, []string{"private search for gone: GitHub rejected the research token"}) {
+		t.Errorf("warnings %q", r.Warnings)
+	}
+	// The other owner is still searched, and the rejected one is not again.
+	if got := f.codeSearches(); !slices.Equal(got, []string{"event relay user:mine"}) {
+		t.Errorf("code searches %q", got)
+	}
+}
+
 func TestResearchCodeSearchReportsIncompleteResults(t *testing.T) {
 	f := &fakeGitHub{incomplete: true}
 	r, _ := f.research(t, map[string]string{"RESEARCH_GITHUB_PRIVATE_OWNERS": "mine=" + ownerToken})
