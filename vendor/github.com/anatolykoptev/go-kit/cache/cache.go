@@ -204,7 +204,8 @@ func (c *Cache) Clear() int {
 // for reuse by a later Cache. Because the metric closures hold only a weak
 // reference to the Cache, the Registerer never pins it and the finalizer can
 // fire even for caches that were never Closed. Unregister is idempotent, so
-// a finalizer-triggered Close after an explicit Close stays harmless.
+// a second explicit Close stays harmless; the first Close clears the
+// finalizer, so it never fires after one.
 //
 //go:noinline
 func (c *Cache) Close() {

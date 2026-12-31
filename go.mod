@@ -5,12 +5,12 @@ go 1.27.3
 toolchain go1.27.5
 
 require (
-	github.com/anatolykoptev/go-kit v0.97.28
+	github.com/anatolykoptev/go-kit v0.97.30
 	github.com/anatolykoptev/go-mcpserver v0.23.0
 	github.com/cespare/xxhash/v2 v2.3.0
 	github.com/go-sourcemap/sourcemap v2.1.4+incompatible
 	github.com/google/jsonschema-go v0.4.4
-	github.com/jackc/pgx/v5 v5.14.0
+	github.com/jackc/pgx/v5 v5.14.1
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/pgvector/pgvector-go v0.4.1
 	github.com/prometheus/client_golang v1.25.0
@@ -31,8 +31,8 @@ require (
 require (
 	github.com/LarsArtmann/gogenfilter/v3 v3.8.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
-	github.com/bmatcuk/doublestar/v4 v4.10.7 // indirect
-	github.com/cenkalti/backoff/v7 v7.1.3 // indirect
+	github.com/bmatcuk/doublestar/v4 v4.10.9 // indirect
+	github.com/cenkalti/backoff/v7 v7.1.5 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
 	github.com/fsnotify/fsnotify v1.10.1 // indirect
 	github.com/go-faster/errors v0.8.0 // indirect
