@@ -14,11 +14,17 @@ func depGraphAdjacency(t *testing.T, out string) map[string][]string {
 	if err := json.Unmarshal([]byte(out), &raw); err != nil {
 		t.Fatal(err)
 	}
+	if graphJSON, ok := raw["graph"]; ok {
+		if partialJSON, hasPartial := raw["partial"]; hasPartial {
+			var meta map[string]json.RawMessage
+			var nested map[string]json.RawMessage
+			if json.Unmarshal(partialJSON, &meta) == nil && json.Unmarshal(graphJSON, &nested) == nil {
+				raw = nested
+			}
+		}
+	}
 	got := make(map[string][]string, len(raw))
 	for key, value := range raw {
-		if key == "partial" {
-			continue
-		}
 		var deps []string
 		if err := json.Unmarshal(value, &deps); err != nil {
 			t.Fatalf("%s is not an adjacency entry: %v", key, err)
@@ -97,7 +103,13 @@ func TestDepGraphBareJSImportStaysExternal(t *testing.T) {
 		writeFile(t, filepath.Join(root, filepath.FromSlash(name)), src)
 	}
 
-	got := focusedAdjacency(t, root, "app", 2)
+	out, err := BuildDepGraph(context.Background(), DepGraphInput{
+		Root: root, Format: "json", Focus: "app", MaxDepth: 2, IncludeStdlib: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := depGraphAdjacency(t, out)
 	if want := []string{"react"}; !reflect.DeepEqual(got["app"], want) {
 		t.Errorf("app imports %v, want %v: graph %v", got["app"], want, got)
 	}
@@ -124,4 +136,77 @@ func TestDepGraphUsesWorkspaceAliases(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("graph = %v, want %v", got, want)
 	}
+}
+
+func TestDepGraphKeepsLocalPythonImportThatLooksStdlib(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for name, src := range map[string]string{
+		"svc/s.py":       "import logging\nimport os\n",
+		"logging/x.py":   "value = 1\n",
+		"unrelated/u.py": "value = 1\n",
+	} {
+		writeFile(t, filepath.Join(root, filepath.FromSlash(name)), src)
+	}
+
+	got := focusedAdjacency(t, root, "svc", 1)
+	if want := map[string][]string{"svc": {"logging"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("graph = %v, want local logging without os: %v", got, want)
+	}
+}
+
+func TestDepGraphExpandsRustUseBraceGroups(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for name, src := range map[string]string{
+		"src/api/mod.rs":    "use crate::{db::{Pool, store::Store}, cfg};\n",
+		"src/lib.rs":        "pub mod api;\n",
+		"src/db/mod.rs":     "pub struct Pool;\n",
+		"src/db/store.rs":   "pub struct Store;\n",
+		"src/cfg.rs":        "pub struct Config;\n",
+		"unrelated/main.rs": "fn unrelated() {}\n",
+	} {
+		writeFile(t, filepath.Join(root, filepath.FromSlash(name)), src)
+	}
+
+	got := focusedAdjacency(t, root, "src/api/mod.rs", 1)
+	if want := map[string][]string{"src/api": {"src", "src/db"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("graph = %v, want expanded crate imports %v", got, want)
+	}
+}
+
+func TestDepGraphRustSuperDependsOnTheImportingFileKind(t *testing.T) {
+	t.Parallel()
+	files := func(importingFile string) map[string]string {
+		return map[string]string{
+			importingFile:       "use super::db::Pool;\n",
+			"src/api/db.rs":     "pub struct Pool;\n",
+			"src/db/mod.rs":     "pub struct Pool;\n",
+			"unrelated/main.rs": "fn unrelated() {}\n",
+		}
+	}
+
+	t.Run("plain module file starts in its own directory", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		for name, src := range files("src/api/handlers.rs") {
+			writeFile(t, filepath.Join(root, filepath.FromSlash(name)), src)
+		}
+		got := focusedAdjacency(t, root, "src/api/handlers.rs", 1)
+		if want := map[string][]string{"src/api": {}}; !reflect.DeepEqual(got, want) {
+			t.Errorf("graph = %v, want no src/db edge because src/api/db.rs is in the same package", got)
+		}
+	})
+
+	t.Run("mod file starts in the parent module", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		for name, src := range files("src/api/mod.rs") {
+			writeFile(t, filepath.Join(root, filepath.FromSlash(name)), src)
+		}
+		got := focusedAdjacency(t, root, "src/api/mod.rs", 1)
+		if want := map[string][]string{"src/api": {"src/db"}}; !reflect.DeepEqual(got, want) {
+			t.Errorf("graph = %v, want src/db", got)
+		}
+	})
 }

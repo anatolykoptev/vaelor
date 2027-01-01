@@ -76,13 +76,20 @@ func newDepGraphImportResolver(root string, files []*ingest.File, probeDisk bool
 // resolveGraph renames local imports to the directory that keys the target
 // package in the graph. External imports keep their spelling, and only the
 // proven-local edge set may feed the focused walk.
-func (r *depGraphImportResolver) resolveGraph(graph importGraph, langs importLanguages) parsedImportGraph {
+func (r *depGraphImportResolver) resolveGraph(graph importGraph, imports importMetadata) parsedImportGraph {
 	out := make(importGraph, len(graph))
 	local := make(map[string]map[string]struct{}, len(graph))
 	for pkg, deps := range graph {
 		out[pkg] = make(map[string]struct{}, len(deps))
 		for dep := range deps {
-			if dir, ok := r.localDir(dep, pkg, langs[pkg][dep]); ok {
+			dirs, resolved := r.localDirs(dep, pkg, imports[pkg][dep])
+			if !resolved {
+				if dep != pkg {
+					out[pkg][dep] = struct{}{}
+				}
+				continue
+			}
+			for _, dir := range dirs {
 				if dir == "." {
 					dir = r.rootPkg
 				}
@@ -90,48 +97,66 @@ func (r *depGraphImportResolver) resolveGraph(graph importGraph, langs importLan
 					local[pkg] = make(map[string]struct{})
 				}
 				local[pkg][dir] = struct{}{}
-				dep = dir
-			}
-			if dep != pkg {
-				out[pkg][dep] = struct{}{}
+				if dir != pkg {
+					out[pkg][dir] = struct{}{}
+				}
 			}
 		}
 	}
 	return parsedImportGraph{graph: out, localEdges: local}
 }
 
-func (r *depGraphImportResolver) localDir(dep, pkg string, langs map[string]struct{}) (string, bool) {
+func (r *depGraphImportResolver) localDirs(dep, pkg string, info *importInfo) ([]string, bool) {
 	actualPkg := r.actualPkgDir(pkg)
 	handled := false
-	if _, ok := langs["python"]; ok {
+	seen := make(map[string]struct{})
+	var dirs []string
+	add := func(dir string, ok bool) {
+		if !ok {
+			return
+		}
+		if _, dup := seen[dir]; dup {
+			return
+		}
+		seen[dir] = struct{}{}
+		dirs = append(dirs, dir)
+	}
+
+	var languages map[string]struct{}
+	if info != nil {
+		languages = info.languages
+	}
+	if _, ok := languages["python"]; ok {
 		handled = true
-		if dir, ok := r.localPythonImport(dep, actualPkg); ok {
-			return dir, true
+		add(r.localPythonImport(dep, actualPkg))
+	}
+	if _, ok := languages["rust"]; ok {
+		handled = true
+		if strings.HasPrefix(dep, "super::") && info != nil && len(info.rustSuperBases) > 0 {
+			for base := range info.rustSuperBases {
+				add(r.localRustSuperImport(dep, base))
+			}
+		} else {
+			add(r.localRustImport(dep, actualPkg))
 		}
 	}
-	if _, ok := langs["rust"]; ok {
+	if isJSImportLanguage(languages) {
 		handled = true
-		if dir, ok := r.localRustImport(dep, actualPkg); ok {
-			return dir, true
-		}
-	}
-	if isJSImportLanguage(langs) {
-		handled = true
-		if dir, ok := r.localJSImport(dep, actualPkg); ok {
-			return dir, true
-		}
+		add(r.localJSImport(dep, actualPkg))
 	}
 	if handled {
-		return "", false
+		return dirs, len(dirs) > 0
 	}
 
 	// Go and the remaining languages keep the historical conservative rule:
 	// relative imports resolved by the shared resolver, or imports proven local
 	// by a go.mod module path. Bare non-Go imports do not use suffix matching.
 	if strings.HasPrefix(dep, "./") || strings.HasPrefix(dep, "../") {
-		return r.jsResolver.Resolve(dep, actualPkg)
+		add(r.jsResolver.Resolve(dep, actualPkg))
+		return dirs, len(dirs) > 0
 	}
-	return resolveGoModuleImport(dep, r.modules)
+	add(resolveGoModuleImport(dep, r.modules))
+	return dirs, len(dirs) > 0
 }
 
 func isJSImportLanguage(langs map[string]struct{}) bool {
@@ -215,24 +240,26 @@ func (r *depGraphImportResolver) pythonModuleDir(rel string) (string, bool) {
 // paths name external crates in current Rust, so a same-named local directory
 // is not proof of a local dependency.
 func (r *depGraphImportResolver) localRustImport(dep, pkg string) (string, bool) {
-	var base, rest string
-	switch {
-	case strings.HasPrefix(dep, "crate::"):
-		crateRoot, ok := r.rustCrateRoot(pkg)
-		if !ok {
-			return "", false
-		}
-		base = crateRoot
-		rest = strings.TrimPrefix(dep, "crate::")
-	case strings.HasPrefix(dep, "super::"):
-		base = filepath.Dir(pkg)
-		rest = strings.TrimPrefix(dep, "super::")
-		for strings.HasPrefix(rest, "super::") {
-			base = filepath.Dir(base)
-			rest = strings.TrimPrefix(rest, "super::")
-		}
-	default:
+	if strings.HasPrefix(dep, "super::") {
+		return r.localRustSuperImport(dep, filepath.Dir(pkg))
+	}
+	if !strings.HasPrefix(dep, "crate::") {
 		return "", false
+	}
+	crateRoot, ok := r.rustCrateRoot(pkg)
+	if !ok {
+		return "", false
+	}
+	return r.rustModuleDir(crateRoot, strings.TrimPrefix(dep, "crate::"))
+}
+
+// localRustSuperImport resolves a super:: path from base, the directory the
+// first super names for the file that declared the import.
+func (r *depGraphImportResolver) localRustSuperImport(dep, base string) (string, bool) {
+	rest := strings.TrimPrefix(dep, "super::")
+	for strings.HasPrefix(rest, "super::") {
+		base = filepath.Dir(base)
+		rest = strings.TrimPrefix(rest, "super::")
 	}
 	return r.rustModuleDir(base, rest)
 }

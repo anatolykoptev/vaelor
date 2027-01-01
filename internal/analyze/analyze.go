@@ -227,8 +227,12 @@ func BuildDepGraph(ctx context.Context, input DepGraphInput) (string, error) {
 	resolver := newDepGraphImportResolver(root, files, walkCapped)
 	parse := func(files []*ingest.File) parsedImportGraph {
 		results := parseFilesParallel(ctx, files, false, nil)
-		graph, langs := buildImportGraphWithLanguages(root, results, input.IncludeStdlib)
-		return resolver.resolveGraph(graph, langs)
+		graph, imports := buildImportGraphWithLanguages(root, results, true)
+		parsed := resolver.resolveGraph(graph, imports)
+		if !input.IncludeStdlib {
+			filterNonLocalStdlibImports(parsed)
+		}
+		return parsed
 	}
 
 	// An empty focus matches every file: all packages are parsed in one level.

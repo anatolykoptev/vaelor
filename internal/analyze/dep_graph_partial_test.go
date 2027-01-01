@@ -19,16 +19,17 @@ type depGraphPartialInfo struct {
 
 func depGraphPartialJSON(t *testing.T, out string) depGraphPartialInfo {
 	t.Helper()
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(out), &raw); err != nil {
+	var envelope struct {
+		Partial json.RawMessage `json:"partial"`
+	}
+	if err := json.Unmarshal([]byte(out), &envelope); err != nil {
 		t.Fatal(err)
 	}
-	entry, ok := raw["partial"]
-	if !ok {
-		t.Fatalf("focused JSON graph has no additive partial notice: %s", out)
+	if len(envelope.Partial) == 0 {
+		t.Fatalf("focused JSON graph has no partial notice in its envelope: %s", out)
 	}
 	var meta depGraphPartialInfo
-	if err := json.Unmarshal(entry, &meta); err != nil {
+	if err := json.Unmarshal(envelope.Partial, &meta); err != nil {
 		t.Fatalf("partial notice is not an object: %v", err)
 	}
 	return meta
@@ -138,5 +139,38 @@ func TestDepGraphNamesWalkCappedTypeScriptDependency(t *testing.T) {
 	meta := depGraphPartialJSON(t, out)
 	if !slices.Contains(meta.Truncated, "zzz") {
 		t.Errorf("truncated dependencies = %v, want zzz; notice %q", meta.Truncated, meta.Notice)
+	}
+}
+
+func TestDepGraphPartialJSONKeepsPartialPackageAdjacency(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for name, src := range map[string]string{
+		"go.mod":         "module example.com/m\n",
+		"partial/p.go":   "package partial\n\nimport _ \"example.com/m/b\"\n",
+		"b/b.go":         "package b\n",
+		"unrelated/u.go": "package unrelated\n",
+	} {
+		writeFile(t, filepath.Join(root, filepath.FromSlash(name)), src)
+	}
+
+	out, err := BuildDepGraph(context.Background(), DepGraphInput{
+		Root: root, Format: "json", Focus: "partial", MaxDepth: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var envelope struct {
+		Graph   map[string][]string `json:"graph"`
+		Partial depGraphPartialInfo `json:"partial"`
+	}
+	if err := json.Unmarshal([]byte(out), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"b"}; !slices.Equal(envelope.Graph["partial"], want) {
+		t.Errorf("partial package adjacency = %v, want %v in graph field; output %s", envelope.Graph["partial"], want, out)
+	}
+	if envelope.Partial.Focus != "partial" || envelope.Partial.Notice == "" {
+		t.Errorf("partial metadata = %+v, want focus and notice; output %s", envelope.Partial, out)
 	}
 }

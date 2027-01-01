@@ -238,3 +238,45 @@ func TestDepGraphDoesNotFollowGoModLinks(t *testing.T) {
 		t.Errorf("read go.mod through a link out of the checkout: %s", out)
 	}
 }
+
+func TestImportGraphConsumersIgnoreBareExternalPackages(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		language string
+		ext      string
+		external string
+	}{
+		{"javascript package", "typescript", ".ts", "react"},
+		{"python module", "python", ".py", "logging"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			root := filepath.Join(t.TempDir(), "shop")
+			localRel := tt.external + "/a" + tt.ext
+			importingRel := "web/m" + tt.ext
+			results := []fileParseResult{
+				{
+					file:   &ingest.File{Path: filepath.Join(root, filepath.FromSlash(localRel)), RelPath: localRel, Language: tt.language},
+					result: &parser.ParseResult{File: filepath.Join(root, filepath.FromSlash(localRel)), Language: tt.language},
+				},
+				{
+					file:   &ingest.File{Path: filepath.Join(root, filepath.FromSlash(importingRel)), RelPath: importingRel, Language: tt.language},
+					result: &parser.ParseResult{File: filepath.Join(root, filepath.FromSlash(importingRel)), Language: tt.language, Imports: []string{tt.external}},
+				},
+			}
+
+			if got := computeImportedByCounts(root, results); len(got) != 0 {
+				t.Errorf("imported-by counts = %v, want no local count for external %q", got, tt.external)
+			}
+			if got := buildPageRankGraph(root, results); len(got[importingRel]) != 0 {
+				t.Errorf("PageRank imports for %s = %v, want none", importingRel, got[importingRel])
+			}
+			gotResearch, _ := researchImports(root, results)
+			if len(gotResearch[importingRel]) != 0 {
+				t.Errorf("research imports for %s = %v, want none", importingRel, gotResearch[importingRel])
+			}
+		})
+	}
+}

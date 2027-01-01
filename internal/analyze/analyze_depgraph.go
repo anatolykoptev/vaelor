@@ -18,11 +18,17 @@ import (
 // importGraph maps a package path to the set of packages it imports.
 type importGraph map[string]map[string]struct{}
 
-// importLanguages records which language declared each package-level import.
+// importMetadata records which language declared each package-level import.
 // Import resolution rules differ by language: a bare Python package can be
 // local, while the same bare JavaScript package name is external unless an
-// alias proves otherwise.
-type importLanguages map[string]map[string]map[string]struct{}
+// alias proves otherwise. Rust super:: imports also depend on the kind of file
+// that declared them, so their resolution bases are kept beside the languages.
+type importMetadata map[string]map[string]*importInfo
+
+type importInfo struct {
+	languages      map[string]struct{}
+	rustSuperBases map[string]struct{}
+}
 
 // buildImportGraph builds a package-level import graph from parse results.
 func buildImportGraph(root string, results []fileParseResult, includeStdlib bool) importGraph {
@@ -32,9 +38,9 @@ func buildImportGraph(root string, results []fileParseResult, includeStdlib bool
 
 // buildImportGraphWithLanguages builds the import graph and remembers the
 // language of every import for the dependency graph's resolver.
-func buildImportGraphWithLanguages(root string, results []fileParseResult, includeStdlib bool) (importGraph, importLanguages) {
+func buildImportGraphWithLanguages(root string, results []fileParseResult, includeStdlib bool) (importGraph, importMetadata) {
 	graph := make(importGraph)
-	langs := make(importLanguages)
+	langs := make(importMetadata)
 
 	for _, pr := range results {
 		if pr.result == nil || len(pr.result.Imports) == 0 {
@@ -42,7 +48,7 @@ func buildImportGraphWithLanguages(root string, results []fileParseResult, inclu
 		}
 		pkg := goutil.PackageDir(root, pr.file.Path)
 		if pr.result.Language == "rust" {
-			addRustImports(graph, langs, pkg, pr.result.Imports, includeStdlib)
+			addRustImports(graph, langs, pkg, rustSuperBase(root, pr.file.Path), pr.result.Imports, includeStdlib)
 		} else {
 			addImports(graph, langs, pkg, pr.result.Language, pr.result.Imports, includeStdlib)
 		}
@@ -51,20 +57,39 @@ func buildImportGraphWithLanguages(root string, results []fileParseResult, inclu
 	return graph, langs
 }
 
-func recordImportLanguage(langs importLanguages, pkg, dep, language string) {
+func importInfoFor(langs importMetadata, pkg, dep string) *importInfo {
+	if _, ok := langs[pkg]; !ok {
+		langs[pkg] = make(map[string]*importInfo)
+	}
+	if langs[pkg][dep] == nil {
+		langs[pkg][dep] = &importInfo{}
+	}
+	return langs[pkg][dep]
+}
+
+func recordImportLanguage(langs importMetadata, pkg, dep, language string) {
 	if langs == nil || language == "" {
 		return
 	}
-	if _, ok := langs[pkg]; !ok {
-		langs[pkg] = make(map[string]map[string]struct{})
+	info := importInfoFor(langs, pkg, dep)
+	if info.languages == nil {
+		info.languages = make(map[string]struct{})
 	}
-	if _, ok := langs[pkg][dep]; !ok {
-		langs[pkg][dep] = make(map[string]struct{})
-	}
-	langs[pkg][dep][language] = struct{}{}
+	info.languages[language] = struct{}{}
 }
 
-func addGraphImport(graph importGraph, langs importLanguages, pkg, dep, language string) {
+func recordRustSuperBase(langs importMetadata, pkg, dep, base string) {
+	if langs == nil || base == "" {
+		return
+	}
+	info := importInfoFor(langs, pkg, dep)
+	if info.rustSuperBases == nil {
+		info.rustSuperBases = make(map[string]struct{})
+	}
+	info.rustSuperBases[base] = struct{}{}
+}
+
+func addGraphImport(graph importGraph, langs importMetadata, pkg, dep, language string) {
 	if _, ok := graph[pkg]; !ok {
 		graph[pkg] = make(map[string]struct{})
 	}
@@ -73,15 +98,32 @@ func addGraphImport(graph importGraph, langs importLanguages, pkg, dep, language
 }
 
 // addImports inserts all valid imports for a package into the graph.
-func addImports(graph importGraph, langs importLanguages, pkg, language string, imports []string, includeStdlib bool) {
+func addImports(graph importGraph, langs importMetadata, pkg, language string, imports []string, includeStdlib bool) {
 	for _, imp := range imports {
 		if imp == "" {
 			continue
 		}
-		if !includeStdlib && language == "go" && goutil.IsStdlibImport(imp) {
+		if !includeStdlib && goutil.IsStdlibImport(imp) {
 			continue
 		}
 		addGraphImport(graph, langs, pkg, imp, language)
+	}
+}
+
+// filterNonLocalStdlibImports applies the historical bare-path filter only to
+// imports resolution could not prove local. A local Python package named
+// logging therefore survives while an unresolved import os is still hidden
+// unless include_stdlib is set.
+func filterNonLocalStdlibImports(parsed parsedImportGraph) {
+	for pkg, deps := range parsed.graph {
+		for dep := range deps {
+			if _, local := parsed.localEdges[pkg][dep]; local {
+				continue
+			}
+			if goutil.IsStdlibImport(dep) {
+				delete(deps, dep)
+			}
+		}
 	}
 }
 
@@ -334,16 +376,26 @@ func renderDot(graph importGraph, partial *depGraphMeta) string {
 	return sb.String()
 }
 
-// renderJSON renders the graph as a JSON adjacency list. A partial notice is
-// additive under the "partial" key; every adjacency entry keeps its old shape.
+// renderJSON renders a complete graph as the historical top-level adjacency
+// list. A partial graph uses an envelope instead: mixing metadata into the
+// adjacency object can overwrite a real package named partial and gives one
+// key a non-list value.
 func renderJSON(graph importGraph, partial *depGraphMeta) (string, error) {
-	out := make(map[string]any, len(graph)+1)
+	adjacency := make(map[string][]string, len(graph))
 	for pkg, deps := range graph {
-		out[pkg] = goutil.SortedSetKeys(deps)
+		adjacency[pkg] = goutil.SortedSetKeys(deps)
 	}
-	if partial != nil {
-		out["partial"] = partial
+	if partial == nil {
+		b, err := json.Marshal(adjacency)
+		if err != nil {
+			return "", fmt.Errorf("marshal graph: %w", err)
+		}
+		return string(b), nil
 	}
+	out := struct {
+		Graph   map[string][]string `json:"graph"`
+		Partial *depGraphMeta       `json:"partial"`
+	}{Graph: adjacency, Partial: partial}
 	b, err := json.Marshal(out)
 	if err != nil {
 		return "", fmt.Errorf("marshal graph: %w", err)
