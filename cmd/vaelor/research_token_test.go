@@ -513,3 +513,29 @@ func TestResearchCanLeavePrivateOwnersOut(t *testing.T) {
 		t.Errorf("named: %s", out)
 	}
 }
+
+// Skipping private owners must not send their own tokens even for the lookup
+// that finds a named repository private.
+func TestSkipPrivateDoesNotUseAnOwnerToken(t *testing.T) {
+	f := &fakeGitHub{}
+	env := map[string]string{"RESEARCH_GITHUB_TOKEN": sharedToken, "RESEARCH_GITHUB_PRIVATE_OWNERS": "mine=" + ownerToken}
+	r, out := f.research(t, env, "--github-repo", "mine/secret", "--github-skip-private")
+	if projectByName(r, "mine/secret").Private || len(r.PrivateExamples) != 0 {
+		t.Fatalf("private data kept: %s", out)
+	}
+	lookedUp := false
+	for _, req := range f.requests {
+		if req.Header.Get("Authorization") == "Bearer "+ownerToken {
+			t.Errorf("owner token sent to %s", req.URL)
+		}
+		if req.URL.Path == "/repos/mine/secret" {
+			lookedUp = true
+			if got := req.Header.Get("Authorization"); got != "Bearer "+sharedToken {
+				t.Errorf("lookup authorization %q, want the shared token", got)
+			}
+		}
+	}
+	if !lookedUp {
+		t.Error("the named repository was never looked up")
+	}
+}

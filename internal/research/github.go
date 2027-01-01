@@ -226,6 +226,9 @@ func GitHubReuse(ctx context.Context, local Input, public GitHubQuery, client gi
 	}
 	external, cancel := context.WithTimeout(ctx, cmp.Or(public.timeLimit, githubTimeout))
 	defer cancel()
+	if public.SkipPrivate {
+		external = forge.WithoutPrivateResearchTokens(external)
+	}
 	var suggested func() ([]string, string)
 	if len(targets) == 0 {
 		suggested = askPhrases(external, public.Phrases, public.Query)
