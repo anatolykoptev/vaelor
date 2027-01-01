@@ -372,9 +372,9 @@ func (p *ProjectScan) readSample(ctx context.Context, c githubSource, paths []so
 	}
 	_ = group.Wait()
 	for i, b := range bodies {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil && (b.err != nil || b.text == "") {
 			p.Truncated = true
-			break
+			continue
 		}
 		name := paths[i].name
 		if b.err != nil || b.text == "" || len(b.text) > sampleFileBytes || !utf8.ValidString(b.text) || strings.IndexByte(b.text, 0) >= 0 {
@@ -387,7 +387,7 @@ func (p *ProjectScan) readSample(ctx context.Context, c githubSource, paths []so
 			}
 			continue
 		}
-		parsed, calls, err := parser.ParseFileWithCalls(name, []byte(b.text), parser.ParseOpts{Ctx: ctx, IncludeBody: true})
+		parsed, calls, err := parser.ParseFileWithCalls(name, []byte(b.text), parser.ParseOpts{Ctx: context.WithoutCancel(ctx), IncludeBody: true})
 		if err != nil || parsed == nil || parsed.Error != nil {
 			p.Failed++
 			p.Issue = "incomplete parse"

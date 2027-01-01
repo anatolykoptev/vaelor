@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -265,6 +266,31 @@ func TestCandidatesCutByTheBudgetAreReported(t *testing.T) {
 	// The candidates that did answer are still read.
 	if r.Projects[1].Issue != cut || r.Projects[2].Issue != cut || r.Projects[0].Files != 3 || len(r.Examples) == 0 {
 		t.Fatalf("report = %+v %q", r.Projects, r.Warnings)
+	}
+}
+
+type partialBatchSource struct {
+	sideSource
+	calls atomic.Int32
+}
+
+func (s *partialBatchSource) FileAtCommit(ctx context.Context, repo, _, file string) (string, error) {
+	if s.calls.Add(1) == 1 {
+		return "package lib\nfunc EventRelay() { _ = \"first\" }\n", nil
+	}
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+func TestTimeoutKeepsFilesAlreadyReadInTheBatch(t *testing.T) {
+	t.Parallel()
+	source := &partialBatchSource{}
+	q := GitHubQuery{Query: "event relay", Repos: []string{"open/a"}, timeLimit: 100 * time.Millisecond}
+	r := research(t, q, source)
+	project := r.Projects[0]
+	if project.Files != 1 || len(r.Examples) != 1 || !project.Truncated ||
+		!slices.Contains(r.Warnings, "GitHub time budget exhausted") {
+		t.Fatalf("an arrived file was dropped with the unfinished batch: %+v %+v", project, r.Examples)
 	}
 }
 
