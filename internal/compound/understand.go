@@ -83,13 +83,15 @@ type SymbolRanker interface {
 
 // UnderstandResult is the output of the understand compound tool.
 type UnderstandResult struct {
-	Symbol         SymbolInfo         `json:"symbol"`
-	Callees        []CallRef          `json:"callees,omitempty"`
-	Callers        []CallRef          `json:"callers,omitempty"`
-	Tier           string             `json:"tier"`
-	Warnings       []string           `json:"warnings,omitempty"`
-	Body           *BodyAnalysis      `json:"body_analysis,omitempty"`
-	PriorLearnings []learnings.Record `json:"prior_learnings,omitempty"`
+	Symbol           SymbolInfo         `json:"symbol"`
+	Callees          []CallRef          `json:"callees,omitempty"`
+	Callers          []CallRef          `json:"callers,omitempty"`
+	ReferenceCallees []CallRef          `json:"reference_callees,omitempty"`
+	ReferenceCallers []CallRef          `json:"reference_callers,omitempty"`
+	Tier             string             `json:"tier"`
+	Warnings         []string           `json:"warnings,omitempty"`
+	Body             *BodyAnalysis      `json:"body_analysis,omitempty"`
+	PriorLearnings   []learnings.Record `json:"prior_learnings,omitempty"`
 	// GraphSignals holds pagerank/community/surprise when the persistent graph
 	// has them. Signals.Found==false means the graph is cold; omitted from output.
 	GraphSignals *graphx.Signals `json:"graph_signals,omitempty"`
@@ -106,8 +108,10 @@ type UnderstandResult struct {
 	// Only present when the graph has pagerank data for this symbol.
 	StructuralRank string `json:"structural_rank,omitempty"`
 	// Counts include distinct references beyond the bounded preview slices.
-	CallersCount int `json:"callers_count,omitempty"`
-	CalleesCount int `json:"callees_count,omitempty"`
+	CallersCount          int `json:"callers_count,omitempty"`
+	CalleesCount          int `json:"callees_count,omitempty"`
+	ReferenceCallersCount int `json:"reference_callers_count,omitempty"`
+	ReferenceCalleesCount int `json:"reference_callees_count,omitempty"`
 	// ProductionCallerCount is the number of callers whose Kind is "production".
 	ProductionCallerCount int `json:"production_caller_count,omitempty"`
 }
@@ -174,9 +178,9 @@ func Understand(ctx context.Context, sym *parser.Symbol, cg *callgraph.CallGraph
 		Tier: cg.Tier,
 	}
 
-	result.Callees, result.CalleesCount = collectCallees(cg, sym, maxCallees)
+	result.Callees, result.CalleesCount, result.ReferenceCallees, result.ReferenceCalleesCount = collectCallees(cg, sym, maxCallees)
 	if opts.IncludeCallers {
-		result.Callers, result.CallersCount, result.ProductionCallerCount = collectCallers(cg, sym, maxCallers)
+		result.Callers, result.CallersCount, result.ProductionCallerCount, result.ReferenceCallers, result.ReferenceCallersCount = collectCallers(cg, sym, maxCallers)
 	}
 
 	if opts.OxCodes != nil {

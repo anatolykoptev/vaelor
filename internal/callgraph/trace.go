@@ -149,15 +149,21 @@ func traceNode(
 	visited[sym] = true
 	defer func() { visited[sym] = false }() // allow visiting from different paths
 
+	// A reference to a target that is also called would expand the same
+	// subtree twice; the call wins.
+	called := make(map[*parser.Symbol]bool)
+	for _, e := range adj[sym] {
+		if !e.IsArgRef {
+			called[traceTarget(sym, &e)] = true
+		}
+	}
+
 	for i := range adj[sym] {
 		e := &adj[sym][i]
 
-		// Determine target based on direction.
-		var target *parser.Symbol
-		if e.Caller == sym {
-			target = e.Callee // forward: we are caller, target is callee
-		} else {
-			target = e.Caller // reverse: we are callee, target is caller
+		target := traceTarget(sym, e)
+		if e.IsArgRef && target != nil && called[target] {
+			continue
 		}
 
 		if target == nil {
@@ -192,6 +198,14 @@ func traceNode(
 	}
 
 	return node
+}
+
+// traceTarget returns the other end of e as seen from sym.
+func traceTarget(sym *parser.Symbol, e *CallEdge) *parser.Symbol {
+	if e.Caller == sym {
+		return e.Callee // forward: we are caller, target is callee
+	}
+	return e.Caller // reverse: we are callee, target is caller
 }
 
 // nodeCallerKind returns the caller kind for a resolved symbol, or

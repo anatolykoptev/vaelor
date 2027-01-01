@@ -91,7 +91,7 @@ func TestVueCallsCleanSet(t *testing.T) {
 	t.Parallel()
 
 	// Part 1 — idiomatic <script setup> + <template> (mustache / @event / v-for
-	// method calls). Extracted set is EXACTLY the clean script-region calls; Vue
+	// method calls). The primary call set is EXACTLY the clean script-region calls; Vue
 	// template-expression extraction is deferred (#409), so no template call leaks
 	// as garbage and no edge is duplicated.
 	fx, err := os.ReadFile(filepath.Join("testdata", "vue", "script_and_template.vue"))
@@ -104,11 +104,11 @@ func TestVueCallsCleanSet(t *testing.T) {
 	}
 	counts := map[string]int{}
 	for _, c := range cs {
-		if c.IsArgRef {
-			t.Errorf("unexpected argref %q (recv=%q); the clean Vue set is script calls only", c.Name, c.Receiver)
-		}
 		if vueCallGarbled(c) {
 			t.Errorf("garbled call in idiomatic SFC: %q recv=%q (#409 cross-region capture)", c.Name, c.Receiver)
+		}
+		if c.IsArgRef {
+			continue
 		}
 		counts[c.Name]++
 	}

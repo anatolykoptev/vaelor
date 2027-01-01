@@ -70,19 +70,46 @@ func MergeCallGraphs(tsGraph, typedGraph *CallGraph) *CallGraph {
 		return typedGraph
 	}
 
-	// Build dedup key set from typed edges (typed takes priority).
-	seen := make(map[string]struct{}, len(typedGraph.Edges))
-	for _, e := range typedGraph.Edges {
-		seen[edgeKey(e)] = struct{}{}
+	// Build dedup key set from typed edges (typed takes priority). When a
+	// tree-sitter twin is a function-value reference, keep that distinction on
+	// the surviving edge instead of letting typed enrichment erase it.
+	seen := make(map[string]int, len(typedGraph.Edges))
+	for i, e := range typedGraph.Edges {
+		seen[edgeKey(e)] = i
+	}
+
+	// A line that both calls and passes a function has two tree-sitter edges
+	// under one key; that call must not be relabelled as a reference.
+	type callSite struct {
+		key  string
+		line uint32
+	}
+	invoked := make(map[callSite]bool)
+	for _, e := range tsGraph.Edges {
+		if !e.IsArgRef {
+			invoked[callSite{edgeKey(e), e.Line}] = true
+		}
 	}
 
 	// Start with all typed edges; append unmatched tree-sitter edges.
 	merged := make([]CallEdge, len(typedGraph.Edges), len(typedGraph.Edges)+len(tsGraph.Edges))
 	copy(merged, typedGraph.Edges)
 	for _, e := range tsGraph.Edges {
-		if _, dup := seen[edgeKey(e)]; !dup {
-			merged = append(merged, e)
+		if typedIndex, dup := seen[edgeKey(e)]; dup {
+			if e.IsArgRef {
+				if merged[typedIndex].Line == e.Line && !invoked[callSite{edgeKey(e), e.Line}] {
+					merged[typedIndex].IsArgRef = true
+					continue
+				}
+				// A call and a function-value reference from one caller to one
+				// callee are different relations. The legacy dedupe key has no
+				// call-site line, so keep a reference at another line instead of
+				// collapsing it into the invocation.
+				merged = append(merged, e)
+			}
+			continue
 		}
+		merged = append(merged, e)
 	}
 
 	symbols := mergeSymbols(typedGraph.Symbols, tsGraph.Symbols)

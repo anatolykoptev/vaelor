@@ -65,6 +65,7 @@ type Result struct {
 	Found             bool             `json:"found"`
 	DirectCallers     []AffectedSymbol `json:"direct_callers"`
 	TransitiveCallers []AffectedSymbol `json:"transitive_callers"`
+	ReferenceCallers  []AffectedSymbol `json:"reference_callers,omitempty"`
 	HiddenCallers     []HiddenCaller   `json:"hidden_callers,omitempty"`
 	// HiddenDropped counts the text matches left out of HiddenCallers, by reason.
 	HiddenDropped map[string]int `json:"hidden_dropped,omitempty"`

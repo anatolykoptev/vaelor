@@ -21,6 +21,22 @@ import (
 // NodeKind represents the kind of a code symbol extracted from the AST.
 type NodeKind string
 
+const ModuleCallerName = "<module>"
+
+func IsModuleSymbol(sym *Symbol) bool {
+	return sym != nil && sym.Kind == KindModule
+}
+
+func CountNonModuleSymbols(symbols []*Symbol) int {
+	count := 0
+	for _, sym := range symbols {
+		if !IsModuleSymbol(sym) {
+			count++
+		}
+	}
+	return count
+}
+
 const (
 	KindFunction  NodeKind = "function"
 	KindMethod    NodeKind = "method"
@@ -146,6 +162,8 @@ type Symbol struct {
 	// Receiver is the type name for methods (e.g. "Config" for impl Config,
 	// "Display for Config" for impl Display for Config). Empty for free functions.
 	Receiver string
+
+	Module string
 
 	// IsPublic indicates the symbol has public visibility (pub in Rust, uppercase in Go).
 	IsPublic bool

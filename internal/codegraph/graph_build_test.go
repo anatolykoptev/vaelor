@@ -1,7 +1,6 @@
 package codegraph
 
 import (
-	"reflect"
 	"testing"
 
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
@@ -221,12 +220,7 @@ func TestBuildGraphCallEdgeHeuristicProp(t *testing.T) {
 
 	caller := &parser.Symbol{Name: "main", Kind: parser.KindFunction, File: "/repo/main.py", StartLine: 1, EndLine: 8}
 	callee := &parser.Symbol{Name: "spin", Kind: parser.KindMethod, File: "/repo/service.py", StartLine: 1, EndLine: 5}
-	edge := callgraph.CallEdge{Caller: caller, Callee: callee, CalleeName: "spin", Receiver: "obj", Line: 3}
-	heuristic := reflect.ValueOf(&edge).Elem().FieldByName("Heuristic")
-	if !heuristic.IsValid() {
-		t.Fatal("CallEdge.Heuristic missing")
-	}
-	heuristic.SetBool(true)
+	edge := callgraph.CallEdge{Caller: caller, Callee: callee, CalleeName: "spin", Receiver: "obj", Line: 3, Heuristic: true}
 
 	files := []*ingest.File{
 		{Path: "/repo/main.py", RelPath: "main.py", Language: "python", Size: 100},

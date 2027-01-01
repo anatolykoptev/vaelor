@@ -83,3 +83,64 @@ func TestMergeCallGraphs_SameNameCallersAreDistinct(t *testing.T) {
 		t.Errorf("same caller+callee must dedupe to 1 edge, got %d", n)
 	}
 }
+
+func TestMergeCallGraphs_PreservesReferenceMarkerOnTypedTwin(t *testing.T) {
+	caller := fnSym("run", "/r/app.py", 1, 8)
+	tsEdge := CallEdge{Caller: caller, CalleeName: "callback", Line: 3, IsArgRef: true}
+	ts := &CallGraph{Edges: []CallEdge{tsEdge}}
+	typed := &CallGraph{Edges: []CallEdge{{Caller: caller, CalleeName: "callback", Line: 3}}}
+	merged := MergeCallGraphs(ts, typed)
+	if len(merged.Edges) != 1 {
+		t.Fatalf("merged edges = %d, want 1", len(merged.Edges))
+	}
+	if !merged.Edges[0].IsArgRef {
+		t.Error("typed merge dropped the tree-sitter reference marker")
+	}
+}
+
+func TestMergeCallGraphs_KeepsReferenceAtDistinctLineApartFromCall(t *testing.T) {
+	caller := fnSym("run", "/r/app.py", 1, 10)
+	refEdge := CallEdge{Caller: caller, CalleeName: "callback", Line: 7, IsArgRef: true}
+	ts := &CallGraph{Edges: []CallEdge{refEdge}}
+	typed := &CallGraph{Edges: []CallEdge{{Caller: caller, CalleeName: "callback", Line: 3}}}
+	merged := MergeCallGraphs(ts, typed)
+	if len(merged.Edges) != 2 {
+		t.Fatalf("merged edges = %d, want separate call and reference: %+v", len(merged.Edges), merged.Edges)
+	}
+	var callSeen, refSeen bool
+	for _, edge := range merged.Edges {
+		if edge.IsArgRef && edge.Line == 7 {
+			refSeen = true
+		}
+		if !edge.IsArgRef && edge.Line == 3 {
+			callSeen = true
+		}
+	}
+	if !callSeen || !refSeen {
+		t.Errorf("call/reference separation lost: %+v", merged.Edges)
+	}
+}
+
+// A line that both calls and passes a function (`handler(handler)`,
+// `register(h); h()`) must keep the call when typed edges are merged.
+func TestMergeCallGraphs_SameLineReferenceKeepsTheCall(t *testing.T) {
+	caller := fnSym("same", "/r/a.go", 8, 8)
+	for _, callee := range []string{"handler", "h"} {
+		call := CallEdge{Caller: caller, CalleeName: callee, Line: 8}
+		ref := CallEdge{Caller: caller, CalleeName: callee, Line: 8, IsArgRef: true}
+		for name, tsEdges := range map[string][]CallEdge{"call first": {call, ref}, "reference first": {ref, call}} {
+			merged := MergeCallGraphs(&CallGraph{Edges: tsEdges}, &CallGraph{Edges: []CallEdge{call}})
+			var calls, refs int
+			for _, e := range merged.Edges {
+				if e.IsArgRef {
+					refs++
+				} else {
+					calls++
+				}
+			}
+			if calls != 1 || refs != 1 {
+				t.Errorf("%s, %s: calls=%d refs=%d, want 1 and 1: %+v", callee, name, calls, refs, merged.Edges)
+			}
+		}
+	}
+}

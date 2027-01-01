@@ -13,6 +13,7 @@ import (
 const (
 	tierBasic    = "basic"
 	tierEnhanced = "enhanced"
+	langRust     = "rust"
 )
 
 // CallEdge is a resolved (or unresolved) call from one function to another.
@@ -23,6 +24,7 @@ type CallEdge struct {
 	Receiver    string         // qualifier if method call
 	Line        uint32         // 1-based call site line
 	IsInterface bool           // true when resolved via interface dispatch (go/types or SCIP)
+	IsArgRef    bool           // true when the callee is referenced as a value rather than invoked at this site
 	// Heuristic is true when Callee was bound by a repo-wide name-only guess.
 	// false means the edge has syntax, import, receiver, or type evidence.
 	Heuristic bool
@@ -123,8 +125,20 @@ func BuildCallGraphWithOpts(symbols []*parser.Symbol, calls []parser.CallSite, o
 	gr := newGoResolver(byFile, byDir, byName, opts.Sources)
 	py := newPyResolver(byFile, symbols, opts.TypeRels, opts.Files)
 	ts := newTSResolver(symbols, opts.Files)
+	rustModules := rustLocalModuleRoots(byName)
 
 	edges := make([]CallEdge, 0, len(calls))
+	moduleCallers := make(map[string]*parser.Symbol)
+	var moduleCallerOrder []*parser.Symbol
+	moduleCaller := func(file string) *parser.Symbol {
+		if caller := moduleCallers[file]; caller != nil {
+			return caller
+		}
+		caller := syntheticModuleCaller(file)
+		moduleCallers[file] = caller
+		moduleCallerOrder = append(moduleCallerOrder, caller)
+		return caller
+	}
 	for i := range calls {
 		cs := &calls[i]
 		if cs.IsArgRef && cs.IsLocalRef && !opts.IncludeFieldAccess {
@@ -132,7 +146,7 @@ func BuildCallGraphWithOpts(symbols []*parser.Symbol, calls []parser.CallSite, o
 			continue
 		}
 		caller := findCaller(byFile[cs.File], cs.Line)
-		resolution := resolveCall(cs, caller, byFile, byDir, byName, gr, py, ts)
+		resolution := resolveCall(cs, caller, byFile, byDir, byName, gr, py, ts, rustModules)
 		callee := resolution.sym
 		if callee != nil && productionTestEdgeBlocked(cs, callee, gr, py, ts, byName) {
 			callee = nil
@@ -161,16 +175,37 @@ func BuildCallGraphWithOpts(symbols []*parser.Symbol, calls []parser.CallSite, o
 			recordCallee(cs.File, "call")
 		}
 
+		if caller == nil && cs.IsArgRef {
+			caller = moduleCaller(cs.File)
+		}
 		edges = append(edges, CallEdge{
 			Caller:     caller,
 			Callee:     callee,
 			CalleeName: cs.Name,
 			Receiver:   cs.Receiver,
 			Line:       cs.Line,
+			IsArgRef:   cs.IsArgRef,
 			Heuristic:  callee != nil && resolution.heuristic,
 		})
 	}
-	return &CallGraph{Edges: edges, Symbols: symbols, TypeRels: opts.TypeRels, Files: opts.Files}
+	outSymbols := symbols
+	if len(moduleCallerOrder) > 0 {
+		outSymbols = make([]*parser.Symbol, 0, len(symbols)+len(moduleCallerOrder))
+		outSymbols = append(outSymbols, symbols...)
+		outSymbols = append(outSymbols, moduleCallerOrder...)
+	}
+	return &CallGraph{Edges: edges, Symbols: outSymbols, TypeRels: opts.TypeRels, Files: opts.Files}
+}
+
+func syntheticModuleCaller(file string) *parser.Symbol {
+	return &parser.Symbol{
+		Name:      parser.ModuleCallerName,
+		Kind:      parser.KindModule,
+		Language:  parser.DetectLanguageFromPath(file),
+		File:      file,
+		StartLine: 1,
+		EndLine:   1,
+	}
 }
 
 // findCaller returns the narrowest function/method containing the given line.
@@ -210,12 +245,21 @@ type callResolution struct {
 // symbol that shares a builtin's name is not the call's target. Same-file
 // and same-package resolution still run first, so a package that genuinely
 // shadows a builtin keeps working.
-func resolveCall(cs *parser.CallSite, caller *parser.Symbol, byFile, byDir, byName map[string][]*parser.Symbol, gr *goResolver, py *pyResolver, ts *tsResolver) callResolution {
+func resolveCall(cs *parser.CallSite, caller *parser.Symbol, byFile, byDir, byName map[string][]*parser.Symbol, gr *goResolver, py *pyResolver, ts *tsResolver, rustModules map[string]bool) callResolution {
 	lang := parser.DetectLanguageFromPath(cs.File)
 	if lang == langGo {
 		return gr.resolve(cs)
 	}
 	name := cs.Name
+	if lang == langRust && cs.IsArgRef && cs.ReceiverModule != "" {
+		if resolved := resolveRustQualified(cs, caller, byName); resolved.sym != nil {
+			return resolved
+		}
+		if rustReferenceBlocked(cs, rustModules) {
+			return callResolution{}
+		}
+		return rustUniqueReferenceFallback(cs, byName)
+	}
 	admit := func(sym *parser.Symbol) (bool, bool) {
 		if !isFuncOrMethod(sym) || !genericAdmit(cs, sym, byName) {
 			return false, false
@@ -299,6 +343,162 @@ func resolveCall(cs *parser.CallSite, caller *parser.Symbol, byFile, byDir, byNa
 	}
 
 	return callResolution{}
+}
+
+func resolveRustQualified(cs *parser.CallSite, caller *parser.Symbol, byName map[string][]*parser.Symbol) callResolution {
+	qualifier := cs.Receiver
+	if qualifier == "Self" {
+		if caller == nil || caller.Kind != parser.KindMethod {
+			return callResolution{}
+		}
+		qualifier = parser.RustImplType(caller.Receiver)
+		if qualifier == "" {
+			return callResolution{}
+		}
+	}
+	for _, sym := range byName[cs.Name] {
+		if !isFuncOrMethod(sym) {
+			continue
+		}
+		if rustQualifierAdmit(qualifier, sym) {
+			return callResolution{sym: sym}
+		}
+	}
+	return callResolution{}
+}
+
+// rustUniqueReferenceFallback is the argument-reference-only last resort for
+// a qualified Rust function value. The qualifier did not prove the target, so
+// only a repository-wide unique function/method name may bind, and even then
+// the edge is heuristic.
+func rustUniqueReferenceFallback(cs *parser.CallSite, byName map[string][]*parser.Symbol) callResolution {
+	candidates := byName[cs.Name]
+	if len(candidates) != 1 || !isFuncOrMethod(candidates[0]) {
+		return callResolution{}
+	}
+	return callResolution{sym: candidates[0], heuristic: true}
+}
+
+// rustReferenceBlocked suppresses fallback guesses for qualifiers that are
+// overwhelmingly not repository targets: primitive and std/core/alloc types
+// or modules, and lowercase crate-like qualifiers with no local Rust module
+// of that name, and capitalized qualifiers that are not a repository type
+// (`Default::default`). Local modules and types may still use the unique-name
+// fallback.
+func rustReferenceBlocked(cs *parser.CallSite, localModules map[string]bool) bool {
+	first := cs.ReceiverModule
+	if idx := strings.Index(first, "::"); idx >= 0 {
+		first = first[:idx]
+	}
+	if first == "" {
+		return true
+	}
+	switch first {
+	case "std", "core", "alloc",
+		"bool", "char", "str",
+		"i8", "i16", "i32", "i64", "i128", "isize",
+		"u8", "u16", "u32", "u64", "u128", "usize",
+		"f32", "f64",
+		"String", "Vec", "Option", "Result",
+		"Box", "Rc", "Arc", "Cell", "RefCell",
+		"Mutex", "RwLock", "HashMap", "HashSet",
+		"BTreeMap", "BTreeSet", "VecDeque", "LinkedList",
+		"BinaryHeap", "Cow", "Pin",
+		"borrow", "cell", "collections", "env", "error",
+		"fmt", "fs", "hash", "io", "iter", "mem",
+		"net", "ops", "option", "path", "process",
+		"ptr", "rc", "result", "slice", "sync",
+		"thread", "time", "vec":
+		return true
+	case "crate", "self", "super", "Self":
+		return false
+	}
+	return !localModules[first]
+}
+
+func rustLocalModuleRoots(byName map[string][]*parser.Symbol) map[string]bool {
+	roots := make(map[string]bool)
+	for _, symbols := range byName {
+		for _, sym := range symbols {
+			if sym.Language != langRust && filepath.Ext(sym.File) != ".rs" {
+				continue
+			}
+			switch sym.Kind {
+			case parser.KindModule, parser.KindStruct, parser.KindType, parser.KindInterface:
+				roots[sym.Name] = true
+			}
+			if sym.Module != "" {
+				root, _, _ := strings.Cut(sym.Module, "::")
+				roots[root] = true
+			}
+			stem := strings.TrimSuffix(filepath.Base(sym.File), filepath.Ext(sym.File))
+			if stem != "" && stem != "main" && stem != "lib" && stem != "mod" {
+				roots[stem] = true
+			}
+			// Nested file modules normally live below src/. Their directories
+			// are module path segments even when the intermediate mod.rs file
+			// declares no symbols itself.
+			parts := strings.Split(filepath.ToSlash(sym.File), "/")
+			for i, part := range parts {
+				if part != "src" || i+1 >= len(parts)-1 {
+					continue
+				}
+				for _, dir := range parts[i+1 : len(parts)-1] {
+					roots[dir] = true
+				}
+				break
+			}
+		}
+	}
+	return roots
+}
+
+func rustQualifierAdmit(qualifier string, sym *parser.Symbol) bool {
+	if sym.Kind == parser.KindMethod {
+		implType := parser.RustImplType(sym.Receiver)
+		if implType == "" {
+			return false
+		}
+		if qualifier == implType {
+			return true
+		}
+		if suffix := "::" + implType; strings.HasSuffix(qualifier, suffix) {
+			module := strings.TrimSuffix(qualifier, suffix)
+			return rustModulePathMatches(module, sym)
+		}
+		return false
+	}
+	return rustModulePathMatches(qualifier, sym)
+}
+
+func rustModulePathMatches(qualifier string, sym *parser.Symbol) bool {
+	qualifier = strings.TrimPrefix(qualifier, "crate::")
+	if qualifier == "" {
+		return false
+	}
+	for _, module := range rustSymbolModulePaths(sym) {
+		if qualifier == module {
+			return true
+		}
+	}
+	return false
+}
+
+func rustSymbolModulePaths(sym *parser.Symbol) []string {
+	var paths []string
+	stem := strings.TrimSuffix(filepath.Base(sym.File), filepath.Ext(sym.File))
+	fileModule := stem != "" && stem != "main" && stem != "lib" && stem != "mod"
+	if sym.Module != "" {
+		paths = append(paths, sym.Module)
+		if fileModule {
+			paths = append(paths, stem+"::"+sym.Module)
+		}
+		return paths
+	}
+	if fileModule {
+		paths = append(paths, stem)
+	}
+	return paths
 }
 
 // genericAdmit applies the receiver rule shared by languages without a

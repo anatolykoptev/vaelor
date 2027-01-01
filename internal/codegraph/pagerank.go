@@ -25,12 +25,15 @@ func computeSymbolPageRank(root string, symbols []*parser.Symbol, cg *callgraph.
 
 	nodes := make([]ranking.SymbolNode, 0, len(symbols))
 	for _, sym := range symbols {
+		if parser.IsModuleSymbol(sym) {
+			continue
+		}
 		nodes = append(nodes, ranking.SymbolNode{Name: sym.Name, File: relPath(sym.File, root)})
 	}
 
 	edges := make([]ranking.SymbolCallEdge, 0, len(cg.Edges))
 	for _, edge := range cg.Edges {
-		if edge.Caller == nil || edge.Callee == nil {
+		if edge.Caller == nil || edge.Callee == nil || parser.IsModuleSymbol(edge.Caller) || parser.IsModuleSymbol(edge.Callee) {
 			continue
 		}
 		edges = append(edges, ranking.SymbolCallEdge{

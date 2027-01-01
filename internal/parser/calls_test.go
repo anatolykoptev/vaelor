@@ -122,6 +122,8 @@ var once sync.Once
 func setup() {
 	Register("heading", renderHeading)
 	once.Do(initStealth)
+	short := shortDecl
+	field := cfg.shortField
 }
 `)
 	calls, err := ExtractCalls("main.go", source, ParseOpts{})
@@ -134,10 +136,13 @@ func setup() {
 		found[c.Name] = true
 	}
 
-	for _, want := range []string{"renderHeading", "initStealth"} {
+	for _, want := range []string{"renderHeading", "initStealth", "shortDecl"} {
 		if !found[want] {
 			t.Errorf("missing function reference %q in extracted calls", want)
 		}
+	}
+	if found["shortField"] {
+		t.Error("field read in a short declaration recorded as a function reference")
 	}
 }
 
@@ -354,7 +359,8 @@ type Opts struct{ Slug string }
 func helper(int) int { return 0 }
 
 func f(opts Opts, ctx int) int {
-	_ = opts.Slug // selector_expression on its own — no call_expression context
+	if opts.Slug == "" { // selector_expression outside a call or reference-value position
+	}
 	return helper(ctx) + helper(opts.Slug)
 }
 `)
@@ -379,8 +385,8 @@ func f(opts Opts, ctx int) int {
 				slugArgRef++
 			}
 		}
-		// `Slug` from the bare `_ = opts.Slug` line MUST NOT appear at all —
-		// it is a selector_expression outside any call_expression.
+		// `Slug` from the condition MUST NOT appear at all — it is a
+		// selector_expression outside any call or reference-value position.
 		if c.Name == "Slug" && c.Line == 8 {
 			t.Errorf("bare member access leaked as CallSite: %+v", c)
 		}
@@ -485,10 +491,54 @@ class X {
 	}
 }
 
-// TestExtractCalls_RustNoArgRefNoise — Rust's call query has no argument-list
-// wildcard, so plain identifier args (`ctx`) MUST NOT appear as CallSites.
-// Acts as a regression guard against importing the noisy heuristic to Rust.
-func TestExtractCalls_RustNoArgRefNoise(t *testing.T) {
+// TestExtractCalls_RustArgRefTagging — bare and scoped identifier arguments
+// are heuristic function-value references. Plain values such as ctx are
+// captured too; the call graph drops them when they do not resolve to a
+// function symbol.
+func TestExtractCalls_GoLocalValuesAreNotFunctionReferences(t *testing.T) {
+	t.Parallel()
+	source := []byte(`package main
+
+func worker() {}
+
+var assigned any
+
+func outer(cb func()) {
+	worker := 1
+	fn := func() {}
+	assigned = worker
+	assigned = cb
+	assigned = fn
+}
+`)
+	calls, err := ExtractCalls("main.go", source, ParseOpts{})
+	if err != nil {
+		t.Fatalf("ExtractCalls: %v", err)
+	}
+	type wantRef struct {
+		name  string
+		line  uint32
+		local bool
+	}
+	for _, w := range []wantRef{
+		{"worker", 10, true},
+		{"cb", 11, true},
+		{"fn", 12, true},
+	} {
+		found := false
+		for _, call := range calls {
+			if call.Name == w.name && call.Line == w.line && call.IsArgRef && call.IsLocalRef == w.local {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("missing Go reference %s line %d local=%v; calls: %+v", w.name, w.line, w.local, calls)
+		}
+	}
+}
+
+func TestExtractCalls_RustArgRefTagging(t *testing.T) {
 	t.Parallel()
 	source := []byte(`
 fn helper(x: i32) -> i32 { x }
@@ -498,15 +548,60 @@ fn f(ctx: i32) -> i32 { helper(ctx) }
 	if err != nil {
 		t.Fatalf("ExtractCalls: %v", err)
 	}
+	ctxArgRef := false
 	for _, c := range calls {
-		if c.Name == "ctx" {
-			t.Errorf("Rust extracted bare identifier arg as call: %+v", c)
+		if c.Name == "ctx" && c.IsArgRef {
+			ctxArgRef = true
 		}
+	}
+	if !ctxArgRef {
+		t.Errorf("ctx missing as Rust argref: %+v", calls)
 	}
 }
 
 // TestExtractCalls_CArgRefTagging verifies that the C call query correctly tags
 // the callee (helper) as IsArgRef=false and the argument (arg) as IsArgRef=true.
+func TestExtractCalls_RustLocalValuesAreNotFunctionReferences(t *testing.T) {
+	t.Parallel()
+	source := []byte(`fn callback() {}
+
+fn outer(cb: fn()) {
+    let worker = 1;
+    let f = callback;
+    use_it(worker);
+    use_it(cb);
+    use_it(f);
+    use_it(callback);
+}
+`)
+	calls, err := ExtractCalls("main.rs", source, ParseOpts{})
+	if err != nil {
+		t.Fatalf("ExtractCalls: %v", err)
+	}
+	type wantRef struct {
+		name  string
+		line  uint32
+		local bool
+	}
+	for _, w := range []wantRef{
+		{"worker", 6, true},
+		{"cb", 7, true},
+		{"f", 8, true},
+		{"callback", 9, false},
+	} {
+		found := false
+		for _, call := range calls {
+			if call.Name == w.name && call.Line == w.line && call.IsArgRef && call.IsLocalRef == w.local {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("missing Rust reference %s line %d local=%v; calls: %+v", w.name, w.line, w.local, calls)
+		}
+	}
+}
+
 func TestExtractCalls_CArgRefTagging(t *testing.T) {
 	t.Parallel()
 	source := []byte(`
@@ -806,6 +901,301 @@ def g():
 	for name := range want {
 		if !seen[name] {
 			t.Errorf("missing argument reference %s", name)
+		}
+	}
+}
+
+func TestExtractCalls_PythonFunctionReferencePositions(t *testing.T) {
+	t.Parallel()
+	source := []byte(`import threading
+import mod
+
+def _prep_raw():
+    pass
+
+def _prep_ext():
+    pass
+
+def _serve():
+    pass
+
+class Engine:
+    pass
+
+class Service:
+    def start(self):
+        threading.Thread(target=self._worker)
+
+    def _worker(self):
+        pass
+
+def run():
+    call(mod.compute, a, b)
+    use_list([_prep_raw])
+    use_tuple((_prep_raw,))
+    use_set({_prep_raw})
+
+def default_user(fn=_prep_raw):
+    return fn
+
+def make_reference():
+    return _prep_raw
+
+assigned = _serve
+_PREP = {"raw": _prep_raw, "ext": _prep_ext}
+Engine.serve = _serve
+`)
+	calls, err := ExtractCalls("app.py", source, ParseOpts{})
+	if err != nil {
+		t.Fatalf("ExtractCalls: %v", err)
+	}
+	type wantRef struct {
+		name     string
+		receiver string
+		line     uint32
+	}
+	want := []wantRef{
+		{"_worker", "self", 18}, // keyword argument
+		{"compute", "mod", 24},  // positional argument
+		{"_prep_raw", "", 25},   // list value
+		{"_prep_raw", "", 26},   // tuple value
+		{"_prep_raw", "", 27},   // set value
+		{"_prep_raw", "", 29},   // default parameter value
+		{"_prep_raw", "", 33},   // return value
+		{"_serve", "", 35},      // assignment value
+		{"_prep_raw", "", 36},   // dict value
+		{"_prep_ext", "", 36},   // dict value
+		{"_serve", "", 37},      // attribute assignment value
+	}
+	for _, w := range want {
+		found := false
+		for _, call := range calls {
+			if call.Name == w.name && call.IsArgRef && call.Receiver == w.receiver && call.Line == w.line {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("missing function reference %s receiver %q line %d; calls: %+v", w.name, w.receiver, w.line, calls)
+		}
+	}
+}
+
+func TestExtractCalls_TypeScriptFunctionReferenceForms(t *testing.T) {
+	t.Parallel()
+	source := []byte(`export function compute() {}
+function prepRaw() {}
+function prepExt() {}
+function serve() {}
+const util = { prepExt };
+function run() {
+  call(mod.compute, a, b);
+}
+const handlers = { raw: prepRaw, ext: util.prepExt };
+const list = [prepRaw];
+Foo.prototype.x = serve;
+`)
+	calls, err := ExtractCalls("app.ts", source, ParseOpts{})
+	if err != nil {
+		t.Fatalf("ExtractCalls: %v", err)
+	}
+	type wantRef struct {
+		name     string
+		receiver string
+		line     uint32
+	}
+	for _, w := range []wantRef{
+		{"compute", "mod", 7},
+		{"prepRaw", "", 9},
+		{"prepExt", "util", 9},
+		{"prepRaw", "", 10},
+		{"serve", "", 11},
+	} {
+		found := false
+		for _, call := range calls {
+			if call.Name == w.name && call.Receiver == w.receiver && call.Line == w.line && call.IsArgRef {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("missing TS reference %s receiver %q line %d; calls: %+v", w.name, w.receiver, w.line, calls)
+		}
+	}
+}
+
+func TestExtractCalls_TypeScriptLocalValuesAreNotFunctionReferences(t *testing.T) {
+	t.Parallel()
+	source := []byte(`function size() {}
+function outer(cb, {size}) {
+  const error = new Error('x')
+  const fn = () => 1
+  const obj = { size, error, fn, cb }
+  variants.map((size) => ({ size }))
+}
+`)
+	calls, err := ExtractCalls("app.ts", source, ParseOpts{})
+	if err != nil {
+		t.Fatalf("ExtractCalls: %v", err)
+	}
+	type wantRef struct {
+		name  string
+		line  uint32
+		local bool
+	}
+	for _, w := range []wantRef{
+		{"size", 5, true},
+		{"error", 5, true},
+		{"fn", 5, false},
+		{"cb", 5, true},
+		{"size", 6, true},
+	} {
+		found := false
+		for _, call := range calls {
+			if call.Name == w.name && call.Line == w.line && call.IsArgRef && call.IsLocalRef == w.local {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("missing TS reference %s line %d local=%v; calls: %+v", w.name, w.line, w.local, calls)
+		}
+	}
+}
+
+func TestExtractCalls_ReferenceMethodReceiverModuleEvidence(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		file   string
+		source string
+		module string
+	}{
+		{"python", "app.py", `import mod
+call(mod.compute, a, b)
+`, "mod"},
+		{"typescript", "app.ts", `import * as mod from './mod';
+call(mod.compute, a, b);
+`, "./mod"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			calls, err := ExtractCalls(tc.file, []byte(tc.source), ParseOpts{})
+			if err != nil {
+				t.Fatalf("ExtractCalls: %v", err)
+			}
+			for _, call := range calls {
+				if call.Name == "compute" && call.IsArgRef {
+					if call.ReceiverModule != tc.module {
+						t.Fatalf("compute ReceiverModule = %q, want %q", call.ReceiverModule, tc.module)
+					}
+					return
+				}
+			}
+			t.Fatalf("missing compute reference; calls: %+v", calls)
+		})
+	}
+}
+
+func TestExtractCalls_GoFunctionReferenceAssignment(t *testing.T) {
+	t.Parallel()
+	source := []byte(`package main
+
+func worker() {}
+func serve() {}
+
+var assigned = serve
+var handlers = map[string]func(){"x": worker}
+
+func run() {
+	assigned = worker
+}
+`)
+	calls, err := ExtractCalls("main.go", source, ParseOpts{})
+	if err != nil {
+		t.Fatalf("ExtractCalls: %v", err)
+	}
+	for _, w := range []struct {
+		name string
+		line uint32
+	}{
+		{"serve", 6},
+		{"worker", 7},
+		{"worker", 10},
+	} {
+		found := false
+		for _, call := range calls {
+			if call.Name == w.name && call.Line == w.line && call.IsArgRef {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("missing Go assignment reference %s line %d; calls: %+v", w.name, w.line, calls)
+		}
+	}
+}
+
+func TestExtractCalls_RustFunctionPathArguments(t *testing.T) {
+	t.Parallel()
+	source := []byte(`fn callback() {}
+
+mod worker {
+    pub fn compute() {}
+}
+
+fn run() {
+    register(callback);
+    register(worker::compute);
+}
+`)
+	calls, err := ExtractCalls("main.rs", source, ParseOpts{})
+	if err != nil {
+		t.Fatalf("ExtractCalls: %v", err)
+	}
+	for _, w := range []struct {
+		name string
+		line uint32
+	}{
+		{"callback", 8},
+		{"compute", 9},
+	} {
+		found := false
+		for _, call := range calls {
+			if call.Name == w.name && call.Line == w.line && call.IsArgRef {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("missing Rust argument reference %s line %d; calls: %+v", w.name, w.line, calls)
+		}
+	}
+}
+
+func TestExtractCalls_JavaScriptFunctionReferenceForms(t *testing.T) {
+	t.Parallel()
+	source := []byte(`function callback() {}
+function run() {
+  register(callback);
+}
+const handlers = { callback };
+Foo.prototype.x = callback;
+`)
+	calls, err := ExtractCalls("app.js", source, ParseOpts{})
+	if err != nil {
+		t.Fatalf("ExtractCalls: %v", err)
+	}
+	for _, line := range []uint32{3, 5, 6} {
+		found := false
+		for _, call := range calls {
+			if call.Name == "callback" && call.Line == line && call.IsArgRef {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("missing JS callback reference line %d; calls: %+v", line, calls)
 		}
 	}
 }

@@ -179,7 +179,7 @@ func IndexRepo(ctx context.Context, store *Store, root string, isRemote bool, cf
 	cg.Edges = removeImplEdges(cg.Edges)
 
 	vertices, edges, prScores := buildGraph(buildGraphInput{
-		Root: root, Files: allFiles, Symbols: allSymbols,
+		Root: root, Files: allFiles, Symbols: cg.Symbols,
 		CallGraph: cg, FileImports: fileImports, Rels: allRels, TplRefs: allTplRefs,
 	})
 	injectCommunities(vertices, edges)
@@ -268,7 +268,7 @@ func IndexRepo(ctx context.Context, store *Store, root string, isRemote bool, cf
 	}
 	meta := &GraphMeta{
 		RepoKey: repoKey, RepoPath: root, GraphName: gname,
-		FileCount: len(allFiles), SymbolCount: len(allSymbols), EdgeCount: len(edges),
+		FileCount: len(allFiles), SymbolCount: parser.CountNonModuleSymbols(allSymbols), EdgeCount: len(edges),
 		BuiltAt: time.Now().UTC(), TTLSeconds: ttl,
 		ContentHash: contentFingerprint(root),
 	}

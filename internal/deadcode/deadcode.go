@@ -296,7 +296,7 @@ func isInterfaceImpl(sym *parser.Symbol, info *interfaceInfo) bool {
 func buildCalledSet(edges []callgraph.CallEdge) map[*parser.Symbol]bool {
 	called := make(map[*parser.Symbol]bool)
 	for _, e := range edges {
-		if e.Callee != nil {
+		if e.Callee != nil && !(e.IsArgRef && e.Caller == e.Callee) {
 			called[e.Callee] = true
 		}
 	}

@@ -50,10 +50,14 @@ type understandCompactResult struct {
 	Tier                  string            `json:"tier"`
 	CalleesCount          int               `json:"callees_count"`
 	CallersCount          int               `json:"callers_count"`
+	ReferenceCalleesCount int               `json:"reference_callees_count,omitempty"`
+	ReferenceCallersCount int               `json:"reference_callers_count,omitempty"`
 	ProductionCallerCount int               `json:"production_caller_count,omitempty"`
 	Symbol                compactSymbol     `json:"symbol"`
 	Callees               []compactRefGroup `json:"callees,omitempty"`
 	Callers               []compactRefGroup `json:"callers,omitempty"`
+	ReferenceCallees      []compactRefGroup `json:"reference_callees,omitempty"`
+	ReferenceCallers      []compactRefGroup `json:"reference_callers,omitempty"`
 	TestedBy              []string          `json:"tested_by,omitempty"`
 	DeadCodeScore         *float32          `json:"dead_code_score,omitempty"`
 	DeadCodeNote          string            `json:"dead_code_note,omitempty"`
@@ -68,6 +72,8 @@ type understandCompactCounts struct {
 	Tier                  string        `json:"tier"`
 	CalleesCount          int           `json:"callees_count"`
 	CallersCount          int           `json:"callers_count"`
+	ReferenceCalleesCount int           `json:"reference_callees_count,omitempty"`
+	ReferenceCallersCount int           `json:"reference_callers_count,omitempty"`
 	ProductionCallerCount int           `json:"production_caller_count,omitempty"`
 	Symbol                compactSymbol `json:"symbol"`
 	DeadCodeScore         *float32      `json:"dead_code_score,omitempty"`
@@ -134,10 +140,14 @@ func formatUnderstandCompact(result *compound.UnderstandResult, withTests bool) 
 		Tier:                  result.Tier,
 		CalleesCount:          result.CalleesCount,
 		CallersCount:          result.CallersCount,
+		ReferenceCalleesCount: result.ReferenceCalleesCount,
+		ReferenceCallersCount: result.ReferenceCallersCount,
 		ProductionCallerCount: result.ProductionCallerCount,
 		Symbol:                newCompactSymbol(result.Symbol),
 		Callees:               compactGroups(result.Callees),
 		Callers:               compactGroups(result.Callers),
+		ReferenceCallees:      compactGroups(result.ReferenceCallees),
+		ReferenceCallers:      compactGroups(result.ReferenceCallers),
 		DeadCodeScore:         result.DeadCodeScore,
 		DeadCodeNote:          result.DeadCodeNote,
 		StructuralRank:        result.StructuralRank,
@@ -160,6 +170,8 @@ func formatUnderstandCompactCounts(result *compound.UnderstandResult, warnings [
 		Tier:                  result.Tier,
 		CalleesCount:          result.CalleesCount,
 		CallersCount:          result.CallersCount,
+		ReferenceCalleesCount: result.ReferenceCalleesCount,
+		ReferenceCallersCount: result.ReferenceCallersCount,
 		ProductionCallerCount: result.ProductionCallerCount,
 		Symbol:                newCompactSymbol(result.Symbol),
 		DeadCodeScore:         result.DeadCodeScore,

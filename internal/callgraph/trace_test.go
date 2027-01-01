@@ -225,3 +225,18 @@ func TestFindSymbols_QualifiedExactMatch(t *testing.T) {
 		t.Fatalf("bare Close must match 3, got %d", got)
 	}
 }
+
+func TestTrace_ReferenceBesideCallExpandsOnce(t *testing.T) {
+	run, target := fnSym("run", "/r/a.go", 1, 5), fnSym("target", "/r/a.go", 7, 8)
+	cg := &CallGraph{Symbols: []*parser.Symbol{run, target}, Edges: []CallEdge{
+		{Caller: run, Callee: target, CalleeName: "target", Line: 2, IsArgRef: true},
+		{Caller: run, Callee: target, CalleeName: "target", Line: 3},
+	}}
+	for direction, root := range map[string]string{"callees": "run", "callers": "target"} {
+		got := Trace(context.Background(), cg, root, TraceOpts{Direction: direction})
+		children := got.Tree[0].Children
+		if len(children) != 1 || children[0].CallLine != 3 {
+			t.Errorf("%s: children = %+v, want only the call at line 3", direction, children)
+		}
+	}
+}

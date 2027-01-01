@@ -17,15 +17,16 @@ type CallSite struct {
 	Receiver       string // qualifier for method calls (e.g. "fmt" in "fmt.Println"), empty for plain calls
 	Line           uint32 // 1-based line number
 	File           string // absolute file path
-	// IsArgRef is true when this site comes from a heuristic argument-position
-	// or struct-literal-value capture (e.g. `Register("x", handler)` —
-	// `handler`). Most of these are plain values, not function references, so
-	// the call graph drops unresolved IsArgRef sites unless the caller opts in
-	// via the MCP field_access=true flag (filtered in the callgraph layer).
+	// IsArgRef is true when this site comes from a heuristic function-value
+	// reference capture: an argument, keyword argument, container value,
+	// default parameter, assignment, or return position. Most of these are
+	// plain values, not function references, so the call graph drops unresolved
+	// IsArgRef sites unless the caller opts in via the MCP field_access=true
+	// flag (filtered in the callgraph layer).
 	IsArgRef bool
-	// IsLocalRef is true when an argument-position identifier is provably bound
-	// as a local variable or parameter of its enclosing Python function. Such a
-	// reference is a value in the typeless tier, not a function reference.
+	// IsLocalRef is true when a reference-position identifier is provably bound
+	// as a local variable or parameter of an enclosing scope. Such a reference
+	// must not resolve to a same-named function symbol outside that binding.
 	IsLocalRef bool
 	// ImportNames maps the Python or TS/JS names visible at this call site to
 	// the module each came from (`np` -> `numpy`, `arrays` -> `sub`,
@@ -100,7 +101,7 @@ func ExtractCalls(path string, source []byte, opts ParseOpts) ([]CallSite, error
 		}
 		defer closeTree()
 
-		calls = runCallQuery(caps.CallsQuery, root, source, path)
+		calls = runCallQuery(caps.SitterLanguage, caps.CallsQuery, root, source, path)
 	}
 
 	// Template-body calls (Astro, Svelte). For scriptCallSource handlers this is
@@ -123,7 +124,7 @@ func ExtractCalls(path string, source []byte, opts ParseOpts) ([]CallSite, error
 	return calls, nil
 }
 
-func runCallQuery(q *sitter.Query, root *sitter.Node, source []byte, path string) []CallSite {
+func runCallQuery(lang *sitter.Language, q *sitter.Query, root *sitter.Node, source []byte, path string) []CallSite {
 	qc := sitter.NewQueryCursor()
 	defer qc.Close()
 	qc.Exec(q, root)
@@ -131,14 +132,26 @@ func runCallQuery(q *sitter.Query, root *sitter.Node, source []byte, path string
 	var importIndex *pythonImportIndex
 	var bindingIndex *pythonBindingIndex
 	var tsImports *tsImportIndex
+	var tsBindings *tsBindingIndex
+	var goBindings *goBindingIndex
+	var rustBindings *rustBindingIndex
 	python := filepath.Ext(path) == ".py"
+	golang := filepath.Ext(path) == ".go"
+	rust := filepath.Ext(path) == ".rs"
 	ecma := isECMAScriptImportPath(path)
 	if python {
 		importIndex = newPythonImportIndex(root, source)
 		bindingIndex = newPythonBindingIndex()
 	}
+	if golang {
+		goBindings = newGoBindingIndex()
+	}
+	if rust {
+		rustBindings = newRustBindingIndex()
+	}
 	if ecma {
 		tsImports = newTSImportIndex(root, source)
+		tsBindings = newTSBindingIndex(lang, root)
 	}
 	var calls []CallSite
 	for {
@@ -177,19 +190,70 @@ func runCallQuery(q *sitter.Query, root *sitter.Node, source []byte, path string
 				calls = append(calls, site)
 			case captureCallArgRef:
 				site.IsArgRef = true
+				if rust {
+					site.Receiver = rustScopedQualifier(node, source)
+					site.ReceiverModule = site.Receiver
+				}
 				if python {
 					site.IsLocalRef = bindingIndex.locallyBound(node, source)
+				} else if golang {
+					site.IsLocalRef = goBindings.locallyBound(node, source)
+				} else if rust {
+					site.IsLocalRef = rustBindings.locallyBound(node, source)
+				} else if ecma {
+					site.IsLocalRef = tsBindings.locallyBound(node, source)
 				}
 				calls = append(calls, site)
 			case captureCallArgRefMethod:
 				site.IsArgRef = true
 				site.Receiver = extractCallReceiver(node, source)
+				if python {
+					site.Receiver = pythonCallReceiver(node, source, site.Receiver)
+					site.ReceiverModule = pythonReceiverModule(node, source, imports.bindings, bindingIndex)
+				} else if ecma {
+					site.ReceiverModule = tsReceiverModule(node, source, tsImports)
+				}
 				calls = append(calls, site)
 			}
 		}
 	}
 
 	return calls
+}
+
+func rustScopedQualifier(node *sitter.Node, source []byte) string {
+	parent := node.Parent()
+	if parent == nil || parent.Type() != "scoped_identifier" {
+		return ""
+	}
+	name := parent.ChildByFieldName("name")
+	if name == nil || name.StartByte() != node.StartByte() || name.EndByte() != node.EndByte() {
+		return ""
+	}
+	return rustPathQualifier(parent.ChildByFieldName("path"), source)
+}
+
+func rustPathQualifier(node *sitter.Node, source []byte) string {
+	if node == nil {
+		return ""
+	}
+	switch node.Type() {
+	case nodeIdentifier, "type_identifier", "crate", "self", "super":
+		return node.Content(source)
+	case "generic_type":
+		return rustPathQualifier(node.ChildByFieldName("type"), source)
+	case "scoped_identifier", "scoped_type_identifier":
+		path := rustPathQualifier(node.ChildByFieldName("path"), source)
+		name := rustPathQualifier(node.ChildByFieldName("name"), source)
+		if path == "" {
+			return name
+		}
+		if name == "" {
+			return path
+		}
+		return path + "::" + name
+	}
+	return ""
 }
 
 func extractCallReceiver(methodNode *sitter.Node, source []byte) string {

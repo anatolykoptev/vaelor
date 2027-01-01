@@ -65,7 +65,7 @@ func scriptRegionCalls(ctx context.Context, base *parserBase, path string, vs *p
 	}
 	defer closeTree()
 
-	calls := runCallQuery(caps.CallsQuery, root, vs.Code, path)
+	calls := runCallQuery(caps.SitterLanguage, caps.CallsQuery, root, vs.Code, path)
 	return remapCallLines(calls, vs.LineMap), nil
 }
 
@@ -110,8 +110,8 @@ func markupExprReparse(ctx context.Context, path string, vs *preproc.VirtualSour
 
 	// tsx_calls.scm: calls, member-calls, argrefs (incl. JSX-expression argrefs).
 	// markup_refs.scm: bare top-level identifiers ({count}) for React parity.
-	calls := runCallQuery(tsxLang.Capabilities().CallsQuery, root, vs.Code, path)
-	calls = append(calls, runCallQuery(markupRefsQuery(), root, vs.Code, path)...)
+	calls := runCallQuery(lang, tsxLang.Capabilities().CallsQuery, root, vs.Code, path)
+	calls = append(calls, runCallQuery(lang, markupRefsQuery(), root, vs.Code, path)...)
 
 	return remapCallLines(calls, vs.LineMap), nil
 }

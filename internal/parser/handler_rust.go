@@ -2,6 +2,7 @@ package parser
 
 import (
 	_ "embed"
+	"strings"
 
 	sitter "github.com/smacker/go-tree-sitter"
 	"github.com/smacker/go-tree-sitter/rust"
@@ -40,6 +41,21 @@ func init() {
 
 func (h *rustHandler) Extensions() []string { return []string{".rs"} }
 
+func rustEnclosingModule(node *sitter.Node, source []byte) string {
+	var parts []string
+	for parent := node.Parent(); parent != nil; parent = parent.Parent() {
+		if parent.Type() != "mod_item" {
+			continue
+		}
+		name := parent.ChildByFieldName("name")
+		if name == nil {
+			continue
+		}
+		parts = append([]string{name.Content(source)}, parts...)
+	}
+	return strings.Join(parts, "::")
+}
+
 // MapCapture converts a tree-sitter capture to a Symbol for Rust.
 func (h *rustHandler) MapCapture(captureName string, node *sitter.Node, source []byte) *Symbol {
 	switch captureName {
@@ -77,6 +93,7 @@ func (h *rustHandler) mapFunction(node *sitter.Node, source []byte) *Symbol {
 		Signature:  extractSignature(node, source),
 		IsPublic:   hasVisibilityModifier(node),
 		Attributes: extractRustAttributes(node, source),
+		Module:     rustEnclosingModule(node, source),
 	}
 }
 
@@ -95,6 +112,7 @@ func (h *rustHandler) mapMethod(node *sitter.Node, source []byte) *Symbol {
 		IsPublic:   hasVisibilityModifier(node),
 		Attributes: extractRustAttributes(node, source),
 		Receiver:   implReceiver(node, source),
+		Module:     rustEnclosingModule(node, source),
 	}
 }
 

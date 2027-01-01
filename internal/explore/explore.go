@@ -214,7 +214,7 @@ func Run(ctx context.Context, input Input) (*Result, error) {
 		ReadmeExcerpt: readme,
 		FocusMode:     focusMode,
 		FileCount:     len(ir.Files),
-		SymbolCount:   len(pr.symbols),
+		SymbolCount:   parser.CountNonModuleSymbols(pr.symbols),
 		TotalLines:    pr.totalLines,
 		Languages:     langStats,
 		TopSymbols:    topSymbols,
