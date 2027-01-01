@@ -129,7 +129,7 @@ func Analyze(ctx context.Context, cg *callgraph.CallGraph, symbolName string, op
 	callerIndex := buildCallerIndex(cg.Edges)
 	pkgSet := traverseCallers(target, callerIndex, communityMap, opts.MaxDepth, result)
 
-	result.TotalAffected = len(result.DirectCallers) + len(result.TransitiveCallers) + len(result.ReferenceCallers)
+	result.TotalAffected = len(result.DirectCallers) + len(result.TransitiveCallers)
 
 	if opts.OxCodes != nil && opts.Root != "" {
 		hidden, dropped, truncated := FindHiddenCallers(ctx, opts.OxCodes, opts.Root, target, cg.Symbols)
@@ -154,9 +154,6 @@ func Analyze(ctx context.Context, cg *callgraph.CallGraph, symbolName string, op
 		commSet[c.Community] = true
 	}
 	for _, c := range result.TransitiveCallers {
-		commSet[c.Community] = true
-	}
-	for _, c := range result.ReferenceCallers {
 		commSet[c.Community] = true
 	}
 	result.CommunitiesCrossed = len(commSet)

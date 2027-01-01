@@ -64,11 +64,13 @@ func traverseCallers(target *parser.Symbol, callerIndex map[*parser.Symbol][]cal
 
 			distance := item.depth + 1
 			affected := makeAffected(caller, distance, communityMap, edge.Line)
-			pkgSet[affected.Package] = true
 
 			if edge.IsArgRef && !trueCallers[caller] {
 				result.ReferenceCallers = append(result.ReferenceCallers, affected)
-			} else if distance == 1 {
+				continue
+			}
+			pkgSet[affected.Package] = true
+			if distance == 1 {
 				result.DirectCallers = append(result.DirectCallers, affected)
 			} else {
 				result.TransitiveCallers = append(result.TransitiveCallers, affected)

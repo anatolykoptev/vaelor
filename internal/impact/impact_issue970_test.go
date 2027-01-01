@@ -46,8 +46,8 @@ func TestImpactListsFunctionReferencesApartFromCalls(t *testing.T) {
 	if len(refs) != 1 || refs[0].Name != "registrar" {
 		t.Fatalf("ReferenceCallers = %+v, want only registrar", refs)
 	}
-	if result.TotalAffected != 2 {
-		t.Errorf("TotalAffected = %d, want 2 (call plus reference)", result.TotalAffected)
+	if result.TotalAffected != 1 {
+		t.Errorf("TotalAffected = %d, want 1 true call; reference callers stay separate", result.TotalAffected)
 	}
 }
 
