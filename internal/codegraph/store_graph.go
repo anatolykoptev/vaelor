@@ -227,7 +227,7 @@ func (s *Store) EnsureIndexes(ctx context.Context, name string) error {
 // the AGE race condition where concurrent workers all try to create the same
 // label table and all but the first fail with "duplicate key".
 var (
-	knownVLabels = []string{"File", "Layer", "Module", "Package", "Route", "Symbol"}
+	knownVLabels = []string{"File", "Layer", "Package", "Route", "Symbol"}
 	knownELabels = []string{
 		"BELONGS_TO", "CALLS", "CONTAINS", "FETCHES",
 		"HANDLES", "IMPLEMENTS", "IMPORTS", "INHERITS",

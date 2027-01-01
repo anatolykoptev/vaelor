@@ -196,6 +196,9 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 	if snippetNote != "" {
 		notes = append(notes, snippetNote)
 	}
+	if note := valueReferenceNote(result); note != "" {
+		notes = append(notes, note)
+	}
 	notes = append(notes, hiddenNotes(result)...)
 	if n := callgraph.WarmNote(cg.Warm, cg.WarmCause); n != "" {
 		notes = append(notes, n)
@@ -817,6 +820,15 @@ func directCallersTruncationNote(shown, total, head, size int, tail []impact.Aff
 		note += fmt.Sprintf(". Page order is stable within one tier only (this response: tier=%q); if the tier changes between pages, page again from offset=0", tier)
 	}
 	return note
+}
+
+// valueReferenceNote explains the otherwise surprising empty caller list when
+// the target is only passed or stored as a function value.
+func valueReferenceNote(r *impact.Result) string {
+	if r.TotalAffected == 0 && len(r.ReferenceCallers) > 0 {
+		return "function is used as a value and may be called through it"
+	}
+	return ""
 }
 
 // hiddenNotes repeats the hidden_* counts for the rungs that drop those fields.

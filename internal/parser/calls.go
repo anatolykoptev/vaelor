@@ -178,10 +178,6 @@ func runCallQuery(q *sitter.Query, root *sitter.Node, source []byte, path string
 
 			switch capName {
 			case captureCallFunction:
-				if rust {
-					site.Receiver = rustScopedQualifier(node, source)
-					site.ReceiverModule = site.Receiver
-				}
 				calls = append(calls, site)
 			case captureCallMethod:
 				site.Receiver = extractCallReceiver(node, source)

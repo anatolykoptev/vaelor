@@ -23,9 +23,17 @@ var edgeWeights = map[string]int{
 func injectCommunities(vertices []vertexData, edges []edgeData) {
 	graph := make(map[string]map[string]int)
 
-	// Ensure all symbols are nodes (even if isolated).
+	// Ensure all non-module symbols are nodes (even if isolated). Module
+	// vertices are containers or synthetic file-scope reference callers, not
+	// behavioural units, so they neither join nor connect communities.
+	moduleKeys := make(map[string]bool)
 	for _, v := range vertices {
-		if v.Label == "Symbol" {
+		if v.Label == "Symbol" && v.Props["kind"] == "module" {
+			moduleKeys[v.Props["name"]+compositeKeyDelim+v.Props["file"]] = true
+		}
+	}
+	for _, v := range vertices {
+		if v.Label == "Symbol" && v.Props["kind"] != "module" {
 			key := v.Props["name"] + compositeKeyDelim + v.Props["file"]
 			if graph[key] == nil {
 				graph[key] = make(map[string]int)
@@ -34,7 +42,7 @@ func injectCommunities(vertices []vertexData, edges []edgeData) {
 	}
 
 	for _, e := range edges {
-		if e.FromLabel != "Symbol" || e.ToLabel != "Symbol" {
+		if e.FromLabel != "Symbol" || e.ToLabel != "Symbol" || moduleKeys[e.FromKey] || moduleKeys[e.ToKey] {
 			continue
 		}
 		w, ok := edgeWeights[e.EdgeLabel]
@@ -59,7 +67,7 @@ func injectCommunities(vertices []vertexData, edges []edgeData) {
 	communities := ranking.LouvainWeighted(graph)
 	if communities == nil {
 		for i := range vertices {
-			if vertices[i].Label == "Symbol" {
+			if vertices[i].Label == "Symbol" && vertices[i].Props["kind"] != "module" {
 				vertices[i].Props["community"] = "0"
 			}
 		}
@@ -67,7 +75,7 @@ func injectCommunities(vertices []vertexData, edges []edgeData) {
 	}
 
 	for i := range vertices {
-		if vertices[i].Label != "Symbol" {
+		if vertices[i].Label != "Symbol" || vertices[i].Props["kind"] == "module" {
 			continue
 		}
 		key := vertices[i].Props["name"] + compositeKeyDelim + vertices[i].Props["file"]

@@ -23,8 +23,18 @@ type NodeKind string
 
 const ModuleCallerName = "<module>"
 
-func IsModuleCallerSymbol(sym *Symbol) bool {
-	return sym != nil && sym.Name == ModuleCallerName && sym.Kind == KindModule
+func IsModuleSymbol(sym *Symbol) bool {
+	return sym != nil && sym.Kind == KindModule
+}
+
+func CountNonModuleSymbols(symbols []*Symbol) int {
+	count := 0
+	for _, sym := range symbols {
+		if !IsModuleSymbol(sym) {
+			count++
+		}
+	}
+	return count
 }
 
 const (

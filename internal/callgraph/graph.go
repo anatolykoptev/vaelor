@@ -125,6 +125,7 @@ func BuildCallGraphWithOpts(symbols []*parser.Symbol, calls []parser.CallSite, o
 	gr := newGoResolver(byFile, byDir, byName, opts.Sources)
 	py := newPyResolver(byFile, symbols, opts.TypeRels, opts.Files)
 	ts := newTSResolver(symbols, opts.Files)
+	rustModules := rustLocalModuleRoots(byName)
 
 	edges := make([]CallEdge, 0, len(calls))
 	moduleCallers := make(map[string]*parser.Symbol)
@@ -145,7 +146,7 @@ func BuildCallGraphWithOpts(symbols []*parser.Symbol, calls []parser.CallSite, o
 			continue
 		}
 		caller := findCaller(byFile[cs.File], cs.Line)
-		resolution := resolveCall(cs, caller, byFile, byDir, byName, gr, py, ts)
+		resolution := resolveCall(cs, caller, byFile, byDir, byName, gr, py, ts, rustModules)
 		callee := resolution.sym
 		if callee != nil && productionTestEdgeBlocked(cs, callee, gr, py, ts, byName) {
 			callee = nil
@@ -244,14 +245,20 @@ type callResolution struct {
 // symbol that shares a builtin's name is not the call's target. Same-file
 // and same-package resolution still run first, so a package that genuinely
 // shadows a builtin keeps working.
-func resolveCall(cs *parser.CallSite, caller *parser.Symbol, byFile, byDir, byName map[string][]*parser.Symbol, gr *goResolver, py *pyResolver, ts *tsResolver) callResolution {
+func resolveCall(cs *parser.CallSite, caller *parser.Symbol, byFile, byDir, byName map[string][]*parser.Symbol, gr *goResolver, py *pyResolver, ts *tsResolver, rustModules map[string]bool) callResolution {
 	lang := parser.DetectLanguageFromPath(cs.File)
 	if lang == langGo {
 		return gr.resolve(cs)
 	}
 	name := cs.Name
-	if lang == langRust && cs.ReceiverModule != "" {
-		return resolveRustQualified(cs, caller, byName)
+	if lang == langRust && cs.IsArgRef && cs.ReceiverModule != "" {
+		if resolved := resolveRustQualified(cs, caller, byName); resolved.sym != nil {
+			return resolved
+		}
+		if rustReferenceBlocked(cs, rustModules) {
+			return callResolution{}
+		}
+		return rustUniqueReferenceFallback(cs, byName)
 	}
 	admit := func(sym *parser.Symbol) (bool, bool) {
 		if !isFuncOrMethod(sym) || !genericAdmit(cs, sym, byName) {
@@ -358,6 +365,93 @@ func resolveRustQualified(cs *parser.CallSite, caller *parser.Symbol, byName map
 		}
 	}
 	return callResolution{}
+}
+
+// rustUniqueReferenceFallback is the argument-reference-only last resort for
+// a qualified Rust function value. The qualifier did not prove the target, so
+// only a repository-wide unique function/method name may bind, and even then
+// the edge is heuristic.
+func rustUniqueReferenceFallback(cs *parser.CallSite, byName map[string][]*parser.Symbol) callResolution {
+	candidates := byName[cs.Name]
+	if len(candidates) != 1 || !isFuncOrMethod(candidates[0]) {
+		return callResolution{}
+	}
+	return callResolution{sym: candidates[0], heuristic: true}
+}
+
+// rustReferenceBlocked suppresses fallback guesses for qualifiers that are
+// overwhelmingly not repository targets: primitive and std/core/alloc types
+// or modules, and lowercase crate-like qualifiers with no local Rust module
+// of that name. Local modules and capitalized local/type-parameter qualifiers
+// may still use the unique-name fallback.
+func rustReferenceBlocked(cs *parser.CallSite, localModules map[string]bool) bool {
+	first := cs.ReceiverModule
+	if idx := strings.Index(first, "::"); idx >= 0 {
+		first = first[:idx]
+	}
+	if first == "" {
+		return true
+	}
+	switch first {
+	case "std", "core", "alloc",
+		"bool", "char", "str",
+		"i8", "i16", "i32", "i64", "i128", "isize",
+		"u8", "u16", "u32", "u64", "u128", "usize",
+		"f32", "f64",
+		"String", "Vec", "Option", "Result",
+		"Box", "Rc", "Arc", "Cell", "RefCell",
+		"Mutex", "RwLock", "HashMap", "HashSet",
+		"BTreeMap", "BTreeSet", "VecDeque", "LinkedList",
+		"BinaryHeap", "Cow", "Pin",
+		"borrow", "cell", "collections", "env", "error",
+		"fmt", "fs", "hash", "io", "iter", "mem",
+		"net", "ops", "option", "path", "process",
+		"ptr", "rc", "result", "slice", "sync",
+		"thread", "time", "vec":
+		return true
+	case "crate", "self", "super", "Self":
+		return false
+	}
+	if localModules[first] {
+		return false
+	}
+	return first[0] == '_' || (first[0] >= 'a' && first[0] <= 'z')
+}
+
+func rustLocalModuleRoots(byName map[string][]*parser.Symbol) map[string]bool {
+	roots := make(map[string]bool)
+	for _, symbols := range byName {
+		for _, sym := range symbols {
+			if sym.Language != langRust && filepath.Ext(sym.File) != ".rs" {
+				continue
+			}
+			if sym.Kind == parser.KindModule {
+				roots[sym.Name] = true
+			}
+			if sym.Module != "" {
+				root, _, _ := strings.Cut(sym.Module, "::")
+				roots[root] = true
+			}
+			stem := strings.TrimSuffix(filepath.Base(sym.File), filepath.Ext(sym.File))
+			if stem != "" && stem != "main" && stem != "lib" && stem != "mod" {
+				roots[stem] = true
+			}
+			// Nested file modules normally live below src/. Their directories
+			// are module path segments even when the intermediate mod.rs file
+			// declares no symbols itself.
+			parts := strings.Split(filepath.ToSlash(sym.File), "/")
+			for i, part := range parts {
+				if part != "src" || i+1 >= len(parts)-1 {
+					continue
+				}
+				for _, dir := range parts[i+1 : len(parts)-1] {
+					roots[dir] = true
+				}
+				break
+			}
+		}
+	}
+	return roots
 }
 
 func rustQualifierAdmit(qualifier string, sym *parser.Symbol) bool {

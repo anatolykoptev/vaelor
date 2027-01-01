@@ -50,7 +50,7 @@ func parseAllFiles(ctx context.Context, files []*ingest.File) (*parseResults, er
 func countIncomingCalls(cg *callgraph.CallGraph) map[*parser.Symbol]int {
 	callCounts := make(map[*parser.Symbol]int)
 	for _, edge := range cg.Edges {
-		if edge.Callee != nil && !parser.IsModuleCallerSymbol(edge.Caller) {
+		if edge.Callee != nil && !parser.IsModuleSymbol(edge.Caller) {
 			callCounts[edge.Callee]++
 		}
 	}

@@ -14,19 +14,9 @@ import (
 func ConvertToCallGraph(typedEdges []goanalysis.TypedEdge, tsSymbols []*parser.Symbol) *CallGraph {
 	idx := buildConvertIndexes(tsSymbols)
 
-	moduleCallers := make(map[string]*parser.Symbol)
-	var moduleCallerOrder []*parser.Symbol
 	edges := make([]CallEdge, 0, len(typedEdges))
 	for _, te := range typedEdges {
 		caller := idx.resolve(te.CallerName, te.CallerFile, te.CallerLine)
-		if caller == nil && te.CallerName == parser.ModuleCallerName {
-			caller = moduleCallers[te.CallerFile]
-			if caller == nil {
-				caller = syntheticModuleCaller(te.CallerFile)
-				moduleCallers[te.CallerFile] = caller
-				moduleCallerOrder = append(moduleCallerOrder, caller)
-			}
-		}
 		callee := idx.resolve(te.CalleeName, te.CalleeFile, te.CalleeLine)
 		edges = append(edges, CallEdge{
 			Caller:      caller,
@@ -35,19 +25,12 @@ func ConvertToCallGraph(typedEdges []goanalysis.TypedEdge, tsSymbols []*parser.S
 			Receiver:    te.ReceiverType,
 			Line:        te.Line,
 			IsInterface: te.IsInterface,
-			IsArgRef:    te.IsArgRef,
 		})
 	}
 
-	symbols := tsSymbols
-	if len(moduleCallerOrder) > 0 {
-		symbols = make([]*parser.Symbol, 0, len(tsSymbols)+len(moduleCallerOrder))
-		symbols = append(symbols, tsSymbols...)
-		symbols = append(symbols, moduleCallerOrder...)
-	}
 	return &CallGraph{
 		Edges:   edges,
-		Symbols: symbols,
+		Symbols: tsSymbols,
 	}
 }
 

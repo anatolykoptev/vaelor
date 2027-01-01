@@ -1,13 +1,9 @@
 package scip
 
 import (
-	"path/filepath"
 	"sort"
-	"strings"
 
-	"github.com/anatolykoptev/vaelor/internal/fsutil"
 	"github.com/anatolykoptev/vaelor/internal/goanalysis"
-	"github.com/anatolykoptev/vaelor/internal/parser"
 	sciplib "github.com/scip-code/scip/bindings/go/scip"
 )
 
@@ -32,13 +28,9 @@ func ConvertToEdges(idx *Index) []goanalysis.TypedEdge {
 	defMap := buildDefMap(idx.Documents, symTables)
 	funcRanges := buildFuncRanges(idx.Documents, symTables, defMap)
 
-	projectRoot := ""
-	if idx.Metadata != nil {
-		projectRoot = idx.Metadata.ProjectRoot
-	}
 	var edges []goanalysis.TypedEdge
-	for i, doc := range idx.Documents {
-		edges = append(edges, extractDocEdges(doc, symTables[i], defMap, funcRanges, projectRoot)...)
+	for _, doc := range idx.Documents {
+		edges = append(edges, extractDocEdges(doc, defMap, funcRanges)...)
 	}
 
 	// Extract IMPLEMENTS edges from trait references (Rust trait dispatch).
@@ -135,10 +127,9 @@ func buildFuncRanges(docs []*sciplib.Document, symTables []map[string]*sciplib.S
 }
 
 // extractDocEdges emits TypedEdge entries for non-definition occurrences in doc.
-func extractDocEdges(doc *sciplib.Document, symLookup map[string]*sciplib.SymbolInformation, defMap map[string]defInfo, funcRanges map[string][]funcRange, projectRoot string) []goanalysis.TypedEdge {
+func extractDocEdges(doc *sciplib.Document, defMap map[string]defInfo, funcRanges map[string][]funcRange) []goanalysis.TypedEdge {
 	var edges []goanalysis.TypedEdge
 	ranges := funcRanges[doc.RelativePath]
-	importLines := scipImportLineNumbers(scipDocumentText(doc, projectRoot))
 
 	for _, occ := range doc.Occurrences {
 		if isDefinition(occ) {
@@ -147,24 +138,15 @@ func extractDocEdges(doc *sciplib.Document, symLookup map[string]*sciplib.Symbol
 		if sciplib.IsLocalSymbol(occ.Symbol) {
 			continue
 		}
-		if occ.SymbolRoles&int32(sciplib.SymbolRole_Import) != 0 {
-			continue
-		}
 		pos, ok := occ.SourceRange()
 		if !ok || pos.Start.Line < 0 {
-			continue
-		}
-		if importLines[pos.Start.Line+1] {
 			continue
 		}
 
 		callLine := uint32(pos.Start.Line) + scipLineOffset //nolint:gosec
 		caller := enclosingFuncRange(ranges, callLine)
 		if caller == nil {
-			if !isFuncOcc(occ, symLookup) {
-				continue
-			}
-			caller = &funcRange{Name: parser.ModuleCallerName, StartLine: 1}
+			continue
 		}
 
 		callee, inDef := defMap[occ.Symbol]
@@ -194,87 +176,9 @@ func extractDocEdges(doc *sciplib.Document, symLookup map[string]*sciplib.Symbol
 			CalleeFile: calleeFile,
 			CalleePkg:  calleePkg,
 			Line:       callLine,
-			IsArgRef:   caller.Name == parser.ModuleCallerName,
 		})
 	}
 	return edges
-}
-
-const scipImportScanLimit = 1 << 20
-
-func scipDocumentText(doc *sciplib.Document, projectRoot string) string {
-	if doc.Text != "" {
-		return doc.Text
-	}
-	root := strings.TrimPrefix(projectRoot, "file://")
-	if root == "" {
-		return ""
-	}
-	data, err := fsutil.ReadRepoFilePrefix(root, filepath.FromSlash(doc.RelativePath), scipImportScanLimit)
-	if err != nil {
-		fsutil.ReportRefusal("scip-import-lines", doc.RelativePath, err)
-		return ""
-	}
-	return string(data)
-}
-
-func scipImportLineNumbers(text string) map[int32]bool {
-	if text == "" {
-		return nil
-	}
-	lines := strings.Split(text, "\n")
-	out := make(map[int32]bool)
-	inImport := false
-	continuation := false
-	depth := 0
-	for i, line := range lines {
-		lineNo := int32(i + 1) //nolint:gosec // source files are far below int32 lines
-		trimmed := strings.TrimSpace(line)
-		if inImport {
-			out[lineNo] = true
-			depth += scipImportDelimiterDelta(line)
-			if continuation {
-				continuation = strings.HasSuffix(trimmed, `\`)
-			}
-			if depth <= 0 && !continuation {
-				inImport = false
-				depth = 0
-			}
-			continue
-		}
-		if !scipImportDeclarationStart(trimmed) {
-			continue
-		}
-		out[lineNo] = true
-		depth = scipImportDelimiterDelta(line)
-		continuation = strings.HasSuffix(trimmed, `\`)
-		inImport = depth > 0 || continuation
-	}
-	return out
-}
-
-func scipImportDeclarationStart(trimmed string) bool {
-	if strings.HasPrefix(trimmed, "import ") || strings.HasPrefix(trimmed, "import\t") {
-		return true
-	}
-	if strings.HasPrefix(trimmed, "use ") || strings.HasPrefix(trimmed, "use\t") ||
-		strings.HasPrefix(trimmed, "pub use ") || strings.HasPrefix(trimmed, "pub(crate) use ") {
-		return true
-	}
-	return strings.HasPrefix(trimmed, "from ") && strings.Contains(trimmed, " import ")
-}
-
-func scipImportDelimiterDelta(line string) int {
-	delta := 0
-	for _, r := range line {
-		switch r {
-		case '(', '[', '{':
-			delta++
-		case ')', ']', '}':
-			delta--
-		}
-	}
-	return delta
 }
 
 // enclosingFuncRange returns the funcRange that contains the given line, or nil.

@@ -163,6 +163,32 @@ fn run() {
 	}
 }
 
+func TestBuildCallGraphIssue970Round2RustReferenceFallbackIsUniqueAndHeuristic(t *testing.T) {
+	cg := buildRound2RepoGraph(t, map[string]string{
+		"a.rs": `mod worker {
+    pub fn compute() {}
+}
+fn use_it<T>(x: T) {}
+fn run() {
+    use_it(crate::missing::compute);
+    use_it(tokio::compute);
+}
+`,
+	})
+	edge := requireIssue970Round2Edge(t, cg, "run", "compute", true)
+	if edge.Receiver != "crate::missing" {
+		t.Fatalf("fallback edge receiver = %q, want crate::missing", edge.Receiver)
+	}
+	if !edge.Heuristic {
+		t.Error("strict-miss fallback is exact, want repo-unique heuristic")
+	}
+	for _, got := range cg.Edges {
+		if got.Caller != nil && got.Caller.Name == "run" && got.CalleeName == "compute" && got.Receiver == "tokio" && got.Callee != nil {
+			t.Errorf("external crate reference resolved: %+v", got)
+		}
+	}
+}
+
 func TestBuildCallGraphIssue970Round2RustModuleStoredOnSymbols(t *testing.T) {
 	parsed, err := parser.ParseFile("/r/a.rs", []byte("mod worker { pub fn compute() {} }\n"), parser.ParseOpts{})
 	if err != nil {

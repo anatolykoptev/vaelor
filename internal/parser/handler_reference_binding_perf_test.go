@@ -7,36 +7,16 @@ import (
 	"time"
 )
 
-// TestExtractCallsReferenceLocalBindingsScale guards the TypeScript/Go/Rust
-// binding caches: lookup must not rescan a function body once per value
-// reference. The limit is deliberately generous; the uncached quadratic shape
-// is orders of magnitude past it at this size.
+// TestExtractCallsReferenceLocalBindingsScale guards the binding caches:
+// lookup must not rescan a function body once per value reference.
 func TestExtractCallsReferenceLocalBindingsScale(t *testing.T) {
 	const n = 4000
 	cases := []struct {
-		name   string
-		file   string
-		prefix string
-		decl   func(int) string
+		name, file, prefix, decl string
 	}{
-		{
-			name:   "typescript",
-			file:   "/repo/main.ts",
-			prefix: "function f(x: unknown) {}\nfunction main() {\n",
-			decl:   func(i int) string { return fmt.Sprintf("  const v%d = 1\n  f(v%d)\n", i, i) },
-		},
-		{
-			name:   "go",
-			file:   "/repo/main.go",
-			prefix: "package main\n\nfunc f(x any) {}\n\nfunc main() {\n",
-			decl:   func(i int) string { return fmt.Sprintf("\tv%d := 1\n\tf(v%d)\n", i, i) },
-		},
-		{
-			name:   "rust",
-			file:   "/repo/main.rs",
-			prefix: "fn f(x: i32) {}\n\nfn main() {\n",
-			decl:   func(i int) string { return fmt.Sprintf("    let v%d = 1;\n    f(v%d);\n", i, i) },
-		},
+		{"typescript", "/repo/main.ts", "function f(x: unknown) {}\nfunction main() {\n", "  const v%[1]d = 1\n  f(v%[1]d)\n"},
+		{"go", "/repo/main.go", "package main\n\nfunc f(x any) {}\n\nfunc main() {\n", "\tv%[1]d := 1\n\tf(v%[1]d)\n"},
+		{"rust", "/repo/main.rs", "fn f(x: i32) {}\n\nfn main() {\n", "    let v%[1]d = 1;\n    f(v%[1]d);\n"},
 	}
 
 	for _, tc := range cases {
@@ -44,17 +24,16 @@ func TestExtractCallsReferenceLocalBindingsScale(t *testing.T) {
 			var src strings.Builder
 			src.WriteString(tc.prefix)
 			for i := 0; i < n; i++ {
-				src.WriteString(tc.decl(i))
+				src.WriteString(fmt.Sprintf(tc.decl, i))
 			}
 			src.WriteString("}\n")
 
 			start := time.Now()
 			calls, err := ExtractCalls(tc.file, []byte(src.String()), ParseOpts{})
-			elapsed := time.Since(start)
 			if err != nil {
 				t.Fatalf("ExtractCalls: %v", err)
 			}
-			if elapsed > 5*time.Second {
+			if elapsed := time.Since(start); elapsed > 5*time.Second {
 				t.Fatalf("local binding extraction took %s for %d pairs", elapsed, n)
 			}
 
@@ -67,7 +46,6 @@ func TestExtractCallsReferenceLocalBindingsScale(t *testing.T) {
 			if localRefs != n {
 				t.Fatalf("localRefs = %d, want %d", localRefs, n)
 			}
-			t.Logf("%s local binding extraction took %s for %d pairs", tc.name, elapsed, n)
 		})
 	}
 }

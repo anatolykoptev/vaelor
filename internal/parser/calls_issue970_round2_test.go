@@ -155,12 +155,18 @@ fn run(v: Vec<i32>) {
 		{"new", "String", true},
 		{"default", "Vec", true},
 		{"compute", "crate::worker", true},
-		{"max", "Foo", false},
+		{"max", "", false},
 	} {
 		found := false
 		for _, call := range calls {
 			if call.Name == want.name && call.IsArgRef == want.argref && call.Receiver == want.receiver {
 				found = true
+				if want.argref && call.ReceiverModule != want.receiver {
+					t.Errorf("%s reference ReceiverModule = %q, want %q", want.name, call.ReceiverModule, want.receiver)
+				}
+				if !want.argref && call.ReceiverModule != "" {
+					t.Errorf("real call ReceiverModule = %q, want empty", call.ReceiverModule)
+				}
 				break
 			}
 		}

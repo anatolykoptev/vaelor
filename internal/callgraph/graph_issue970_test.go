@@ -1,19 +1,10 @@
 package callgraph
 
 import (
-	"reflect"
 	"testing"
 
 	"github.com/anatolykoptev/vaelor/internal/parser"
 )
-
-func callEdgeIsArgRef970(edge CallEdge) (bool, bool) {
-	field := reflect.ValueOf(edge).FieldByName("IsArgRef")
-	if !field.IsValid() {
-		return false, false
-	}
-	return field.Bool(), true
-}
 
 func issue970RequireCallSite(t *testing.T, calls []parser.CallSite, name string, local bool) {
 	t.Helper()
@@ -83,11 +74,7 @@ Engine.serve = _serve
 			if edge.Callee == nil || edge.Callee.Name != calleeName || edge.Caller == nil || edge.Caller.Name != callerName {
 				continue
 			}
-			isRef, present := callEdgeIsArgRef970(edge)
-			if !present {
-				t.Fatal("CallEdge.IsArgRef missing")
-			}
-			if !isRef {
+			if !edge.IsArgRef {
 				t.Errorf("%s -> %s is not marked as a reference", callerName, calleeName)
 			}
 			return
@@ -115,11 +102,7 @@ Engine.serve = _serve
 		if edge.CalleeName != "call" || edge.Caller == nil || edge.Caller.Name != "use" {
 			continue
 		}
-		isRef, present := callEdgeIsArgRef970(edge)
-		if !present {
-			t.Fatal("CallEdge.IsArgRef missing")
-		}
-		if isRef {
+		if edge.IsArgRef {
 			t.Error("true invocation use -> call is marked as a reference")
 		}
 		return
@@ -133,11 +116,7 @@ func issue970RequireReference(t *testing.T, cg *CallGraph, calleeName, callerNam
 		if edge.Callee == nil || edge.Callee.Name != calleeName || edge.Caller == nil || edge.Caller.Name != callerName {
 			continue
 		}
-		isRef, present := callEdgeIsArgRef970(edge)
-		if !present {
-			t.Fatal("CallEdge.IsArgRef missing")
-		}
-		if !isRef {
+		if !edge.IsArgRef {
 			t.Errorf("%s -> %s is not marked as a reference", callerName, calleeName)
 		}
 		return

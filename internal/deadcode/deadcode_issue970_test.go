@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -72,11 +71,6 @@ func issue970Edge(cg *callgraph.CallGraph, callee string) *callgraph.CallEdge {
 	return nil
 }
 
-func issue970IsReference(edge callgraph.CallEdge) bool {
-	field := reflect.ValueOf(edge).FieldByName("IsArgRef")
-	return field.IsValid() && field.Kind() == reflect.Bool && field.Bool()
-}
-
 func issue970Dead(result *Result, name string) bool {
 	for _, sym := range result.DeadSymbols {
 		if sym.Name == name {
@@ -94,7 +88,7 @@ func TestIssue970PythonFunctionReferencesKeepTargetsLive(t *testing.T) {
 			t.Errorf("missing resolved reference edge to %s", target)
 			continue
 		}
-		if !issue970IsReference(*edge) {
+		if !edge.IsArgRef {
 			t.Errorf("edge to %s is not marked as a function reference", target)
 		}
 		if issue970Dead(dead, target) {

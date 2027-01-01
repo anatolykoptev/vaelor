@@ -124,9 +124,9 @@ func buildGraph(in buildGraphInput) ([]vertexData, []edgeData, map[string]float6
 			props["reference"] = "true"
 		}
 		edges = append(edges, edgeData{
-			FromLabel: symbolVertexLabel(ce.Caller),
+			FromLabel: "Symbol",
 			FromKey:   ce.Caller.Name + compositeKeyDelim + callerRelFile,
-			ToLabel:   symbolVertexLabel(ce.Callee),
+			ToLabel:   "Symbol",
 			ToKey:     ce.Callee.Name + compositeKeyDelim + calleeRelFile,
 			EdgeLabel: "CALLS",
 			Props:     props,
@@ -171,7 +171,6 @@ func buildSymbolGraph(root string, symbols []*parser.Symbol, prScores map[string
 	for _, sym := range symbols {
 		relFile := relPath(sym.File, root)
 		symKey := sym.Name + compositeKeyDelim + relFile
-		label := symbolVertexLabel(sym)
 		props := map[string]string{
 			"name":       sym.Name,
 			"kind":       string(sym.Kind),
@@ -192,14 +191,14 @@ func buildSymbolGraph(root string, symbols []*parser.Symbol, prScores map[string
 			props["pagerank"] = fmt.Sprintf("%.6f", score)
 		}
 		vertices = append(vertices, vertexData{
-			Label: label,
+			Label: "Symbol",
 			Props: props,
 		})
 
 		edges = append(edges, edgeData{
 			FromLabel: "File",
 			FromKey:   relFile,
-			ToLabel:   label,
+			ToLabel:   "Symbol",
 			ToKey:     symKey,
 			EdgeLabel: "CONTAINS",
 			Props:     map[string]string{},
@@ -207,11 +206,4 @@ func buildSymbolGraph(root string, symbols []*parser.Symbol, prScores map[string
 	}
 
 	return vertices, edges
-}
-
-func symbolVertexLabel(sym *parser.Symbol) string {
-	if parser.IsModuleCallerSymbol(sym) {
-		return "Module"
-	}
-	return "Symbol"
 }

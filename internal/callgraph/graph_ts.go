@@ -2,6 +2,7 @@ package callgraph
 
 import (
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/anatolykoptev/vaelor/internal/parser"
@@ -21,10 +22,11 @@ type tsResolver struct {
 	// dirs is every repository directory that contains an indexed file.
 	// dirNames is the base-name index of those directories, used only to
 	// recognise a bare single-segment specifier that may be repository-local.
-	dirs      map[string]bool
-	dirNames  map[string]bool
-	files     map[string]bool
-	fileBases map[string]bool
+	dirs     map[string]bool
+	dirNames map[string]bool
+	// indexedFiles is scanned only for an unresolved argument reference to an
+	// imported name; ordinary call resolution never consults it.
+	indexedFiles []string
 }
 
 func newTSResolver(symbols []*parser.Symbol, files []string) *tsResolver {
@@ -47,14 +49,9 @@ func newTSResolver(symbols []*parser.Symbol, files []string) *tsResolver {
 	}
 
 	t := &tsResolver{
-		dirs:      make(map[string]bool),
-		dirNames:  make(map[string]bool),
-		files:     make(map[string]bool),
-		fileBases: make(map[string]bool),
-	}
-	for _, file := range paths {
-		t.files[file] = true
-		t.fileBases[stripECMAScriptExtension(file)] = true
+		dirs:         make(map[string]bool),
+		dirNames:     make(map[string]bool),
+		indexedFiles: append([]string(nil), paths...),
 	}
 	if len(paths) == 0 {
 		return t
@@ -125,18 +122,51 @@ func (t *tsResolver) resolveImport(cs *parser.CallSite, byName map[string][]*par
 	if sym := t.uniqueImportDirSymbol(cs, module, byName); sym != nil {
 		return callResolution{sym: sym, heuristic: true}, true
 	}
-	if t.importTargetsConcreteFile(cs.File, module) {
+	if cs.IsArgRef && t.importDefinesNonFunction(cs, module, byName) {
 		return callResolution{}, true
 	}
 	return callResolution{}, false
 }
 
-func (t *tsResolver) importTargetsConcreteFile(callerFile, module string) bool {
-	if module == "" || !strings.HasPrefix(module, ".") {
+// importDefinesNonFunction reports whether the imported target file itself
+// defines the referenced name as a value/type rather than a callable. That
+// evidence matters only for argument references: a real call keeps the
+// ordinary resolver behaviour, while a value reference must not fall through
+// to an unrelated same-named function elsewhere in the repository.
+func (t *tsResolver) importDefinesNonFunction(cs *parser.CallSite, module string, byName map[string][]*parser.Symbol) bool {
+	target := ""
+	for _, file := range t.indexedFiles {
+		if ecmaImportTargetsFile(cs.File, module, file) {
+			target = file
+			break
+		}
+	}
+	if target == "" {
 		return false
 	}
-	base := filepath.Clean(filepath.Join(filepath.Dir(callerFile), filepath.FromSlash(module)))
-	return t.files[base] || t.fileBases[stripECMAScriptExtension(base)] || t.fileBases[filepath.Join(base, "index")]
+	for _, sym := range byName[cs.Name] {
+		if filepath.Clean(sym.File) != filepath.Clean(target) {
+			continue
+		}
+		if isFuncOrMethod(sym) {
+			return false
+		}
+		return true
+	}
+	data, err := (*readRepoFilePrefix.Load())(filepath.Dir(target), filepath.Base(target), maxFileBytes)
+	if err != nil {
+		return false
+	}
+	return tsSourceDefinesVariable(data, cs.Name)
+}
+
+// tsSourceDefinesVariable recognises the exported module-level bindings the
+// symbol tier deliberately does not represent (`export const item = 1`). An
+// arrow/function-valued const is already a function symbol and returns before
+// this source scan.
+func tsSourceDefinesVariable(source []byte, name string) bool {
+	pattern := `(?m)^[ \t]*(?:export[ \t]+)?(?:declare[ \t]+)?(?:const|let|var)[ \t]+` + regexp.QuoteMeta(name) + `(?:[ \t]*[:,=,]|[ \t]*$)`
+	return regexp.MustCompile(pattern).Match(source)
 }
 
 // unresolvedImport reports whether import evidence exists but did not yield a

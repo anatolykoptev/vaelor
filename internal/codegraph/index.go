@@ -268,7 +268,7 @@ func IndexRepo(ctx context.Context, store *Store, root string, isRemote bool, cf
 	}
 	meta := &GraphMeta{
 		RepoKey: repoKey, RepoPath: root, GraphName: gname,
-		FileCount: len(allFiles), SymbolCount: len(allSymbols), EdgeCount: len(edges),
+		FileCount: len(allFiles), SymbolCount: parser.CountNonModuleSymbols(allSymbols), EdgeCount: len(edges),
 		BuiltAt: time.Now().UTC(), TTLSeconds: ttl,
 		ContentHash: contentFingerprint(root),
 	}
@@ -392,7 +392,7 @@ func buildAGECallGraph(ctx context.Context, root string, symbols []*parser.Symbo
 	cg.Tier = "basic"
 	cg.Backend = callgraph.BackendTreeSitter
 
-	enriched := callgraph.EnrichWithTypedResolution(ctx, root, cg, cg.Symbols, files)
+	enriched := callgraph.EnrichWithTypedResolution(ctx, root, cg, symbols, files)
 
 	// "applied" specifically means the go/types-specific BUG A fix landed.
 	// A SCIP landing (enriched.Backend == callgraph.BackendSCIP, reachable
