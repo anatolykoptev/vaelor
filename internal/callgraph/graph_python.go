@@ -130,7 +130,7 @@ func (p *pyResolver) admit(cs *parser.CallSite, caller, sym *parser.Symbol, byNa
 	if sym.Kind != parser.KindMethod || gocodescip.IsStdlibMethod(cs.Name) {
 		return false, false
 	}
-	if len(byName[cs.Name]) == 1 || sym.File == cs.File {
+	if len(byName[cs.Name]) == 1 || unknownReceiverProximityAdmit(cs, sym, byName) {
 		return true, true
 	}
 	return false, false

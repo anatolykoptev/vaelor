@@ -316,7 +316,38 @@ func genericAdmit(cs *parser.CallSite, sym *parser.Symbol, byName map[string][]*
 	if sym.Receiver != "" && sym.Receiver == cs.Receiver {
 		return true
 	}
+	if unknownReceiverProximityAdmit(cs, sym, byName) {
+		return true
+	}
 	return len(byName[cs.Name]) == 1 && !gocodescip.IsStdlibMethod(cs.Name)
+}
+
+// unknownReceiverProximityAdmit is the shared typeless proximity rule for a
+// value receiver whose type is unknown: keep a same-file candidate, else the
+// single candidate in the caller's directory. Known builtin methods stay
+// unresolved because the receiver's own type is the overwhelming likelihood.
+func unknownReceiverProximityAdmit(cs *parser.CallSite, sym *parser.Symbol, byName map[string][]*parser.Symbol) bool {
+	if cs.Receiver == "" || gocodescip.IsStdlibMethod(cs.Name) {
+		return false
+	}
+	switch cs.Receiver {
+	case "self", "this", "cls":
+		return false
+	}
+	if sym.File == cs.File {
+		return true
+	}
+	dir := filepath.Dir(cs.File)
+	if filepath.Dir(sym.File) != dir {
+		return false
+	}
+	count := 0
+	for _, candidate := range byName[cs.Name] {
+		if isFuncOrMethod(candidate) && filepath.Dir(candidate.File) == dir {
+			count++
+		}
+	}
+	return count == 1
 }
 
 // genericHeuristic reports whether a generic-tier binding is only a name

@@ -35,13 +35,13 @@ func NewPythonHierarchy(symbols []*parser.Symbol, rels []parser.TypeRelationship
 	}
 
 	h := PythonHierarchy{parents: map[PythonClass][]PythonClass{}, children: map[PythonClass][]PythonClass{}}
-	repoFiles := pythonRepositoryFiles(symbols, files)
+	repoModules := newPythonRepositoryModuleIndex(pythonRepositoryFiles(symbols, files))
 	for _, rel := range rels {
 		if rel.Kind != parser.RelExtends || filepath.Ext(rel.File) != ".py" {
 			continue
 		}
 		child := PythonClass{File: rel.File, Name: rel.Subject}
-		for _, parent := range pythonBaseCandidates(rel, classes, repoFiles, guess) {
+		for _, parent := range pythonBaseCandidates(rel, classes, repoModules, guess) {
 			if parent == child {
 				continue
 			}
@@ -67,7 +67,7 @@ func appendPythonClassOnce(list []PythonClass, class PythonClass) []PythonClass 
 // the qualified object. For a simple base a same-file declaration shadows an
 // import; otherwise import evidence selects the defining module. Only after
 // those forms of evidence are exhausted does the name-only ambiguity rule apply.
-func pythonBaseCandidates(rel parser.TypeRelationship, classes map[string][]PythonClass, repoFiles map[string]bool, guess bool) []PythonClass {
+func pythonBaseCandidates(rel parser.TypeRelationship, classes map[string][]PythonClass, repoModules pythonRepositoryModuleIndex, guess bool) []PythonClass {
 	bases := classes[rel.Target]
 	if len(bases) == 0 {
 		return nil
@@ -79,7 +79,7 @@ func pythonBaseCandidates(rel parser.TypeRelationship, classes map[string][]Pyth
 		if len(moduleBases) > 0 {
 			return choosePythonBases(moduleBases, guess)
 		}
-		if pythonRepositoryModule(rel.File, rel.TargetModule, repoFiles) {
+		if pythonRepositoryModule(rel.TargetModule, repoModules) {
 			return choosePythonBases(bases, guess)
 		}
 		return nil
@@ -94,7 +94,7 @@ func pythonBaseCandidates(rel parser.TypeRelationship, classes map[string][]Pyth
 		if len(moduleBases) > 0 {
 			return choosePythonBases(moduleBases, guess)
 		}
-		if pythonRepositoryModule(rel.File, rel.TargetModule, repoFiles) {
+		if pythonRepositoryModule(rel.TargetModule, repoModules) {
 			return choosePythonBases(bases, guess)
 		}
 		return nil
@@ -117,23 +117,68 @@ func pythonRepositoryFiles(symbols []*parser.Symbol, files []string) map[string]
 	return out
 }
 
+// pythonRepositoryModuleIndex is the set of every contiguous run of path
+// segments in the repository's Python module paths. The value records whether
+// the run ends at the file's module leaf (pythonModuleEvidenceMatches) or in
+// one of its package directories (pythonPackageContains); both predicates use
+// the same contiguous runs but differ in that detail. A module lookup therefore
+// costs one map lookup instead of a scan of every indexed file for every
+// unresolved base class.
+type pythonRepositoryModuleIndex map[string]uint8
+
+const (
+	pythonModuleRunFileEnd uint8 = 1 << iota
+	pythonModuleRunDirectory
+)
+
+func newPythonRepositoryModuleIndex(repoFiles map[string]bool) pythonRepositoryModuleIndex {
+	out := make(pythonRepositoryModuleIndex, len(repoFiles)*4)
+	for file := range repoFiles {
+		parts := pythonModulePathParts(file)
+		initModule := filepath.Base(file) == "__init__.py"
+		for start := 0; start < len(parts); start++ {
+			var key strings.Builder
+			for end := start; end < len(parts); end++ {
+				if end > start {
+					key.WriteByte(0)
+				}
+				key.WriteString(parts[end])
+				var flags uint8
+				if end == len(parts)-1 {
+					flags |= pythonModuleRunFileEnd
+					if initModule {
+						flags |= pythonModuleRunDirectory
+					}
+				} else {
+					flags |= pythonModuleRunDirectory
+				}
+				out[key.String()] |= flags
+			}
+		}
+	}
+	return out
+}
+
 // pythonRepositoryModule reports whether module is part of the repository.
 // Relative imports are repository-local by construction. Absolute imports are
-// matched against every indexed Python file, including import-only facade
+// matched against the indexed module paths, including import-only facade
 // modules that contribute no symbols of their own.
-func pythonRepositoryModule(callerFile, module string, repoFiles map[string]bool) bool {
+func pythonRepositoryModule(module string, repoModules pythonRepositoryModuleIndex) bool {
 	if module == "" {
 		return false
 	}
 	if strings.HasPrefix(module, ".") {
 		return true
 	}
-	for file := range repoFiles {
-		if pythonModuleEvidenceMatches(callerFile, module, file) || pythonPackageContains(callerFile, module, file) {
+	trimmed := strings.TrimSpace(module)
+	if trimmed != "" {
+		parts := strings.Split(strings.Trim(trimmed, "."), ".")
+		if repoModules[strings.Join(parts, "\x00")]&pythonModuleRunFileEnd != 0 {
 			return true
 		}
 	}
-	return false
+	parts := strings.Split(strings.Trim(module, "."), ".")
+	return repoModules[strings.Join(parts, "\x00")]&pythonModuleRunDirectory != 0
 }
 
 func choosePythonBases(bases []PythonClass, guess bool) []PythonClass {
