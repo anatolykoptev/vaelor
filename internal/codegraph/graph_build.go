@@ -120,6 +120,9 @@ func buildGraph(in buildGraphInput) ([]vertexData, []edgeData, map[string]float6
 		if ce.Heuristic {
 			props["heuristic"] = "true"
 		}
+		if ce.IsArgRef {
+			props["reference"] = "true"
+		}
 		edges = append(edges, edgeData{
 			FromLabel: "Symbol",
 			FromKey:   ce.Caller.Name + compositeKeyDelim + callerRelFile,

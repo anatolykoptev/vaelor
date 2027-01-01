@@ -4,6 +4,7 @@ import (
 	"sort"
 
 	"github.com/anatolykoptev/vaelor/internal/goanalysis"
+	"github.com/anatolykoptev/vaelor/internal/parser"
 	sciplib "github.com/scip-code/scip/bindings/go/scip"
 )
 
@@ -29,8 +30,8 @@ func ConvertToEdges(idx *Index) []goanalysis.TypedEdge {
 	funcRanges := buildFuncRanges(idx.Documents, symTables, defMap)
 
 	var edges []goanalysis.TypedEdge
-	for _, doc := range idx.Documents {
-		edges = append(edges, extractDocEdges(doc, defMap, funcRanges)...)
+	for i, doc := range idx.Documents {
+		edges = append(edges, extractDocEdges(doc, symTables[i], defMap, funcRanges)...)
 	}
 
 	// Extract IMPLEMENTS edges from trait references (Rust trait dispatch).
@@ -127,7 +128,7 @@ func buildFuncRanges(docs []*sciplib.Document, symTables []map[string]*sciplib.S
 }
 
 // extractDocEdges emits TypedEdge entries for non-definition occurrences in doc.
-func extractDocEdges(doc *sciplib.Document, defMap map[string]defInfo, funcRanges map[string][]funcRange) []goanalysis.TypedEdge {
+func extractDocEdges(doc *sciplib.Document, symLookup map[string]*sciplib.SymbolInformation, defMap map[string]defInfo, funcRanges map[string][]funcRange) []goanalysis.TypedEdge {
 	var edges []goanalysis.TypedEdge
 	ranges := funcRanges[doc.RelativePath]
 
@@ -146,7 +147,10 @@ func extractDocEdges(doc *sciplib.Document, defMap map[string]defInfo, funcRange
 		callLine := uint32(pos.Start.Line) + scipLineOffset //nolint:gosec
 		caller := enclosingFuncRange(ranges, callLine)
 		if caller == nil {
-			continue
+			if !isFuncOcc(occ, symLookup) {
+				continue
+			}
+			caller = &funcRange{Name: parser.ModuleCallerName, StartLine: 1}
 		}
 
 		callee, inDef := defMap[occ.Symbol]

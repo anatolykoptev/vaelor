@@ -23,6 +23,7 @@ type CallEdge struct {
 	Receiver    string         // qualifier if method call
 	Line        uint32         // 1-based call site line
 	IsInterface bool           // true when resolved via interface dispatch (go/types or SCIP)
+	IsArgRef    bool           // true when the callee is referenced as a value rather than invoked at this site
 	// Heuristic is true when Callee was bound by a repo-wide name-only guess.
 	// false means the edge has syntax, import, receiver, or type evidence.
 	Heuristic bool
@@ -125,6 +126,17 @@ func BuildCallGraphWithOpts(symbols []*parser.Symbol, calls []parser.CallSite, o
 	ts := newTSResolver(symbols, opts.Files)
 
 	edges := make([]CallEdge, 0, len(calls))
+	moduleCallers := make(map[string]*parser.Symbol)
+	var moduleCallerOrder []*parser.Symbol
+	moduleCaller := func(file string) *parser.Symbol {
+		if caller := moduleCallers[file]; caller != nil {
+			return caller
+		}
+		caller := syntheticModuleCaller(file)
+		moduleCallers[file] = caller
+		moduleCallerOrder = append(moduleCallerOrder, caller)
+		return caller
+	}
 	for i := range calls {
 		cs := &calls[i]
 		if cs.IsArgRef && cs.IsLocalRef && !opts.IncludeFieldAccess {
@@ -161,16 +173,37 @@ func BuildCallGraphWithOpts(symbols []*parser.Symbol, calls []parser.CallSite, o
 			recordCallee(cs.File, "call")
 		}
 
+		if caller == nil && cs.IsArgRef {
+			caller = moduleCaller(cs.File)
+		}
 		edges = append(edges, CallEdge{
 			Caller:     caller,
 			Callee:     callee,
 			CalleeName: cs.Name,
 			Receiver:   cs.Receiver,
 			Line:       cs.Line,
+			IsArgRef:   cs.IsArgRef,
 			Heuristic:  callee != nil && resolution.heuristic,
 		})
 	}
-	return &CallGraph{Edges: edges, Symbols: symbols, TypeRels: opts.TypeRels, Files: opts.Files}
+	outSymbols := symbols
+	if len(moduleCallerOrder) > 0 {
+		outSymbols = make([]*parser.Symbol, 0, len(symbols)+len(moduleCallerOrder))
+		outSymbols = append(outSymbols, symbols...)
+		outSymbols = append(outSymbols, moduleCallerOrder...)
+	}
+	return &CallGraph{Edges: edges, Symbols: outSymbols, TypeRels: opts.TypeRels, Files: opts.Files}
+}
+
+func syntheticModuleCaller(file string) *parser.Symbol {
+	return &parser.Symbol{
+		Name:      parser.ModuleCallerName,
+		Kind:      parser.KindModule,
+		Language:  parser.DetectLanguageFromPath(file),
+		File:      file,
+		StartLine: 1,
+		EndLine:   1,
+	}
 }
 
 // findCaller returns the narrowest function/method containing the given line.

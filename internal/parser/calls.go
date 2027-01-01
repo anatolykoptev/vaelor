@@ -17,15 +17,16 @@ type CallSite struct {
 	Receiver       string // qualifier for method calls (e.g. "fmt" in "fmt.Println"), empty for plain calls
 	Line           uint32 // 1-based line number
 	File           string // absolute file path
-	// IsArgRef is true when this site comes from a heuristic argument-position
-	// or struct-literal-value capture (e.g. `Register("x", handler)` —
-	// `handler`). Most of these are plain values, not function references, so
-	// the call graph drops unresolved IsArgRef sites unless the caller opts in
-	// via the MCP field_access=true flag (filtered in the callgraph layer).
+	// IsArgRef is true when this site comes from a heuristic function-value
+	// reference capture: an argument, keyword argument, container value,
+	// default parameter, assignment, or return position. Most of these are
+	// plain values, not function references, so the call graph drops unresolved
+	// IsArgRef sites unless the caller opts in via the MCP field_access=true
+	// flag (filtered in the callgraph layer).
 	IsArgRef bool
-	// IsLocalRef is true when an argument-position identifier is provably bound
-	// as a local variable or parameter of its enclosing Python function. Such a
-	// reference is a value in the typeless tier, not a function reference.
+	// IsLocalRef is true when a reference-position identifier is provably bound
+	// as a local variable or parameter of an enclosing scope. Such a reference
+	// must not resolve to a same-named function symbol outside that binding.
 	IsLocalRef bool
 	// ImportNames maps the Python or TS/JS names visible at this call site to
 	// the module each came from (`np` -> `numpy`, `arrays` -> `sub`,
@@ -131,14 +132,26 @@ func runCallQuery(q *sitter.Query, root *sitter.Node, source []byte, path string
 	var importIndex *pythonImportIndex
 	var bindingIndex *pythonBindingIndex
 	var tsImports *tsImportIndex
+	var tsBindings *tsBindingIndex
+	var goBindings *goBindingIndex
+	var rustBindings *rustBindingIndex
 	python := filepath.Ext(path) == ".py"
+	golang := filepath.Ext(path) == ".go"
+	rust := filepath.Ext(path) == ".rs"
 	ecma := isECMAScriptImportPath(path)
 	if python {
 		importIndex = newPythonImportIndex(root, source)
 		bindingIndex = newPythonBindingIndex()
 	}
+	if golang {
+		goBindings = newGoBindingIndex()
+	}
+	if rust {
+		rustBindings = newRustBindingIndex()
+	}
 	if ecma {
 		tsImports = newTSImportIndex(root, source)
+		tsBindings = newTSBindingIndex()
 	}
 	var calls []CallSite
 	for {
@@ -179,11 +192,23 @@ func runCallQuery(q *sitter.Query, root *sitter.Node, source []byte, path string
 				site.IsArgRef = true
 				if python {
 					site.IsLocalRef = bindingIndex.locallyBound(node, source)
+				} else if golang {
+					site.IsLocalRef = goBindings.locallyBound(node, source)
+				} else if rust {
+					site.IsLocalRef = rustBindings.locallyBound(node, source)
+				} else if ecma {
+					site.IsLocalRef = tsBindings.locallyBound(node, source)
 				}
 				calls = append(calls, site)
 			case captureCallArgRefMethod:
 				site.IsArgRef = true
 				site.Receiver = extractCallReceiver(node, source)
+				if python {
+					site.Receiver = pythonCallReceiver(node, source, site.Receiver)
+					site.ReceiverModule = pythonReceiverModule(node, source, imports.bindings, bindingIndex)
+				} else if ecma {
+					site.ReceiverModule = tsReceiverModule(node, source, tsImports)
+				}
 				calls = append(calls, site)
 			}
 		}

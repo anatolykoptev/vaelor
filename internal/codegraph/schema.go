@@ -19,7 +19,7 @@ func GraphSchemaText() string {
 
 	b.WriteString("Edge labels:\n")
 	b.WriteString("  - CONTAINS (Package->File, File->Symbol)\n")
-	b.WriteString("  - CALLS (Symbol->Symbol; properties: line)\n")
+	b.WriteString("  - CALLS (Symbol->Symbol; properties: line, reference=true when the function is used as a value rather than invoked at the site)\n")
 	b.WriteString("  - INHERITS (Symbol->Symbol) — struct embedding (Go), class extends (Python/Java/TS)\n")
 	b.WriteString("  - IMPLEMENTS (Symbol->Symbol) — interface implementation (Java/TS)\n")
 	b.WriteString("  - IMPORTS (File->Package; properties: alias)\n")

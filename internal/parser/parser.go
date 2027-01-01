@@ -21,6 +21,8 @@ import (
 // NodeKind represents the kind of a code symbol extracted from the AST.
 type NodeKind string
 
+const ModuleCallerName = "<module>"
+
 const (
 	KindFunction  NodeKind = "function"
 	KindMethod    NodeKind = "method"

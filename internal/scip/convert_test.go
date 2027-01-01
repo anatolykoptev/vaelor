@@ -206,7 +206,37 @@ func TestConvertToEdges_TypedRanges(t *testing.T) {
 		{Symbol: greetSym, TypedRange: row(6).AsTypedRange()},
 	}}
 	edges := gocodescip.ConvertToEdges(&gocodescip.Index{Documents: []*sciplib.Document{doc}})
-	if len(edges) != 1 || edges[0].CallerLine != 2 || edges[0].Line != 3 || edges[0].CalleeFile != "main.go" {
+	if len(edges) != 2 || edges[0].CallerLine != 2 || edges[0].Line != 3 || edges[0].CalleeFile != "main.go" {
 		t.Fatalf("typed ranges: %+v", edges)
+	}
+	if edges[1].CallerName != "<module>" || edges[1].Line != 7 {
+		t.Fatalf("module-level function reference not kept with synthetic caller: %+v", edges)
+	}
+}
+
+func TestConvertToEdges_ModuleLevelFunctionReferenceUsesSyntheticCaller(t *testing.T) {
+	const mainSym, callbackSym = "ts npm pkg main().", "ts npm pkg callback()."
+	def := int32(sciplib.SymbolRole_Definition)
+	row := func(line int32) sciplib.Range {
+		return sciplib.Range{Start: sciplib.Position{Line: line}, End: sciplib.Position{Line: line, Character: 5}}
+	}
+	enclosing := func(start, end int32) *sciplib.Range {
+		r := sciplib.Range{Start: sciplib.Position{Line: start}, End: sciplib.Position{Line: end}}
+		return &r
+	}
+	doc := &sciplib.Document{RelativePath: "main.ts", Occurrences: []*sciplib.Occurrence{
+		{Symbol: mainSym, SymbolRoles: def, TypedRange: row(1).AsTypedRange(), TypedEnclosingRange: enclosing(1, 4).AsTypedEnclosingRange()},
+		{Symbol: callbackSym, SymbolRoles: def, TypedRange: row(6).AsTypedRange(), TypedEnclosingRange: enclosing(6, 8).AsTypedEnclosingRange()},
+		{Symbol: callbackSym, TypedRange: row(10).AsTypedRange()},
+	}}
+	edges := gocodescip.ConvertToEdges(&gocodescip.Index{Documents: []*sciplib.Document{doc}})
+	if len(edges) != 1 {
+		t.Fatalf("expected 1 module-level edge, got %+v", edges)
+	}
+	if edges[0].CallerName != "<module>" {
+		t.Errorf("CallerName = %q, want <module>", edges[0].CallerName)
+	}
+	if edges[0].CallerLine != 1 {
+		t.Errorf("CallerLine = %d, want 1", edges[0].CallerLine)
 	}
 }

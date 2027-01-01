@@ -171,6 +171,14 @@ func isECMAScriptLanguage(lang string) bool {
 }
 
 func (t *tsResolver) admit(cs *parser.CallSite, sym *parser.Symbol, byName map[string][]*parser.Symbol) (bool, bool) {
+	// A property read through a value (`user.password`, `table.rows`) is not
+	// evidence for an unrelated module-level function of the same name. Keep
+	// namespace-import members exact and instance methods heuristic, but do not
+	// promote arbitrary object properties to top-level functions merely because
+	// the name is repo-wide unique.
+	if cs.IsArgRef && cs.Receiver != "" && cs.ReceiverModule == "" && sym.Kind == parser.KindFunction {
+		return false, false
+	}
 	if !genericAdmit(cs, sym, byName) {
 		return false, false
 	}

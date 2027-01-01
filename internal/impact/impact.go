@@ -65,6 +65,7 @@ type Result struct {
 	Found             bool             `json:"found"`
 	DirectCallers     []AffectedSymbol `json:"direct_callers"`
 	TransitiveCallers []AffectedSymbol `json:"transitive_callers"`
+	ReferenceCallers  []AffectedSymbol `json:"reference_callers,omitempty"`
 	HiddenCallers     []HiddenCaller   `json:"hidden_callers,omitempty"`
 	// HiddenDropped counts the text matches left out of HiddenCallers, by reason.
 	HiddenDropped map[string]int `json:"hidden_dropped,omitempty"`
@@ -128,7 +129,7 @@ func Analyze(ctx context.Context, cg *callgraph.CallGraph, symbolName string, op
 	callerIndex := buildCallerIndex(cg.Edges)
 	pkgSet := traverseCallers(target, callerIndex, communityMap, opts.MaxDepth, result)
 
-	result.TotalAffected = len(result.DirectCallers) + len(result.TransitiveCallers)
+	result.TotalAffected = len(result.DirectCallers) + len(result.TransitiveCallers) + len(result.ReferenceCallers)
 
 	if opts.OxCodes != nil && opts.Root != "" {
 		hidden, dropped, truncated := FindHiddenCallers(ctx, opts.OxCodes, opts.Root, target, cg.Symbols)
@@ -153,6 +154,9 @@ func Analyze(ctx context.Context, cg *callgraph.CallGraph, symbolName string, op
 		commSet[c.Community] = true
 	}
 	for _, c := range result.TransitiveCallers {
+		commSet[c.Community] = true
+	}
+	for _, c := range result.ReferenceCallers {
 		commSet[c.Community] = true
 	}
 	result.CommunitiesCrossed = len(commSet)

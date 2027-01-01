@@ -283,3 +283,51 @@ func TestBuildGraphDeduplicatesSameTargetExtendsEdges(t *testing.T) {
 		t.Errorf("INHERITS edges for C -> Base = %d, want 1", count)
 	}
 }
+
+func TestBuildGraphFunctionReferenceEdgeIsMarkedCall(t *testing.T) {
+	t.Parallel()
+
+	module := &parser.Symbol{Name: "<module>", Kind: parser.KindModule, File: "/repo/app.py", StartLine: 1, EndLine: 1}
+	callback := &parser.Symbol{Name: "callback", Kind: parser.KindFunction, File: "/repo/app.py", StartLine: 2, EndLine: 4}
+	edge := callgraph.CallEdge{Caller: module, Callee: callback, CalleeName: "callback", Line: 8}
+	isArgRef := reflect.ValueOf(&edge).Elem().FieldByName("IsArgRef")
+	if !isArgRef.IsValid() {
+		t.Fatal("CallEdge.IsArgRef missing")
+	}
+	isArgRef.SetBool(true)
+
+	files := []*ingest.File{{Path: "/repo/app.py", RelPath: "app.py", Language: "python", Size: 100}}
+	vertices, edges, _ := buildGraph(buildGraphInput{
+		Root:      "/repo",
+		Files:     files,
+		Symbols:   []*parser.Symbol{module, callback},
+		CallGraph: &callgraph.CallGraph{Edges: []callgraph.CallEdge{edge}},
+	})
+
+	wantFrom := "<module>" + compositeKeyDelim + "app.py"
+	wantTo := "callback" + compositeKeyDelim + "app.py"
+	found := false
+	for _, got := range edges {
+		if got.FromKey == wantFrom && got.ToKey == wantTo {
+			found = true
+			if got.EdgeLabel != "CALLS" {
+				t.Fatalf("edge label = %q, want existing CALLS kind", got.EdgeLabel)
+			}
+			if got.Props["reference"] != "true" {
+				t.Fatalf("reference prop = %q, want true", got.Props["reference"])
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("reference edge %s -> %s missing; edges=%+v", wantFrom, wantTo, edges)
+	}
+	moduleVertex := false
+	for _, vertex := range vertices {
+		if vertex.Label == "Symbol" && vertex.Props["name"] == "<module>" && vertex.Props["file"] == "app.py" {
+			moduleVertex = true
+		}
+	}
+	if !moduleVertex {
+		t.Error("synthetic module caller vertex missing")
+	}
+}

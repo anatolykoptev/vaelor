@@ -135,7 +135,7 @@ func BuildAndEnrich(ctx context.Context, opts PipelineOpts) (*PipelineResult, er
 	cg.Backend = BackendTreeSitter
 
 	if opts.TypedEnrich {
-		cg = EnrichWithTypedResolution(ctx, opts.Root, cg, allSymbols, ir.Files)
+		cg = EnrichWithTypedResolution(ctx, opts.Root, cg, cg.Symbols, ir.Files)
 	}
 
 	// Inject WordPress hook edges for PHP files.

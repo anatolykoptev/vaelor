@@ -179,7 +179,7 @@ func IndexRepo(ctx context.Context, store *Store, root string, isRemote bool, cf
 	cg.Edges = removeImplEdges(cg.Edges)
 
 	vertices, edges, prScores := buildGraph(buildGraphInput{
-		Root: root, Files: allFiles, Symbols: allSymbols,
+		Root: root, Files: allFiles, Symbols: cg.Symbols,
 		CallGraph: cg, FileImports: fileImports, Rels: allRels, TplRefs: allTplRefs,
 	})
 	injectCommunities(vertices, edges)
@@ -392,7 +392,7 @@ func buildAGECallGraph(ctx context.Context, root string, symbols []*parser.Symbo
 	cg.Tier = "basic"
 	cg.Backend = callgraph.BackendTreeSitter
 
-	enriched := callgraph.EnrichWithTypedResolution(ctx, root, cg, symbols, files)
+	enriched := callgraph.EnrichWithTypedResolution(ctx, root, cg, cg.Symbols, files)
 
 	// "applied" specifically means the go/types-specific BUG A fix landed.
 	// A SCIP landing (enriched.Backend == callgraph.BackendSCIP, reachable

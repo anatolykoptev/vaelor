@@ -34,3 +34,22 @@
   (literal_element
     (selector_expression
       field: (field_identifier) @call.argref_method)))
+
+; Function references bound or assigned as values.
+(var_spec
+  (expression_list
+    (identifier) @call.argref))
+
+(var_spec
+  (expression_list
+    (selector_expression
+      field: (field_identifier) @call.argref_method)))
+
+(assignment_statement
+  right: (expression_list
+    (identifier) @call.argref))
+
+(assignment_statement
+  right: (expression_list
+    (selector_expression
+      field: (field_identifier) @call.argref_method)))

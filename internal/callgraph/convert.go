@@ -14,9 +14,19 @@ import (
 func ConvertToCallGraph(typedEdges []goanalysis.TypedEdge, tsSymbols []*parser.Symbol) *CallGraph {
 	idx := buildConvertIndexes(tsSymbols)
 
+	moduleCallers := make(map[string]*parser.Symbol)
+	var moduleCallerOrder []*parser.Symbol
 	edges := make([]CallEdge, 0, len(typedEdges))
 	for _, te := range typedEdges {
 		caller := idx.resolve(te.CallerName, te.CallerFile, te.CallerLine)
+		if caller == nil && te.CallerName == parser.ModuleCallerName {
+			caller = moduleCallers[te.CallerFile]
+			if caller == nil {
+				caller = syntheticModuleCaller(te.CallerFile)
+				moduleCallers[te.CallerFile] = caller
+				moduleCallerOrder = append(moduleCallerOrder, caller)
+			}
+		}
 		callee := idx.resolve(te.CalleeName, te.CalleeFile, te.CalleeLine)
 		edges = append(edges, CallEdge{
 			Caller:      caller,
@@ -28,9 +38,15 @@ func ConvertToCallGraph(typedEdges []goanalysis.TypedEdge, tsSymbols []*parser.S
 		})
 	}
 
+	symbols := tsSymbols
+	if len(moduleCallerOrder) > 0 {
+		symbols = make([]*parser.Symbol, 0, len(tsSymbols)+len(moduleCallerOrder))
+		symbols = append(symbols, tsSymbols...)
+		symbols = append(symbols, moduleCallerOrder...)
+	}
 	return &CallGraph{
 		Edges:   edges,
-		Symbols: tsSymbols,
+		Symbols: symbols,
 	}
 }
 
@@ -70,19 +86,33 @@ func MergeCallGraphs(tsGraph, typedGraph *CallGraph) *CallGraph {
 		return typedGraph
 	}
 
-	// Build dedup key set from typed edges (typed takes priority).
-	seen := make(map[string]struct{}, len(typedGraph.Edges))
-	for _, e := range typedGraph.Edges {
-		seen[edgeKey(e)] = struct{}{}
+	// Build dedup key set from typed edges (typed takes priority). When a
+	// tree-sitter twin is a function-value reference, keep that distinction on
+	// the surviving edge instead of letting typed enrichment erase it.
+	seen := make(map[string]int, len(typedGraph.Edges))
+	for i, e := range typedGraph.Edges {
+		seen[edgeKey(e)] = i
 	}
 
 	// Start with all typed edges; append unmatched tree-sitter edges.
 	merged := make([]CallEdge, len(typedGraph.Edges), len(typedGraph.Edges)+len(tsGraph.Edges))
 	copy(merged, typedGraph.Edges)
 	for _, e := range tsGraph.Edges {
-		if _, dup := seen[edgeKey(e)]; !dup {
-			merged = append(merged, e)
+		if typedIndex, dup := seen[edgeKey(e)]; dup {
+			if e.IsArgRef {
+				if merged[typedIndex].Line == e.Line {
+					merged[typedIndex].IsArgRef = true
+					continue
+				}
+				// A call and a function-value reference from one caller to one
+				// callee are different relations. The legacy dedupe key has no
+				// call-site line, so keep a reference at another line instead of
+				// collapsing it into the invocation.
+				merged = append(merged, e)
+			}
+			continue
 		}
+		merged = append(merged, e)
 	}
 
 	symbols := mergeSymbols(typedGraph.Symbols, tsGraph.Symbols)

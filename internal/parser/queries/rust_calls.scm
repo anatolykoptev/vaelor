@@ -20,3 +20,13 @@
 (macro_invocation
   macro: (scoped_identifier
     name: (identifier) @call.function))
+
+; Function paths passed as arguments.
+(call_expression
+  arguments: (arguments
+    (identifier) @call.argref))
+
+(call_expression
+  arguments: (arguments
+    (scoped_identifier
+      name: (identifier) @call.argref)))

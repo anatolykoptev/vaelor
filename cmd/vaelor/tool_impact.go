@@ -152,6 +152,7 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 	// preserving relative order within each group (stable partition).
 	if hotspotSet != nil {
 		result.TransitiveCallers = partitionByHotspot(result.TransitiveCallers, root, hotspotSet)
+		result.ReferenceCallers = partitionByHotspot(result.ReferenceCallers, root, hotspotSet)
 	}
 
 	// Sort callers within each tier by PageRank (most architecturally important first).
@@ -160,6 +161,9 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 	result.DirectCallers = sortCallersByPageRank(ctx, result.DirectCallers, deps.Graph, repoKey)
 	if len(result.TransitiveCallers) > 0 {
 		result.TransitiveCallers = sortCallersByPageRank(ctx, result.TransitiveCallers, deps.Graph, repoKey)
+	}
+	if len(result.ReferenceCallers) > 0 {
+		result.ReferenceCallers = sortCallersByPageRank(ctx, result.ReferenceCallers, deps.Graph, repoKey)
 	}
 
 	// #896: opt-in call-site snippets on the LISTED direct callers only —
@@ -178,7 +182,7 @@ func handleImpact(ctx context.Context, input ImpactInput, deps analyze.Deps, sem
 	// (file in the hotspot set, then name) decides each.
 	var hotspotCallers, directHotspotCallers []string
 	if hotspotSet != nil {
-		hotspotCallers = hotspotCallerNames(append(slices.Clone(result.DirectCallers), result.TransitiveCallers...), root, hotspotSet)
+		hotspotCallers = hotspotCallerNames(append(append(slices.Clone(result.DirectCallers), result.TransitiveCallers...), result.ReferenceCallers...), root, hotspotSet)
 		directHotspotCallers = hotspotCallerNames(result.DirectCallers, root, hotspotSet)
 	}
 
@@ -566,6 +570,7 @@ type impactCountsOutput struct {
 	TotalAffected          int      `json:"total_affected"`
 	DirectCallersCount     int      `json:"direct_callers_count"`
 	TransitiveCallersCount int      `json:"transitive_callers_count"`
+	ReferenceCallersCount  int      `json:"reference_callers_count,omitempty"`
 	HiddenCallersCount     int      `json:"hidden_callers_count,omitempty"`
 	AffectedPackages       []string `json:"affected_packages"`
 	CommunitiesCrossed     int      `json:"communities_crossed"`
@@ -605,6 +610,7 @@ func impactCounts(output impactOutput, hotspotCallers []string) impactCountsOutp
 		TotalAffected:          output.TotalAffected,
 		DirectCallersCount:     len(output.DirectCallers),
 		TransitiveCallersCount: len(output.TransitiveCallers),
+		ReferenceCallersCount:  len(output.ReferenceCallers),
 		HiddenCallersCount:     max(output.HiddenFound, len(output.HiddenCallers)),
 		AffectedPackages:       output.AffectedPackages,
 		CommunitiesCrossed:     output.CommunitiesCrossed,
@@ -625,8 +631,9 @@ func impactCounts(output impactOutput, hotspotCallers []string) impactCountsOutp
 // here — the response says so in a note (#908 item 2), not only a Go comment.
 type impactDirectPageOutput struct {
 	impactCountsOutput
-	DirectCallers  []impact.AffectedSymbol `json:"direct_callers"`
-	HotspotCallers []string                `json:"hotspot_callers,omitempty"`
+	DirectCallers    []impact.AffectedSymbol `json:"direct_callers"`
+	ReferenceCallers []impact.AffectedSymbol `json:"reference_callers,omitempty"`
+	HotspotCallers   []string                `json:"hotspot_callers,omitempty"`
 }
 
 // formatImpactDirectPage renders the direct-page rung.
@@ -637,6 +644,7 @@ func formatImpactDirectPage(output impactOutput) string {
 	page := impactDirectPageOutput{
 		impactCountsOutput: impactCounts(output, output.HotspotCallers),
 		DirectCallers:      output.DirectCallers,
+		ReferenceCallers:   output.ReferenceCallers,
 		HotspotCallers:     output.DirectHotspotCallers,
 	}
 	if note := omittedCallerListsNote(len(output.TransitiveCallers), len(output.HiddenCallers)); note != "" {

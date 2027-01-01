@@ -1,6 +1,7 @@
 package callgraph
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/anatolykoptev/vaelor/internal/goanalysis"
@@ -81,5 +82,89 @@ func TestMergeCallGraphs_SameNameCallersAreDistinct(t *testing.T) {
 	typed := &CallGraph{Edges: []CallEdge{{Caller: typedCaller, CalleeName: "X"}}}
 	if n := len(MergeCallGraphs(ts, typed).Edges); n != 1 {
 		t.Errorf("same caller+callee must dedupe to 1 edge, got %d", n)
+	}
+}
+
+func TestConvertToCallGraph_ModuleCallerSyntheticSymbol(t *testing.T) {
+	callee := &parser.Symbol{Name: "callback", Kind: parser.KindFunction, File: "/repo/main.ts", StartLine: 2, EndLine: 4}
+	cg := ConvertToCallGraph([]goanalysis.TypedEdge{{
+		CallerName: "<module>",
+		CallerFile: "main.ts",
+		CallerLine: 1,
+		CalleeName: "callback",
+		CalleeFile: "main.ts",
+		CalleeLine: 2,
+		Line:       8,
+	}}, []*parser.Symbol{callee})
+	if len(cg.Edges) != 1 {
+		t.Fatalf("edges = %d, want 1", len(cg.Edges))
+	}
+	edge := cg.Edges[0]
+	if edge.Caller == nil || edge.Caller.Name != "<module>" || edge.Caller.Kind != parser.KindModule {
+		t.Fatalf("module caller = %+v, want synthetic <module> module symbol", edge.Caller)
+	}
+	if edge.Callee != callee {
+		t.Errorf("callee = %+v, want %p", edge.Callee, callee)
+	}
+	found := false
+	for _, sym := range cg.Symbols {
+		if sym == edge.Caller {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("synthetic module caller missing from graph symbols")
+	}
+}
+
+func TestMergeCallGraphs_PreservesReferenceMarkerOnTypedTwin(t *testing.T) {
+	caller := fnSym("run", "/r/app.py", 1, 8)
+	tsEdge := CallEdge{Caller: caller, CalleeName: "callback", Line: 3}
+	field := reflect.ValueOf(&tsEdge).Elem().FieldByName("IsArgRef")
+	if !field.IsValid() {
+		t.Fatal("CallEdge.IsArgRef missing")
+	}
+	field.SetBool(true)
+	ts := &CallGraph{Edges: []CallEdge{tsEdge}}
+	typed := &CallGraph{Edges: []CallEdge{{Caller: caller, CalleeName: "callback", Line: 3}}}
+	merged := MergeCallGraphs(ts, typed)
+	if len(merged.Edges) != 1 {
+		t.Fatalf("merged edges = %d, want 1", len(merged.Edges))
+	}
+	isRef, present := callEdgeIsArgRef970(merged.Edges[0])
+	if !present {
+		t.Fatal("CallEdge.IsArgRef missing")
+	}
+	if !isRef {
+		t.Error("typed merge dropped the tree-sitter reference marker")
+	}
+}
+
+func TestMergeCallGraphs_KeepsReferenceAtDistinctLineApartFromCall(t *testing.T) {
+	caller := fnSym("run", "/r/app.py", 1, 10)
+	refEdge := CallEdge{Caller: caller, CalleeName: "callback", Line: 7}
+	field := reflect.ValueOf(&refEdge).Elem().FieldByName("IsArgRef")
+	if !field.IsValid() {
+		t.Fatal("CallEdge.IsArgRef missing")
+	}
+	field.SetBool(true)
+	ts := &CallGraph{Edges: []CallEdge{refEdge}}
+	typed := &CallGraph{Edges: []CallEdge{{Caller: caller, CalleeName: "callback", Line: 3}}}
+	merged := MergeCallGraphs(ts, typed)
+	if len(merged.Edges) != 2 {
+		t.Fatalf("merged edges = %d, want separate call and reference: %+v", len(merged.Edges), merged.Edges)
+	}
+	var callSeen, refSeen bool
+	for _, edge := range merged.Edges {
+		isRef, _ := callEdgeIsArgRef970(edge)
+		if isRef && edge.Line == 7 {
+			refSeen = true
+		}
+		if !isRef && edge.Line == 3 {
+			callSeen = true
+		}
+	}
+	if !callSeen || !refSeen {
+		t.Errorf("call/reference separation lost: %+v", merged.Edges)
 	}
 }

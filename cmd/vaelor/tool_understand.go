@@ -220,7 +220,7 @@ func mapUnderstandPaths(result *compound.UnderstandResult, root string, compact 
 		return reverseToHost(file, mappings)
 	}
 	result.Symbol.File = render(result.Symbol.File)
-	for _, refs := range [][]compound.CallRef{result.Callees, result.Callers} {
+	for _, refs := range [][]compound.CallRef{result.Callees, result.Callers, result.ReferenceCallees, result.ReferenceCallers} {
 		for i := range refs {
 			refs[i].File = render(refs[i].File)
 		}
@@ -391,6 +391,8 @@ type understandCountsResult struct {
 	Tier                  string              `json:"tier"`
 	CalleesCount          int                 `json:"callees_count"`
 	CallersCount          int                 `json:"callers_count"`
+	ReferenceCalleesCount int                 `json:"reference_callees_count,omitempty"`
+	ReferenceCallersCount int                 `json:"reference_callers_count,omitempty"`
 	ProductionCallerCount int                 `json:"production_caller_count,omitempty"`
 	Symbol                compound.SymbolInfo `json:"symbol"`
 	DeadCodeScore         *float32            `json:"dead_code_score,omitempty"`
@@ -411,6 +413,8 @@ func formatUnderstandCounts(result *compound.UnderstandResult, warnings []string
 		Tier:                  result.Tier,
 		CalleesCount:          result.CalleesCount,
 		CallersCount:          result.CallersCount,
+		ReferenceCalleesCount: result.ReferenceCalleesCount,
+		ReferenceCallersCount: result.ReferenceCallersCount,
 		ProductionCallerCount: result.ProductionCallerCount,
 		Symbol:                result.Symbol,
 		DeadCodeScore:         result.DeadCodeScore,
@@ -437,6 +441,8 @@ type understandMinimalResult struct {
 	Tier                  string   `json:"tier"`
 	CalleesCount          int      `json:"callees_count"`
 	CallersCount          int      `json:"callers_count"`
+	ReferenceCalleesCount int      `json:"reference_callees_count,omitempty"`
+	ReferenceCallersCount int      `json:"reference_callers_count,omitempty"`
 	Name                  string   `json:"name"`
 	Kind                  string   `json:"kind"`
 	StartLine             uint32   `json:"start_line"`
@@ -470,6 +476,8 @@ func formatUnderstandMinimal(result *compound.UnderstandResult, warnings []strin
 		Tier:                  result.Tier,
 		CalleesCount:          result.CalleesCount,
 		CallersCount:          result.CallersCount,
+		ReferenceCalleesCount: result.ReferenceCalleesCount,
+		ReferenceCallersCount: result.ReferenceCallersCount,
 		Name:                  clipJSONString(result.Symbol.Name, minimalNameBytes),
 		Kind:                  result.Symbol.Kind,
 		StartLine:             result.Symbol.StartLine,

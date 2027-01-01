@@ -78,6 +78,7 @@ type impactCompactDoc struct {
 	TotalAffected      int                  `json:"total_affected"`
 	DirectCount        int                  `json:"direct_callers_count"`
 	TransitiveCount    int                  `json:"transitive_callers_count"`
+	ReferenceCount     int                  `json:"reference_callers_count,omitempty"`
 	HiddenCount        int                  `json:"hidden_callers_count,omitempty"`
 	CommunitiesCrossed int                  `json:"communities_crossed,omitempty"`
 	HotspotCount       int                  `json:"hotspot_callers_count,omitempty"`
@@ -89,6 +90,7 @@ type impactCompactDoc struct {
 	TestsCovering      []compactRefGroup    `json:"tests_covering,omitempty"`
 	Direct             []impactCompactGroup `json:"direct_callers,omitempty"`
 	Transitive         []impactCompactGroup `json:"transitive_callers,omitempty"`
+	References         []impactCompactGroup `json:"reference_callers,omitempty"`
 	Hidden             []compactRefGroup    `json:"hidden_callers,omitempty"`
 	Notes              []string             `json:"notes,omitempty"`
 	NotesOmitted       int                  `json:"notes_omitted,omitempty"`
@@ -200,7 +202,7 @@ func renderImpactCompact(output impactOutput, includeSnippets bool, root string,
 		return impactCompactDoc{
 			Compact: true, Tier: output.Tier, Symbol: res.Symbol, Found: res.Found,
 			BlastRadius: res.BlastRadius, RiskScore: res.RiskScore, TotalAffected: res.TotalAffected,
-			DirectCount: len(res.DirectCallers), TransitiveCount: len(res.TransitiveCallers),
+			DirectCount: len(res.DirectCallers), TransitiveCount: len(res.TransitiveCallers), ReferenceCount: len(res.ReferenceCallers),
 			HiddenCount: max(res.HiddenFound, len(res.HiddenCallers)), CommunitiesCrossed: res.CommunitiesCrossed,
 			Paging: output.Paging,
 		}
@@ -211,6 +213,7 @@ func renderImpactCompact(output impactOutput, includeSnippets bool, root string,
 		doc.HotspotCallers = output.HotspotCallers
 		doc.TestsCovering = compactTestsCovering(res.TestsCovering, root, mappings)
 		doc.Direct = compactCallerGroups(res.DirectCallers, root, mappings, false, snippets)
+		doc.References = compactCallerGroups(res.ReferenceCallers, root, mappings, true, false)
 		doc.Transitive = compactCallerGroups(res.TransitiveCallers, root, mappings, true, false)
 		doc.Hidden = compactHiddenGroups(res.HiddenCallers, root, mappings)
 		doc.Notes = output.Notes
@@ -230,6 +233,7 @@ func renderImpactCompact(output impactOutput, includeSnippets bool, root string,
 			doc.HotspotCallers = output.DirectHotspotCallers
 			doc.TestsCount = len(res.TestsCovering)
 			doc.Direct = compactCallerGroups(res.DirectCallers, root, mappings, false, false)
+			doc.References = compactCallerGroups(res.ReferenceCallers, root, mappings, true, false)
 			doc.Notes = slices.Clone(output.Notes)
 			if n := compactOmittedListsNote(len(res.TransitiveCallers), len(res.HiddenCallers)); n != "" {
 				doc.Notes = append(doc.Notes, n)

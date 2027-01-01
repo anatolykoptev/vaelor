@@ -32,7 +32,7 @@ type bfsItem struct {
 }
 
 // traverseCallers runs BFS from target through the caller index,
-// populating result.DirectCallers and result.TransitiveCallers.
+// populating result.DirectCallers, result.TransitiveCallers and result.ReferenceCallers.
 // Returns the set of affected packages.
 func traverseCallers(target *parser.Symbol, callerIndex map[*parser.Symbol][]callgraph.CallEdge,
 	communityMap map[*parser.Symbol]int, maxDepth int, result *Result) map[string]bool {
@@ -48,9 +48,16 @@ func traverseCallers(target *parser.Symbol, callerIndex map[*parser.Symbol][]cal
 			continue
 		}
 
+		trueCallers := make(map[*parser.Symbol]bool)
+		for _, edge := range callerIndex[item.sym] {
+			if edge.Caller != nil && !edge.IsArgRef {
+				trueCallers[edge.Caller] = true
+			}
+		}
+
 		for _, edge := range callerIndex[item.sym] {
 			caller := edge.Caller
-			if caller == nil || visited[caller] {
+			if caller == nil || visited[caller] || (edge.IsArgRef && trueCallers[caller]) {
 				continue
 			}
 			visited[caller] = true
@@ -59,7 +66,9 @@ func traverseCallers(target *parser.Symbol, callerIndex map[*parser.Symbol][]cal
 			affected := makeAffected(caller, distance, communityMap, edge.Line)
 			pkgSet[affected.Package] = true
 
-			if distance == 1 {
+			if edge.IsArgRef && !trueCallers[caller] {
+				result.ReferenceCallers = append(result.ReferenceCallers, affected)
+			} else if distance == 1 {
 				result.DirectCallers = append(result.DirectCallers, affected)
 			} else {
 				result.TransitiveCallers = append(result.TransitiveCallers, affected)
