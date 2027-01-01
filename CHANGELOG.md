@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.93.3](https://github.com/anatolykoptev/vaelor/compare/v1.93.2...v1.93.3) (2027-01-01)
+
+
+### Fixed
+
+* **callgraph:** record functions used as values as references ([#1227](https://github.com/anatolykoptev/vaelor/issues/1227)) ([26f753d](https://github.com/anatolykoptev/vaelor/commit/26f753d6ef399ec9a9437e5549a2aa615713b570)), closes [#970](https://github.com/anatolykoptev/vaelor/issues/970)
+
 ## [1.93.2](https://github.com/anatolykoptev/vaelor/compare/v1.93.1...v1.93.2) (2027-01-01)
 
 
