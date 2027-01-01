@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -106,6 +107,35 @@ func TestAnalyzeRepo(t *testing.T) {
 	}
 	if result.FileTree == "" {
 		t.Error("expected non-empty file tree")
+	}
+}
+
+func TestAnalyzeRepoDropsResolvedSelfImport(t *testing.T) {
+	t.Parallel()
+	root := filepath.Join(t.TempDir(), "shop")
+	writeFile(t, filepath.Join(root, "go.mod"), "module example.com/shop\n")
+	writeFile(t, filepath.Join(root, "pkg", "util", "u_test.go"), `package util_test
+
+import "example.com/shop/pkg/util"
+
+var _ = util.X
+`)
+	writeFile(t, filepath.Join(root, "pkg", "errors", "e.go"), `package errors
+
+import "github.com/pkg/errors"
+
+var X = errors.New
+`)
+
+	result, err := AnalyzeRepo(context.Background(), RepoAnalysisInput{Root: root}, Deps{})
+	if err != nil {
+		t.Fatalf("AnalyzeRepo: %v", err)
+	}
+	if imports := result.ImportGraph["pkg/util"]; len(imports) != 0 {
+		t.Errorf("pkg/util imports = %v, want no resolved self-edge", imports)
+	}
+	if imports := result.ImportGraph["pkg/errors"]; !slices.Equal(imports, []string{"github.com/pkg/errors"}) {
+		t.Errorf("pkg/errors imports = %v, want [github.com/pkg/errors]", imports)
 	}
 }
 

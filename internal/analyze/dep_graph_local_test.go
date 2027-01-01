@@ -9,6 +9,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/anatolykoptev/vaelor/internal/ingest"
+	"github.com/anatolykoptev/vaelor/internal/parser"
 )
 
 // makeLayeredRepo has app -> service -> store, one external import and no cycle.
@@ -86,6 +89,31 @@ func TestDepGraphResolvesOnlyRealLocalImports(t *testing.T) {
 			"pkg/errors":   {"internal/svc"},
 			"internal/svc": {"github.com/pkg/errors"},
 		}},
+		{"external path ending in the importing package stays external", map[string]string{
+			"go.mod":          "module example.com/shop\n",
+			"pkg/errors/e.go": "package errors\n\nimport \"github.com/pkg/errors\"\n\nvar X = errors.New(\"x\")\n",
+		}, map[string][]string{
+			"pkg/errors": {"github.com/pkg/errors"},
+		}},
+		{"import ending in a shorter package directory stays local", map[string]string{
+			"go.mod":           "module example.com/shop\n",
+			"util/u.go":        "package util\n\nimport \"example.com/shop/pkg/util\"\n\nvar X = util.X\n",
+			"pkg/util/util.go": "package util\n\nvar X = 1\n",
+		}, map[string][]string{
+			"util": {"pkg/util"},
+		}},
+		{"external path ending in the repository name stays external", map[string]string{
+			"go.mod":  "module example.com/shop\n",
+			"root.go": "package shop\n\nimport \"example.com/other/shop\"\n\nvar X = shop.X\n",
+		}, map[string][]string{
+			"shop": {"example.com/other/shop"},
+		}},
+		{"canonical self import is removed", map[string]string{
+			"go.mod":          "module example.com/shop\n",
+			"pkg/errors/e.go": "package errors\n\nimport (\n\t\"example.com/shop/pkg/errors\"\n\t\"example.org/log\"\n)\n\nvar X = log.Print\n",
+		}, map[string][]string{
+			"pkg/errors": {"example.org/log"},
+		}},
 		{"root package and nested module", map[string]string{
 			"go.mod":           "module example.com/other/v2 // comment\n",
 			"root.go":          "package other\n\nimport \"example.com/tools/gen\"\n\nvar X = gen.X\n",
@@ -128,6 +156,69 @@ func TestDepGraphResolvesOnlyRealLocalImports(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("graph = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestImportGraphConsumersHandleOwnDirectoryImports(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name         string
+		files        map[string][]string
+		wantCounts   map[string]int
+		wantRank     map[string][]string
+		wantResearch map[string][]string
+	}{
+		{"external path ending in the importing package", map[string][]string{
+			"pkg/errors/errors.go": {"github.com/pkg/errors"},
+		}, map[string]int{}, map[string][]string{
+			"pkg/errors/errors.go": nil,
+		}, map[string][]string{}},
+		{"import ending in a shorter package directory", map[string][]string{
+			"util/util.go":     {"example.com/shop/pkg/util"},
+			"pkg/util/util.go": nil,
+		}, map[string]int{
+			"pkg/util/util.go": 1,
+		}, map[string][]string{
+			"util/util.go":     {"pkg/util/util.go"},
+			"pkg/util/util.go": nil,
+		}, map[string][]string{
+			"util/util.go": {"pkg/util/util.go"},
+		}},
+		{"external path ending in the repository name", map[string][]string{
+			"root.go": {"example.com/other/shop"},
+		}, map[string]int{}, map[string][]string{
+			"root.go": nil,
+		}, map[string][]string{}},
+		{"self imports", map[string][]string{
+			"pkg.self/self.go": {"example.com/shop/pkg.self", "pkg.self", "example.org/log"},
+		}, map[string]int{}, map[string][]string{
+			"pkg.self/self.go": nil,
+		}, map[string][]string{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			root := filepath.Join(t.TempDir(), "shop")
+			writeFile(t, filepath.Join(root, "go.mod"), "module example.com/shop\n")
+			results := make([]fileParseResult, 0, len(tt.files))
+			for rel, imports := range tt.files {
+				abs := filepath.Join(root, filepath.FromSlash(rel))
+				results = append(results, fileParseResult{
+					file:   &ingest.File{Path: abs, RelPath: rel, Language: "go"},
+					result: &parser.ParseResult{File: abs, Language: "go", Imports: imports},
+				})
+			}
+			if got := computeImportedByCounts(root, results); !reflect.DeepEqual(got, tt.wantCounts) {
+				t.Errorf("imported-by counts = %v, want %v", got, tt.wantCounts)
+			}
+			if got := buildPageRankGraph(root, results); !reflect.DeepEqual(got, tt.wantRank) {
+				t.Errorf("PageRank import graph = %v, want %v", got, tt.wantRank)
+			}
+			gotResearch, _ := researchImports(root, results)
+			if !reflect.DeepEqual(gotResearch, tt.wantResearch) {
+				t.Errorf("research imports = %v, want %v", gotResearch, tt.wantResearch)
 			}
 		})
 	}

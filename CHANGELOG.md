@@ -2,6 +2,14 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.92.2](https://github.com/anatolykoptev/vaelor/compare/v1.92.1...v1.92.2) (2027-01-01)
+
+
+### Fixed
+
+* **code_health:** keep reports apart by language and count inside the focus ([#1215](https://github.com/anatolykoptev/vaelor/issues/1215)) ([9837c68](https://github.com/anatolykoptev/vaelor/commit/9837c68451aa5ba8093bfa4c03244b0c3dd4194a)), closes [#1203](https://github.com/anatolykoptev/vaelor/issues/1203) [#1205](https://github.com/anatolykoptev/vaelor/issues/1205)
+* **dep_graph:** keep imports that end in the package's own directory ([#1216](https://github.com/anatolykoptev/vaelor/issues/1216)) ([ef76bed](https://github.com/anatolykoptev/vaelor/commit/ef76bede250a20d3eb9ad232d574f1eb1be849b1)), closes [#1182](https://github.com/anatolykoptev/vaelor/issues/1182)
+
 ## [1.92.1](https://github.com/anatolykoptev/vaelor/compare/v1.92.0...v1.92.1) (2026-12-31)
 
 
