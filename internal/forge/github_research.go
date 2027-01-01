@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -180,12 +181,36 @@ const maxCodeSearchBytes = 4 << 20
 // It sends one request and never waits for a rate limit, as GitHub allows ten
 // code searches a minute. Unlike SearchCode it has no fallback engine, so the
 // phrase reaches GitHub only.
-func (g *GitHubForge) SearchPrivateCode(ctx context.Context, query string, group int) (hits []CodeHit, incomplete bool, err error) {
+func (g *GitHubForge) SearchPrivateCode(ctx context.Context, query string, group int) ([]CodeHit, bool, error) {
 	if group < 0 || group >= len(g.PrivateOwnerGroups()) {
 		return nil, false, errors.New("unknown private owner group")
 	}
+	return g.searchCodeWith(ctx, query, g.research.tokens[group])
+}
+
+// SharedCodeSearch reports whether public code may be searched, which GitHub
+// allows only with a token, and whether that shared token also serves a group
+// of private owners. Both kinds of search then count against one limit.
+func (g *GitHubForge) SharedCodeSearch() (ok, alsoPrivate bool) {
+	if g.research == nil || g.research.token == "" {
+		return false, false
+	}
+	return true, slices.Contains(g.research.tokens, g.research.token)
+}
+
+// SearchPublicCode runs one code search with the shared research token, under
+// the same rules as SearchPrivateCode. The caller names public repositories
+// only, as the token may see more.
+func (g *GitHubForge) SearchPublicCode(ctx context.Context, query string) ([]CodeHit, bool, error) {
+	if ok, _ := g.SharedCodeSearch(); !ok {
+		return nil, false, errors.New("public code search needs a research token")
+	}
+	return g.searchCodeWith(ctx, query, g.research.token)
+}
+
+func (g *GitHubForge) searchCodeWith(ctx context.Context, query, token string) (hits []CodeHit, incomplete bool, err error) {
 	address := fmt.Sprintf("%s/search/code?q=%s&per_page=%d", g.apiBase, url.QueryEscape(query), ghSearchPerPageCode)
-	req, err := http.NewRequestWithContext(context.WithValue(ctx, researchTokenKey{}, g.research.tokens[group]), http.MethodGet, address, nil)
+	req, err := http.NewRequestWithContext(context.WithValue(ctx, researchTokenKey{}, token), http.MethodGet, address, nil)
 	if err != nil {
 		return nil, false, err
 	}

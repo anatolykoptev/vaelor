@@ -72,3 +72,7 @@
 ; From-import statements: from pathlib import Path
 (import_from_statement
   module_name: (dotted_name) @import.path)
+
+; Relative from-import statements: from .sibling import thing
+(import_from_statement
+  module_name: (relative_import) @import.path)

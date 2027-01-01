@@ -290,6 +290,10 @@ func TestIsExternalImport(t *testing.T) {
 		{"golang.org/x/text", true},
 		{"gopkg.in/yaml.v3", true},
 		{"k8s.io/client-go", true},
+		{".", false},
+		{".models", false},
+		{"./x", false},
+		{"../x", false},
 	}
 
 	for _, tt := range tests {

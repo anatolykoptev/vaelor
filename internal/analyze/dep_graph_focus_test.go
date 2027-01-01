@@ -2,7 +2,6 @@ package analyze
 
 import (
 	"context"
-	"encoding/json"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -35,11 +34,7 @@ func focusedDeps(t *testing.T, root, focus string, depth int) map[string][]strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got map[string][]string
-	if err := json.Unmarshal([]byte(out), &got); err != nil {
-		t.Fatal(err)
-	}
-	return got
+	return depGraphAdjacency(t, out)
 }
 
 func TestDepGraphDepthCountsImportsFromFocus(t *testing.T) {
@@ -104,13 +99,17 @@ func TestFocusedImportGraphReadsEachShownPackageOnce(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			var read []string
-			focusedImportGraph(root, files, "a/", tt.depth, func(level []*ingest.File) importGraph {
+			focusedImportGraph(root, files, "a/", tt.depth, func(level []*ingest.File) parsedImportGraph {
 				g := make(importGraph)
+				local := make(map[string]map[string]struct{})
 				for _, f := range level {
 					read = append(read, f.RelPath)
-					g[filepath.Dir(f.RelPath)] = map[string]struct{}{edges[f.RelPath]: {}}
+					pkg := filepath.Dir(f.RelPath)
+					dep := edges[f.RelPath]
+					g[pkg] = map[string]struct{}{dep: {}}
+					local[pkg] = map[string]struct{}{dep: {}}
 				}
-				return g
+				return parsedImportGraph{graph: g, localEdges: local}
 			})
 			if !slices.Equal(read, tt.want) {
 				t.Errorf("read %v, want %v", read, tt.want)

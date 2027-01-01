@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,6 +38,7 @@ type fakeGitHub struct {
 	stale    bool   // the public search still calls a private repository public
 	mcp      bool   // research through the MCP tool, not the CLI command
 	language string // github_language of an MCP call
+	skip     bool   // github_skip_private of an MCP call
 	// A code search answers with the hits whose phrase its query contains.
 	code       []fakeCodeHit
 	codeStatus int // any other status than 200 fails code search
@@ -55,10 +57,10 @@ type fakeCodeHit struct {
 
 // deepRepos have many files with telling names and one, zz.go, that only code
 // search points at. Their names say nothing about the question.
-var deepRepos = map[string]bool{"mine/deep": true, "mine/model": true}
+var deepRepos = map[string]bool{"mine/deep": true, "mine/model": true, "open/deep": true}
 
 var fakeRepos = map[string]bool{ // name to private
-	"open/lib": false, "mine/secret": true, "team/secret": true, "other/secret": true,
+	"open/lib": false, "open/deep": false, "mine/secret": true, "team/secret": true, "other/secret": true,
 	"mine/deep": true, "mine/model": true, "mine/opened": false,
 }
 
@@ -141,6 +143,9 @@ func (f *fakeGitHub) RoundTrip(req *http.Request) (*http.Response, error) {
 		if fakeRepos[file] {
 			return reply(http.StatusNotFound, "404: Not Found")
 		}
+		if deepRepos[file] && !strings.HasSuffix(path, "/zz.go") {
+			return reply(http.StatusOK, "package lib\nfunc Unrelated() {}\n")
+		}
 		return reply(http.StatusOK, source(file))
 	}
 	parts := strings.SplitN(strings.TrimPrefix(path, "/repos/"), "/", 3)
@@ -196,7 +201,7 @@ func (f *fakeGitHub) research(t *testing.T, env map[string]string, args ...strin
 	defer func() { http.DefaultTransport = savedTransport; slog.SetDefault(savedLog) }()
 	f.requests = nil
 	if f.mcp {
-		res, err := handleCodeResearch(t.Context(), CodeResearchInput{GitHubQuery: "event relay", GitHubLanguage: f.language}, analyze.Deps{}, nil)
+		res, err := handleCodeResearch(t.Context(), CodeResearchInput{GitHubQuery: "event relay", GitHubLanguage: f.language, GitHubSkipPrivate: f.skip}, analyze.Deps{}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -268,7 +273,7 @@ func TestResearchTokenReadsOnlyPublicRepositories(t *testing.T) {
 	r, _ = f.research(t, env, "--github-repo", "other/secret", "--github-repo", "other/absent")
 	private, missing := projectByName(r, "other/secret"), projectByName(r, "other/absent")
 	private.Repo, missing.Repo = "", ""
-	if private != missing || private.Issue == "" || len(r.Examples) != 0 {
+	if !reflect.DeepEqual(private, missing) || private.Issue == "" || len(r.Examples) != 0 {
 		t.Fatalf("private repository differs from a missing one: %+v %+v", private, missing)
 	}
 	for _, req := range f.requests {
@@ -475,5 +480,36 @@ func TestResearchTrimmingKeepsThePrivateExample(t *testing.T) {
 			len(r.PrivateExamples) != 1 || len(c.rows) > 1 && r.PrivateExamples[0].CompareWith == "" {
 			t.Errorf("%s: steps %d, rows %v, projects %v, private %+v", name, steps, rows, repos, r.PrivateExamples)
 		}
+	}
+}
+
+// One request can leave the private owners out. The default searches them.
+func TestResearchCanLeavePrivateOwnersOut(t *testing.T) {
+	env := map[string]string{"RESEARCH_GITHUB_TOKEN": sharedToken, "RESEARCH_GITHUB_PRIVATE_OWNERS": "mine"}
+	for _, mcp := range []bool{false, true} {
+		f := &fakeGitHub{mcp: mcp, skip: true}
+		var args []string
+		if !mcp {
+			args = []string{"--github-skip-private"}
+		}
+		r, out := f.research(t, env, args...)
+		if len(r.Examples) != 1 || len(r.PrivateExamples) != 0 || strings.Contains(out, "user:mine") || strings.Contains(out, "mine/") {
+			t.Errorf("mcp %v: %s", mcp, out)
+		}
+		for _, req := range f.requests {
+			if q := req.URL.Query().Get("q"); strings.Contains(q, "is:private") || strings.Contains(q, "user:") || strings.Contains(req.URL.Path, "/repos/mine/") {
+				t.Errorf("mcp %v: asked for private data: %s", mcp, req.URL)
+			}
+		}
+		f.skip = false
+		if r, out = f.research(t, env); len(r.PrivateExamples) != 1 {
+			t.Errorf("mcp %v: default: %s", mcp, out)
+		}
+	}
+	// A private repository named in such a request looks missing.
+	f := &fakeGitHub{}
+	r, out := f.research(t, env, "--github-repo", "mine/secret", "--github-skip-private")
+	if projectByName(r, "mine/secret").Private || len(r.PrivateExamples) != 0 || f.requested("mine/secret/") {
+		t.Errorf("named: %s", out)
 	}
 }

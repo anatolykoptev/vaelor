@@ -3,6 +3,7 @@ package research
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"io/fs"
 	"path"
 	"slices"
@@ -49,8 +50,39 @@ func promoteMatched(sources []sourcePath, matched []string) {
 	sortPaths(sources)
 }
 
-func inspectProject(ctx context.Context, client githubSource, t githubTarget, q GitHubQuery) (ProjectScan, []Example) {
+// openedProject is a candidate whose identity and revision are confirmed, or
+// the reason why they are not.
+type openedProject struct {
+	scan    ProjectScan
+	tree    forge.SourceTree
+	ok      bool
+	matched []string // see githubTarget
+	found   []string // files of a public repository that code search matched
+}
+
+func (o openedProject) inspect(ctx context.Context, client githubSource, q GitHubQuery) (ProjectScan, []Example) {
+	p := o.scan
+	if !o.ok {
+		return p, nil
+	}
+	examples := p.scanTree(ctx, client, o.tree, q, o.matched, o.found)
+	for i := range examples {
+		examples[i].Private = p.Private
+	}
+	return p, examples
+}
+
+func openProject(ctx context.Context, client githubSource, t githubTarget) openedProject {
 	p := ProjectScan{Repo: t.repo}
+	closed := func() openedProject {
+		if ctx.Err() != nil {
+			p.Issue = "not inspected: GitHub did not answer within the time budget"
+		}
+		return openedProject{scan: p}
+	}
+	if ctx.Err() != nil {
+		return closed()
+	}
 	// Explicitly named repositories and incomplete search records need
 	// a separate lookup. Both paths use the same identity checks below.
 	meta := t.public
@@ -62,21 +94,21 @@ func inspectProject(ctx context.Context, client githubSource, t githubTarget, q 
 		meta, err = client.FetchRepoMeta(ctx, t.repo)
 		if err != nil {
 			p.Issue = sourceIssue(err)
-			return p, nil
+			return closed()
 		}
 	}
 	if meta != nil && hidden(access, meta) {
 		// Say what a missing repository says.
 		p.Issue = sourceIssue(errMissing)
-		return p, nil
+		return closed()
 	}
 	if meta == nil || !strings.EqualFold(meta.FullName, t.repo) {
 		p.Issue = "public repository identity not confirmed"
-		return p, nil
+		return closed()
 	}
 	if meta.Archived {
 		p.Issue = "archived repository"
-		return p, nil
+		return closed()
 	}
 	p.Private = meta.Private || meta.Visibility == "private" || meta.Visibility == "internal"
 	p.License = meta.License.SPDXID
@@ -84,21 +116,17 @@ func inspectProject(ctx context.Context, client githubSource, t githubTarget, q 
 	tree, err := client.SourceTree(ctx, t.repo, t.pin)
 	if err != nil {
 		p.Issue = sourceIssue(err)
-		return p, nil
+		return closed()
 	}
 	if !forge.IsCommitSHA(tree.Commit) || (t.pin != "" && t.pin != tree.Commit) {
 		p.Issue = "unverified revision"
-		return p, nil
+		return closed()
 	}
 	p.Commit = tree.Commit
-	examples := p.scanTree(ctx, client, tree, q, t.matched)
-	for i := range examples {
-		examples[i].Private = p.Private
-	}
-	return p, examples
+	return openedProject{scan: p, tree: tree, ok: true, matched: t.matched}
 }
 
-func (p *ProjectScan) scanTree(ctx context.Context, client githubSource, tree forge.SourceTree, q GitHubQuery, matched []string) []Example {
+func (p *ProjectScan) scanTree(ctx context.Context, client githubSource, tree forge.SourceTree, q GitHubQuery, matched, found []string) []Example {
 	sources, tests := sourcePaths(q, tree.Files)
 	promoteMatched(sources, matched)
 	p.Eligible = len(sources) + len(tests)
@@ -111,7 +139,8 @@ func (p *ProjectScan) scanTree(ctx context.Context, client githubSource, tree fo
 		}
 	}
 	data := &analyze.ResearchData{FileSymbols: map[string][]*parser.Symbol{}, FileCalls: map[string][]parser.CallSite{}}
-	p.readSources(ctx, client, sources, q, data)
+	read := p.readSources(ctx, client, sources, q, data)
+	p.readSample(ctx, client, unreadMatches(sources, read, found), data)
 	query, direct, sourceOnly := implementationMatches(q, data)
 	if len(direct) != 0 {
 		// Spend the test budget on files paired with actual matches.
@@ -124,8 +153,13 @@ func (p *ProjectScan) scanTree(ctx context.Context, client githubSource, tree fo
 			examples[i].Limitations = append(examples[i].Limitations, sourceTermLead)
 		}
 	}
-	if len(examples) == 0 && p.Issue == "" {
-		p.Issue = "no strong match in sample"
+	switch {
+	case len(examples) != 0:
+	case ctx.Err() != nil:
+		p.Issue = fmt.Sprintf("time budget ended: not found in %d of %d eligible files", p.Files, p.Eligible)
+	case p.Issue == "":
+		// A miss says only how much was read.
+		p.Issue = fmt.Sprintf("not found in %d of %d eligible files", p.Files, p.Eligible)
 		if len(sources) == 0 {
 			p.Issue = "no eligible source files in scope"
 		}
@@ -160,12 +194,13 @@ func sourceSelection(paths []sourcePath, q GitHubQuery) []sourcePath {
 // Use the first two batches to inform a weak final path choice. A literal
 // filename hit, explicit path or symbol keeps its slot. The number of file
 // reads and concurrent batches stays the same.
-func (p *ProjectScan) readSources(ctx context.Context, c githubSource, paths []sourcePath, q GitHubQuery, data *analyze.ResearchData) {
+// It returns the paths it chose.
+func (p *ProjectScan) readSources(ctx context.Context, c githubSource, paths []sourcePath, q GitHubQuery, data *analyze.ResearchData) []sourcePath {
 	top := sourceSelection(paths, q)
 	if len(paths) <= sourceSample || q.Path != "" || q.Symbol != "" || (q.Language != "" && q.Language != "go") ||
 		top[sourceSample-1].score > dirMatch {
 		p.readSample(ctx, c, top, data)
-		return
+		return top
 	}
 	const first = sourceSample - sampleWorkers
 	p.readSample(ctx, c, top[:first], data)
@@ -178,6 +213,23 @@ func (p *ProjectScan) readSources(ctx context.Context, c githubSource, paths []s
 		}
 	}
 	p.readSample(ctx, c, last, data)
+	return append(slices.Clone(top[:first]), last...)
+}
+
+// unreadMatches lists, in the order of found, the files that code search
+// matched and the path ranking did not choose. They are read on top of its
+// choice, so that neither way of choosing pushes out the other. A result only
+// selects among paths that passed the tree checks.
+func unreadMatches(sources, read []sourcePath, found []string) []sourcePath {
+	var out []sourcePath
+	for _, name := range found {
+		named := func(f sourcePath) bool { return f.name == name }
+		at := slices.IndexFunc(sources, named)
+		if at >= 0 && !slices.ContainsFunc(read, named) && len(out) < sourceSample {
+			out = append(out, sources[at])
+		}
+	}
+	return out
 }
 
 // A format-specific package can contain generically named files. Only

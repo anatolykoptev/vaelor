@@ -53,6 +53,7 @@ func newResearchCommand() *cobra.Command {
 	flags.StringVar(&in.GitHubPath, "github-path", "", "exact source path within one public repository")
 	flags.StringVar(&in.GitHubSymbol, "github-symbol", "", "require this exact function or method in the external sample")
 	flags.IntVar(&in.GitHubLimit, "github-limit", 0, "maximum examples (1-3, default 3)")
+	flags.BoolVar(&in.GitHubSkipPrivate, "github-skip-private", false, "leave the configured private owners out of this request")
 	flags.IntVar(&in.MaxTokens, "max-tokens", 0, "approximate output budget in tokens")
 	return cmd
 }
@@ -67,7 +68,7 @@ func runResearch(ctx context.Context, out io.Writer, in CodeResearchInput, clien
 }
 
 func (in CodeResearchInput) githubMode() bool {
-	return in.GitHubQuery != "" || len(in.GitHubRepos) > 0 || in.GitHubSymbol != "" || in.GitHubPath != "" || in.GitHubLanguage != "" || in.GitHubLimit != 0
+	return in.GitHubQuery != "" || len(in.GitHubRepos) > 0 || in.GitHubSymbol != "" || in.GitHubPath != "" || in.GitHubLanguage != "" || in.GitHubLimit != 0 || in.GitHubSkipPrivate
 }
 
 // Keep the local root on the ordinary MCP validation and path-mapping path.
@@ -146,7 +147,7 @@ func collectResearch(ctx context.Context, in CodeResearchInput, client *forge.Gi
 		}
 		local = research.Input{Root: root, Query: in.Query, Language: in.Language, FileGlob: in.FileGlob, LocalReadLimits: limits}
 	}
-	public := research.GitHubQuery{Query: in.GitHubQuery, Language: in.GitHubLanguage, Repos: in.GitHubRepos, Symbol: in.GitHubSymbol, Path: in.GitHubPath, Limit: in.GitHubLimit, Phrases: researchPhrases()}
+	public := research.GitHubQuery{Query: in.GitHubQuery, Language: in.GitHubLanguage, Repos: in.GitHubRepos, Symbol: in.GitHubSymbol, Path: in.GitHubPath, Limit: in.GitHubLimit, Phrases: researchPhrases(), SkipPrivate: in.GitHubSkipPrivate}
 	ctx, cancel := context.WithTimeout(ctx, researchTimeout)
 	defer cancel()
 	report, err := research.GitHubReuse(ctx, local, public, client)
@@ -203,6 +204,9 @@ func shrinkResearchReport(r *research.GitHubReport) bool {
 		return true
 	case len(r.Queries) > 0:
 		r.Queries, r.ModelQueries = nil, nil
+		for i := range r.Projects {
+			r.Projects[i].FoundBy = nil
+		}
 	case dropExtraProjects(r):
 		return true
 	case len(r.Examples) == 1 && trimExample(&r.Examples[0], r.Local):
