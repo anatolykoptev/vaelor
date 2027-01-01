@@ -109,3 +109,27 @@ func TestImpactIssue970Round2ReferenceSightingDoesNotBlockTruePath(t *testing.T)
 		t.Fatalf("shared missing from reference evidence: %+v", result.ReferenceCallers)
 	}
 }
+
+func TestImpactIssue970Round2ModuleCallerDoesNotJoinCommunities(t *testing.T) {
+	module := &parser.Symbol{Name: parser.ModuleCallerName, Kind: parser.KindModule, File: "/r/mod.py", StartLine: 1, EndLine: 1}
+	a := issue970Round2Sym("a", "/r/a.py")
+	b := issue970Round2Sym("b", "/r/b.py")
+	c := issue970Round2Sym("c", "/r/c.py")
+	d := issue970Round2Sym("d", "/r/d.py")
+	cg := &callgraph.CallGraph{
+		Symbols: []*parser.Symbol{module, a, b, c, d},
+		Edges: []callgraph.CallEdge{
+			{Caller: a, Callee: b},
+			{Caller: c, Callee: d},
+			{Caller: module, Callee: a, IsArgRef: true},
+			{Caller: module, Callee: c, IsArgRef: true},
+		},
+	}
+	communities := buildCommunityMap(cg)
+	if _, ok := communities[module]; ok {
+		t.Fatalf("module caller appears in impact communities: %+v", communities)
+	}
+	if communities[a] == communities[c] {
+		t.Fatalf("module reference edges joined separate communities: a=%d c=%d", communities[a], communities[c])
+	}
+}

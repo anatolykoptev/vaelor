@@ -13,6 +13,9 @@ func buildCommunityMap(cg *callgraph.CallGraph) map[*parser.Symbol]int {
 	symByKey := make(map[string]*parser.Symbol)
 
 	for _, sym := range cg.Symbols {
+		if parser.IsModuleCallerSymbol(sym) {
+			continue
+		}
 		key := sym.Name + ":" + sym.File
 		if graph[key] == nil {
 			graph[key] = make(map[string]int)
@@ -20,7 +23,7 @@ func buildCommunityMap(cg *callgraph.CallGraph) map[*parser.Symbol]int {
 		symByKey[key] = sym
 	}
 	for _, edge := range cg.Edges {
-		if edge.Caller == nil || edge.Callee == nil {
+		if edge.Caller == nil || edge.Callee == nil || parser.IsModuleCallerSymbol(edge.Caller) || parser.IsModuleCallerSymbol(edge.Callee) {
 			continue
 		}
 		from := edge.Caller.Name + ":" + edge.Caller.File
