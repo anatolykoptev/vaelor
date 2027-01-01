@@ -1574,6 +1574,42 @@ func TestGitHubReuseIndependentOperations(t *testing.T) {
 	}
 }
 
+func TestGitHubReuseNestedFunctionExampleIdentity(t *testing.T) {
+	t.Parallel()
+	client := &sourceFixture{files: map[string]string{
+		"worker.js": "export async function sendAll(records) {\n" +
+			" const buildAndSend = async (record) => {\n" +
+			"  return transmit(record)\n" +
+			" }\n" +
+			" for (const record of records) {\n" +
+			"  await buildAndSend(record)\n" +
+			" }\n" +
+			"}\n" +
+			"function transmit(record) { return record }\n",
+	}}
+	q := GitHubQuery{Query: "build and send records", Symbol: "buildAndSend", Repos: []string{"demo/work"}}
+	r, err := GitHubReuse(t.Context(), Input{}, q, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Examples) == 0 {
+		t.Fatalf("the nested function is missing: %+v", r.Projects)
+	}
+	nested := false
+	for _, x := range r.Examples {
+		if x.Implementation.Symbol != "buildAndSend" {
+			continue
+		}
+		if strings.Contains(x.Signature, "sendAll") || strings.Contains(x.Implementation.URL, "#L1-") {
+			t.Fatalf("nested function name carries the enclosing signature or range: %+v", x)
+		}
+		nested = nested || strings.Contains(x.Signature, "buildAndSend") && strings.Contains(x.Implementation.URL, "#L2-")
+	}
+	if !nested {
+		t.Fatalf("missing the nested function's own signature and range: %+v", r.Examples)
+	}
+}
+
 func TestGitHubReuseComplementaryMatchesSurviveTheScoreCutoff(t *testing.T) {
 	t.Parallel()
 	client := &sourceFixture{files: map[string]string{
