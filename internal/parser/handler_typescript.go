@@ -141,9 +141,13 @@ func (h *typescriptHandler) resolveFunctionName(node *sitter.Node, source []byte
 		}
 		return nameNode.Content(source)
 
-	case "lexical_declaration", "export_statement":
+	case "lexical_declaration":
 		// Walk descendants to find the variable_declarator with an arrow_function value.
 		return findArrowFunctionName(node, source)
+	case "export_statement":
+		if declaration := node.ChildByFieldName("declaration"); declaration != nil {
+			return h.resolveFunctionName(declaration, source)
+		}
 	}
 	return ""
 }

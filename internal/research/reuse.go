@@ -311,13 +311,36 @@ func selectDirect(q reuseQuery, entries []*reuseEntry) []*reuseEntry {
 	out = slices.DeleteFunc(out, func(e *reuseEntry) bool {
 		return e.exact && e.hits < best[e.sym.Name]
 	})
+	if len(out) == 0 {
+		return nil
+	}
 	sortReuse(out, func(e *reuseEntry) float64 { return e.score })
-	for i, e := range out {
-		if e.score < out[0].score*minReuseRatio {
-			return out[:i]
+	cutoff := out[0].score * minReuseRatio
+	covered := make([]bool, len(q.terms))
+	kept := out[:0]
+	for _, e := range out {
+		strong, complementary := declarationCoverage(e, covered)
+		if e.score >= cutoff || complementary {
+			kept = append(kept, e)
+			for i, hit := range strong {
+				covered[i] = covered[i] || hit
+			}
 		}
 	}
-	return out
+	return kept
+}
+
+func declarationCoverage(e *reuseEntry, covered []bool) ([]bool, bool) {
+	strong := make([]bool, len(covered))
+	complementary := false
+	for i, w := range e.weights {
+		if w < weightDoc {
+			continue
+		}
+		strong[i] = true
+		complementary = complementary || !covered[i]
+	}
+	return strong, complementary
 }
 
 func isDirectMatch(e *reuseEntry, terms int) bool {
