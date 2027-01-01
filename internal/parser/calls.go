@@ -9,8 +9,9 @@ import (
 
 // CallSite represents a single function/method call extracted from source code.
 type CallSite struct {
-	// ReceiverModule is the module for a Python import alias or builtin literal.
-	// Keep Receiver as written for displays and source lookups.
+	// ReceiverModule is the module or imported object path evidenced for a
+	// qualified receiver (a Python import alias/builtin literal, or a TS/JS
+	// namespace import). Keep Receiver as written for displays and source lookups.
 	ReceiverModule string
 	Name           string // called function or method name
 	Receiver       string // qualifier for method calls (e.g. "fmt" in "fmt.Println"), empty for plain calls
@@ -26,10 +27,10 @@ type CallSite struct {
 	// as a local variable or parameter of its enclosing Python function. Such a
 	// reference is a value in the typeless tier, not a function reference.
 	IsLocalRef bool
-	// ImportNames maps the Python names visible at this call site to the module
-	// each came from (`np` -> `numpy`, `arrays` -> `sub`); "*" records a
-	// wildcard import's module. The map may be shared with other call sites and
-	// must be treated as read-only.
+	// ImportNames maps the Python or TS/JS names visible at this call site to
+	// the module each came from (`np` -> `numpy`, `arrays` -> `sub`,
+	// `dates` -> `./dates`); "*" records a wildcard import's module. The map
+	// may be shared with other call sites and must be treated as read-only.
 	ImportNames map[string]string
 }
 
@@ -128,9 +129,16 @@ func runCallQuery(q *sitter.Query, root *sitter.Node, source []byte, path string
 	qc.Exec(q, root)
 
 	var importIndex *pythonImportIndex
+	var bindingIndex *pythonBindingIndex
+	var tsImports *tsImportIndex
 	python := filepath.Ext(path) == ".py"
+	ecma := isECMAScriptImportPath(path)
 	if python {
 		importIndex = newPythonImportIndex(root, source)
+		bindingIndex = newPythonBindingIndex()
+	}
+	if ecma {
+		tsImports = newTSImportIndex(root, source)
 	}
 	var calls []CallSite
 	for {
@@ -151,6 +159,8 @@ func runCallQuery(q *sitter.Query, root *sitter.Node, source []byte, path string
 			if python {
 				imports = importIndex.importsAt(node, source)
 				site.ImportNames = imports.modules
+			} else if ecma {
+				site.ImportNames = tsImports.modules
 			}
 
 			switch capName {
@@ -159,13 +169,16 @@ func runCallQuery(q *sitter.Query, root *sitter.Node, source []byte, path string
 			case captureCallMethod:
 				site.Receiver = extractCallReceiver(node, source)
 				if python {
-					site.ReceiverModule = pythonReceiverModule(node, source, imports.bindings)
+					site.Receiver = pythonCallReceiver(node, source, site.Receiver)
+					site.ReceiverModule = pythonReceiverModule(node, source, imports.bindings, bindingIndex)
+				} else if ecma {
+					site.ReceiverModule = tsReceiverModule(node, source, tsImports)
 				}
 				calls = append(calls, site)
 			case captureCallArgRef:
 				site.IsArgRef = true
 				if python {
-					site.IsLocalRef = pythonIdentifierLocallyBound(node, source)
+					site.IsLocalRef = bindingIndex.locallyBound(node, source)
 				}
 				calls = append(calls, site)
 			case captureCallArgRefMethod:

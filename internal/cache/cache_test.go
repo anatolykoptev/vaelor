@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"reflect"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -240,10 +241,10 @@ func TestParseCacheRoundTripsCalls(t *testing.T) {
 	if len(gotCalls) != len(calls) {
 		t.Fatalf("expected %d calls, got %d", len(calls), len(gotCalls))
 	}
-	if gotCalls[0] != calls[0] {
+	if !reflect.DeepEqual(gotCalls[0], calls[0]) {
 		t.Fatalf("got calls[0]=%+v, want %+v", gotCalls[0], calls[0])
 	}
-	if gotCalls[1] != calls[1] {
+	if !reflect.DeepEqual(gotCalls[1], calls[1]) {
 		t.Fatalf("got calls[1]=%+v, want %+v", gotCalls[1], calls[1])
 	}
 }

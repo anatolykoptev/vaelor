@@ -112,6 +112,7 @@ func BuildCallGraphWithOpts(symbols []*parser.Symbol, calls []parser.CallSite, o
 	byDir := indexByDir(symbols)
 	gr := newGoResolver(byFile, byDir, byName, opts.Sources)
 	py := newPyResolver(byFile)
+	ts := newTSResolver()
 
 	edges := make([]CallEdge, 0, len(calls))
 	for i := range calls {
@@ -121,11 +122,13 @@ func BuildCallGraphWithOpts(symbols []*parser.Symbol, calls []parser.CallSite, o
 			continue
 		}
 		caller := findCaller(byFile[cs.File], cs.Line)
-		resolution := resolveCall(cs, caller, byFile, byDir, byName, gr, py)
+		resolution := resolveCall(cs, caller, byFile, byDir, byName, gr, py, ts)
 		callee := resolution.sym
-		if callee != nil && productionTestEdgeBlocked(cs, callee, py) {
+		if callee != nil && productionTestEdgeBlocked(cs, callee, gr, py, ts, byName) {
 			callee = nil
 			resolution.heuristic = false
+		} else if callee != nil && productionTestEdgeHeuristic(cs, callee, gr, py, ts, byName) {
+			resolution.heuristic = true
 		}
 		if opts.RequireGoReceiver && callee != nil && callee.Language == langGo &&
 			callee.Kind == parser.KindMethod && !gr.supportsMethod(cs, callee) {
@@ -197,7 +200,7 @@ type callResolution struct {
 // symbol that shares a builtin's name is not the call's target. Same-file
 // and same-package resolution still run first, so a package that genuinely
 // shadows a builtin keeps working.
-func resolveCall(cs *parser.CallSite, caller *parser.Symbol, byFile, byDir, byName map[string][]*parser.Symbol, gr *goResolver, py *pyResolver) callResolution {
+func resolveCall(cs *parser.CallSite, caller *parser.Symbol, byFile, byDir, byName map[string][]*parser.Symbol, gr *goResolver, py *pyResolver, ts *tsResolver) callResolution {
 	lang := parser.DetectLanguageFromPath(cs.File)
 	if lang == langGo {
 		return gr.resolve(cs)
@@ -210,14 +213,15 @@ func resolveCall(cs *parser.CallSite, caller *parser.Symbol, byFile, byDir, byNa
 		return true, genericHeuristic(cs, sym)
 	}
 	if lang == langPython {
+		// super() has receiver evidence that the name-only tiers cannot use:
+		// resolve it through the base classes or not at all, never to the
+		// overriding method on the calling class.
+		if isPythonSuperReceiver(cs.Receiver) {
+			return py.resolveSuper(cs, caller, byName)
+		}
 		// A qualified Python call binds only a symbol its qualifier can reach
 		// (graph_python.go); an imported external-module qualifier binds nothing
 		// in the repo.
-		if cs.ReceiverModule != "" {
-			site := *cs
-			site.Receiver = cs.ReceiverModule
-			cs = &site
-		}
 		if py.external(cs) {
 			return callResolution{}
 		}
@@ -226,6 +230,14 @@ func resolveCall(cs *parser.CallSite, caller *parser.Symbol, byFile, byDir, byNa
 				return false, false
 			}
 			return py.admit(cs, caller, sym, byName)
+		}
+	}
+	if isECMAScriptLanguage(lang) {
+		admit = func(sym *parser.Symbol) (bool, bool) {
+			if !isFuncOrMethod(sym) {
+				return false, false
+			}
+			return ts.admit(cs, sym, byName)
 		}
 	}
 
@@ -308,16 +320,49 @@ func findResolutionWhere(symbols []*parser.Symbol, name string, admit func(*pars
 }
 
 // productionTestEdgeBlocked reports the cross-file test boundary violation:
-// a production caller must never acquire a test helper by name alone. Python
-// keeps the edge only when the calling file imports that helper's module.
-func productionTestEdgeBlocked(cs *parser.CallSite, callee *parser.Symbol, py *pyResolver) bool {
+// a production caller must never acquire a test helper by name alone. Import
+// evidence keeps the edge in every language that carries it at this tier.
+// Languages without import evidence keep a repo-wide unique name as heuristic
+// instead of dropping a real edge the typeless tier cannot disprove.
+func productionTestEdgeBlocked(cs *parser.CallSite, callee *parser.Symbol, gr *goResolver, py *pyResolver, ts *tsResolver, byName map[string][]*parser.Symbol) bool {
 	if callee == nil || callgraphTestFile(cs.File) || !callgraphTestFile(callee.File) {
 		return false
 	}
-	if parser.DetectLanguageFromPath(cs.File) == langPython && py.importsSymbolModule(cs, callee) {
+	if productionTestImportEvidence(cs, callee, gr, py, ts) {
 		return false
 	}
-	return true
+	lang := parser.DetectLanguageFromPath(cs.File)
+	return productionTestImportEvidenceKnown(lang) || len(byName[cs.Name]) != 1
+}
+
+// productionTestEdgeHeuristic reports whether a surviving production-to-test
+// edge is only a typeless unique-name guess. Explicit import evidence stays
+// exact; the no-import-evidence fallback does not.
+func productionTestEdgeHeuristic(cs *parser.CallSite, callee *parser.Symbol, gr *goResolver, py *pyResolver, ts *tsResolver, byName map[string][]*parser.Symbol) bool {
+	if callee == nil || callgraphTestFile(cs.File) || !callgraphTestFile(callee.File) {
+		return false
+	}
+	if productionTestImportEvidence(cs, callee, gr, py, ts) {
+		return false
+	}
+	lang := parser.DetectLanguageFromPath(cs.File)
+	return !productionTestImportEvidenceKnown(lang) && len(byName[cs.Name]) == 1
+}
+
+func productionTestImportEvidence(cs *parser.CallSite, callee *parser.Symbol, gr *goResolver, py *pyResolver, ts *tsResolver) bool {
+	switch lang := parser.DetectLanguageFromPath(cs.File); {
+	case lang == langGo:
+		return gr.importsSymbolPackage(cs, callee)
+	case lang == langPython:
+		return py.importsSymbolModule(cs, callee)
+	case isECMAScriptLanguage(lang):
+		return ts.importsSymbolModule(cs, callee)
+	}
+	return false
+}
+
+func productionTestImportEvidenceKnown(lang string) bool {
+	return lang == langGo || lang == langPython || isECMAScriptLanguage(lang)
 }
 
 // callgraphTestFile reuses the shared test-file predicate with one Go carveout:

@@ -279,7 +279,12 @@ func addPythonImport(info *pythonImportInfo, stmt *sitter.Node, source []byte) {
 				if idx := strings.IndexByte(visible, '.'); idx >= 0 {
 					visible = visible[:idx]
 				}
-				info.bind(visible, path, path)
+				// An unaliased dotted import binds only its first component
+				// (`import pkg.sub` binds the package object `pkg`). Keep the
+				// full path as module evidence, but make the object path the
+				// object Python actually binds; attribute suffixes are appended
+				// at the call site.
+				info.bind(visible, visible, path)
 			case "aliased_import":
 				name, alias := child.ChildByFieldName("name"), child.ChildByFieldName("alias")
 				if name != nil && alias != nil {
@@ -392,10 +397,31 @@ func joinPythonImport(modulePath, name string) string {
 	return strings.TrimSuffix(modulePath, ".") + "." + name
 }
 
-// pythonReceiverModule only infers a local variable from an immediately
-// preceding literal assignment in the same block. Crossing intervening
-// statements would require tracking reassignments and control flow.
-func pythonReceiverModule(method *sitter.Node, src []byte, bindings map[string]string) string {
+// pythonCallReceiver keeps a dotted Python qualifier whole (`pkg.sub` in
+// `pkg.sub.fn()`). The generic receiver extractor keeps only the final segment
+// for languages whose object chains are not module paths; dropping the root
+// here would lose the import binding that makes the intermediate module
+// resolvable.
+func pythonCallReceiver(method *sitter.Node, src []byte, fallback string) string {
+	attr := method.Parent()
+	if attr == nil {
+		return fallback
+	}
+	obj := attr.ChildByFieldName("object")
+	if obj == nil {
+		return fallback
+	}
+	if text := obj.Content(src); isPythonDottedName(text) {
+		return text
+	}
+	return fallback
+}
+
+// pythonReceiverModule returns the imported object path evidenced for a
+// receiver. It only infers a local variable from an immediately preceding
+// literal assignment in the same block; crossing intervening statements would
+// require tracking reassignments and control flow.
+func pythonReceiverModule(method *sitter.Node, src []byte, bindings map[string]string, locals *pythonBindingIndex) string {
 	attr := method.Parent()
 	if attr == nil {
 		return ""
@@ -409,17 +435,39 @@ func pythonReceiverModule(method *sitter.Node, src []byte, bindings map[string]s
 		if value := previousPythonValue(attr.Parent(), name, src); value != nil {
 			return pythonLiteralModule(value)
 		}
-		if pythonIdentifierLocallyBound(obj, src) {
+		if locals != nil && locals.locallyBound(obj, src) {
 			return ""
 		}
 		return bindings[name]
 	}
 	if root := pythonAttributeRoot(obj, src); root != "" {
-		if module := bindings[root]; module != "" {
-			return module
+		if bound := bindings[root]; bound != "" {
+			expr := obj.Content(src)
+			if expr == root {
+				return bound
+			}
+			if isPythonDottedName(expr) && strings.HasPrefix(expr, root+".") {
+				return bound + expr[len(root):]
+			}
+			return ""
 		}
 	}
 	return pythonLiteralModule(obj)
+}
+
+func isPythonDottedName(text string) bool {
+	for _, part := range strings.Split(text, ".") {
+		if part == "" {
+			return false
+		}
+		for i, r := range part {
+			if r == '_' || unicode.IsLetter(r) || (i > 0 && unicode.IsDigit(r)) {
+				continue
+			}
+			return false
+		}
+	}
+	return true
 }
 
 func pythonAttributeRoot(node *sitter.Node, src []byte) string {
@@ -436,21 +484,146 @@ func pythonAttributeRoot(node *sitter.Node, src []byte) string {
 	return ""
 }
 
-// pythonIdentifierLocallyBound reports whether node names a local variable or
-// parameter in an enclosing Python function or lambda. The typeless call tier
-// cannot promote such a value to a function reference merely because a symbol
-// elsewhere has the same name.
-func pythonIdentifierLocallyBound(node *sitter.Node, src []byte) bool {
+// pythonScopeNames is the binding evidence of one Python function or lambda
+// scope. It is collected once per scope: the former per-identifier lookup
+// rescanned the whole body, making files with many local variables quadratic.
+type pythonScopeNames struct {
+	bound  map[string]bool
+	global map[string]bool
+}
+
+// pythonBindingIndex caches pythonScopeNames by scope start byte for one
+// parsed file. Tree-sitter nodes are valid only for that tree, and the index
+// itself is created per runCallQuery, so start bytes cannot collide across files.
+type pythonBindingIndex struct {
+	cache map[uint32]pythonScopeNames
+}
+
+func newPythonBindingIndex() *pythonBindingIndex {
+	return &pythonBindingIndex{cache: make(map[uint32]pythonScopeNames)}
+}
+
+// locallyBound reports whether node names a local variable or parameter in an
+// enclosing Python function or lambda. The typeless call tier cannot promote
+// such a value to a function reference merely because a symbol elsewhere has
+// the same name.
+func (idx *pythonBindingIndex) locallyBound(node *sitter.Node, src []byte) bool {
 	name := node.Content(src)
 	for scope := node.Parent(); scope != nil; scope = scope.Parent() {
 		if scope.Type() != "function_definition" && scope.Type() != "lambda" {
 			continue
 		}
-		if pythonScopeBinds(scope, name, src) {
+		names := idx.scopeNames(scope, src)
+		if names.global[name] {
+			continue
+		}
+		if names.bound[name] {
 			return true
 		}
 	}
 	return false
+}
+
+func (idx *pythonBindingIndex) scopeNames(scope *sitter.Node, src []byte) pythonScopeNames {
+	key := scope.StartByte()
+	if names, ok := idx.cache[key]; ok {
+		return names
+	}
+	names := pythonScopeNames{
+		bound:  make(map[string]bool),
+		global: make(map[string]bool),
+	}
+	for i := 0; i < int(scope.NamedChildCount()); i++ {
+		child := scope.NamedChild(i)
+		if child.Type() == "parameters" || child.Type() == "lambda_parameters" {
+			collectPythonParameters(child, src, names.bound)
+		}
+	}
+	collectPythonScopeBindings(pythonScopeBody(scope), src, names)
+	idx.cache[key] = names
+	return names
+}
+
+func collectPythonParameters(params *sitter.Node, src []byte, bound map[string]bool) {
+	for i := 0; i < int(params.NamedChildCount()); i++ {
+		param := params.NamedChild(i)
+		candidate := param
+		if param.Type() != nodeIdentifier && param.NamedChildCount() > 0 {
+			candidate = param.NamedChild(0)
+		}
+		if candidate != nil && candidate.Type() == nodeIdentifier {
+			bound[candidate.Content(src)] = true
+		}
+	}
+}
+
+// collectPythonScopeBindings performs one cursor pre-order walk over a scope
+// body. Nested functions, classes and lambdas are not descended into: their
+// assignments bind in those scopes, not in the enclosing one.
+func collectPythonScopeBindings(body *sitter.Node, src []byte, names pythonScopeNames) {
+	if body == nil {
+		return
+	}
+	cursor := sitter.NewTreeCursor(body)
+	defer cursor.Close()
+
+	depth := 0
+	for {
+		node := cursor.CurrentNode()
+		descend := true
+		switch node.Type() {
+		case "function_definition", "class_definition", "lambda":
+			descend = false
+		case "global_statement":
+			for i := 0; i < int(node.NamedChildCount()); i++ {
+				child := node.NamedChild(i)
+				if child.Type() == nodeIdentifier {
+					names.global[child.Content(src)] = true
+				}
+			}
+		case "assignment", "augmented_assignment", "for_statement":
+			collectPythonBindingTarget(node.ChildByFieldName("left"), src, names.bound)
+		case "as_pattern_target":
+			collectPythonBindingTarget(node, src, names.bound)
+		case "named_expression":
+			if node.NamedChildCount() > 0 {
+				collectPythonBindingTarget(node.NamedChild(0), src, names.bound)
+			}
+		}
+
+		if descend && cursor.GoToFirstChild() {
+			depth++
+			continue
+		}
+		for {
+			if depth > 0 && cursor.GoToNextSibling() {
+				break
+			}
+			if depth == 0 {
+				return
+			}
+			if !cursor.GoToParent() {
+				return
+			}
+			depth--
+		}
+	}
+}
+
+func collectPythonBindingTarget(node *sitter.Node, src []byte, bound map[string]bool) {
+	if node == nil {
+		return
+	}
+	if node.Type() == nodeIdentifier {
+		bound[node.Content(src)] = true
+		return
+	}
+	switch node.Type() {
+	case "pattern_list", "tuple", "list", "parenthesized_expression", "as_pattern_target":
+		for i := 0; i < int(node.NamedChildCount()); i++ {
+			collectPythonBindingTarget(node.NamedChild(i), src, bound)
+		}
+	}
 }
 
 func pythonScopeBody(scope *sitter.Node) *sitter.Node {
@@ -464,104 +637,6 @@ func pythonScopeBody(scope *sitter.Node) *sitter.Node {
 		}
 	}
 	return nil
-}
-
-func pythonScopeBinds(scope *sitter.Node, name string, src []byte) bool {
-	for i := 0; i < int(scope.NamedChildCount()); i++ {
-		child := scope.NamedChild(i)
-		if child.Type() == "parameters" || child.Type() == "lambda_parameters" {
-			if pythonParametersBind(child, name, src) {
-				return true
-			}
-		}
-	}
-	body := pythonScopeBody(scope)
-	if pythonNodeDeclaresGlobal(body, name, src) {
-		return false
-	}
-	return pythonNodeBinds(body, name, src)
-}
-
-func pythonNodeDeclaresGlobal(node *sitter.Node, name string, src []byte) bool {
-	if node == nil {
-		return false
-	}
-	switch node.Type() {
-	case "function_definition", "class_definition", "lambda":
-		return false
-	case "global_statement":
-		for i := 0; i < int(node.NamedChildCount()); i++ {
-			child := node.NamedChild(i)
-			if child.Type() == nodeIdentifier && child.Content(src) == name {
-				return true
-			}
-		}
-	}
-	for i := 0; i < int(node.NamedChildCount()); i++ {
-		if pythonNodeDeclaresGlobal(node.NamedChild(i), name, src) {
-			return true
-		}
-	}
-	return false
-}
-
-func pythonParametersBind(params *sitter.Node, name string, src []byte) bool {
-	for i := 0; i < int(params.NamedChildCount()); i++ {
-		param := params.NamedChild(i)
-		candidate := param
-		if param.Type() != nodeIdentifier && param.NamedChildCount() > 0 {
-			candidate = param.NamedChild(0)
-		}
-		if candidate != nil && candidate.Type() == nodeIdentifier && candidate.Content(src) == name {
-			return true
-		}
-	}
-	return false
-}
-
-func pythonNodeBinds(node *sitter.Node, name string, src []byte) bool {
-	if node == nil {
-		return false
-	}
-	switch node.Type() {
-	case "function_definition", "class_definition", "lambda":
-		return false
-	case "assignment", "augmented_assignment", "for_statement":
-		if left := node.ChildByFieldName("left"); pythonBindingTargetHas(left, name, src) {
-			return true
-		}
-	case "as_pattern_target":
-		return pythonBindingTargetHas(node, name, src)
-	case "named_expression":
-		if node.NamedChildCount() > 0 {
-			return pythonBindingTargetHas(node.NamedChild(0), name, src)
-		}
-		return false
-	}
-	for i := 0; i < int(node.NamedChildCount()); i++ {
-		if pythonNodeBinds(node.NamedChild(i), name, src) {
-			return true
-		}
-	}
-	return false
-}
-
-func pythonBindingTargetHas(node *sitter.Node, name string, src []byte) bool {
-	if node == nil {
-		return false
-	}
-	if node.Type() == nodeIdentifier {
-		return node.Content(src) == name
-	}
-	switch node.Type() {
-	case "pattern_list", "tuple", "list", "parenthesized_expression", "as_pattern_target":
-		for i := 0; i < int(node.NamedChildCount()); i++ {
-			if pythonBindingTargetHas(node.NamedChild(i), name, src) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func pythonLiteralModule(value *sitter.Node) string {

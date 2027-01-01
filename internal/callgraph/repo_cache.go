@@ -44,7 +44,8 @@ const cgL2KeyVersion = "v2"
 //	6: Python qualified calls account for module and class receivers.
 //	7: Flow JavaScript files are read with the Flow grammar.
 //	8: Python import/local evidence constrains binding and heuristic edges are separated.
-const ResolverVersion = 8
+//	9: Python/TypeScript import evidence resolves packages, re-exports, classes and super; imported test helpers cross the boundary.
+const ResolverVersion = 9
 
 // cgL2Prefix carries the resolver version so entries cached by an older resolver
 // are never read back.

@@ -75,6 +75,9 @@ func TestCallTraceHeuristicRatioSeparatesExact(t *testing.T) {
 	if stats["heuristic"] != float64(1) {
 		t.Errorf("heuristic = %v, want 1", stats["heuristic"])
 	}
+	if stats["resolved_meaning"] != "exact edges only" {
+		t.Errorf("resolved_meaning = %v, want exact edges only", stats["resolved_meaning"])
+	}
 	if stats["resolved_ratio"] != float64(0.25) {
 		t.Errorf("resolved_ratio = %v, want 0.25 (exact/(exact+heuristic+unresolved))", stats["resolved_ratio"])
 	}

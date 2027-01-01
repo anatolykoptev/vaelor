@@ -29,6 +29,7 @@ type xmlTrace struct {
 	TotalNodes            int            `xml:"totalNodes,attr"`
 	MaxDepth              int            `xml:"maxDepth,attr"`
 	Resolved              int            `xml:"resolved,attr"`
+	ResolvedMeaning       string         `xml:"resolvedMeaning,attr,omitempty"`
 	Heuristic             int            `xml:"heuristic,attr,omitempty"`
 	Unresolved            int            `xml:"unresolved,attr"`
 	ResolvedRatio         float64        `xml:"resolvedRatio,attr"`
@@ -253,15 +254,19 @@ type callTraceOutput struct {
 }
 
 type traceStats struct {
-	TotalNodes    int     `json:"total_nodes"`
-	MaxDepth      int     `json:"max_depth"`
-	Resolved      int     `json:"resolved"`
-	Heuristic     int     `json:"heuristic"`
-	Unresolved    int     `json:"unresolved"`
-	ResolvedRatio float64 `json:"resolved_ratio"`
+	TotalNodes      int     `json:"total_nodes"`
+	MaxDepth        int     `json:"max_depth"`
+	Resolved        int     `json:"resolved"`
+	ResolvedMeaning string  `json:"resolved_meaning,omitempty"`
+	Heuristic       int     `json:"heuristic"`
+	Unresolved      int     `json:"unresolved"`
+	ResolvedRatio   float64 `json:"resolved_ratio"`
 }
 
-const defaultTraceDepth = 5
+const (
+	defaultTraceDepth    = 5
+	resolvedExactMeaning = "exact edges only"
+)
 
 // normalizeCallTraceDirection maps the tool's documented direction values
 // (forward/reverse/callees/callers) to the canonical values expected by
@@ -434,6 +439,7 @@ func handleCallTrace(ctx context.Context, input CallTraceInput, deps analyze.Dep
 					TotalNodes:            output.Stats.TotalNodes,
 					MaxDepth:              output.Stats.MaxDepth,
 					Resolved:              output.Stats.Resolved,
+					ResolvedMeaning:       resolvedExactMeaning,
 					Heuristic:             output.Stats.Heuristic,
 					Unresolved:            output.Stats.Unresolved,
 					ResolvedRatio:         output.Stats.ResolvedRatio,
@@ -461,6 +467,7 @@ func handleCallTrace(ctx context.Context, input CallTraceInput, deps analyze.Dep
 					TotalNodes:            output.Stats.TotalNodes,
 					MaxDepth:              output.Stats.MaxDepth,
 					Resolved:              output.Stats.Resolved,
+					ResolvedMeaning:       resolvedExactMeaning,
 					Heuristic:             output.Stats.Heuristic,
 					Unresolved:            output.Stats.Unresolved,
 					ResolvedRatio:         output.Stats.ResolvedRatio,
@@ -547,12 +554,13 @@ func buildCallTraceOutput(ctx context.Context, symbol, direction string, result 
 		Direction: direction,
 		CallTree:  result.Tree,
 		Stats: traceStats{
-			TotalNodes:    result.TotalNodes,
-			MaxDepth:      result.MaxDepth,
-			Resolved:      result.Resolved,
-			Heuristic:     result.Heuristic,
-			Unresolved:    result.Unresolved,
-			ResolvedRatio: ratio,
+			TotalNodes:      result.TotalNodes,
+			MaxDepth:        result.MaxDepth,
+			Resolved:        result.Resolved,
+			ResolvedMeaning: resolvedExactMeaning,
+			Heuristic:       result.Heuristic,
+			Unresolved:      result.Unresolved,
+			ResolvedRatio:   ratio,
 		},
 		Tier:      result.Tier,
 		Warm:      result.Warm,

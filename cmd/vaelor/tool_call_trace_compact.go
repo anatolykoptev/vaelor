@@ -45,21 +45,22 @@ type compactTraceNode struct {
 }
 
 type compactTraceDoc struct {
-	Compact       bool               `json:"compact"`
-	Symbol        string             `json:"symbol"`
-	Direction     string             `json:"direction"`
-	Tier          string             `json:"tier,omitempty"`
-	TotalNodes    int                `json:"total_nodes"`
-	MaxDepth      int                `json:"max_depth,omitempty"`
-	Resolved      int                `json:"resolved,omitempty"`
-	Heuristic     int                `json:"heuristic,omitempty"`
-	Unresolved    int                `json:"unresolved,omitempty"`
-	ResolvedRatio float64            `json:"resolved_ratio,omitempty"`
-	Production    int                `json:"production_caller_count,omitempty"`
-	Warming       string             `json:"warming,omitempty"`
-	Elided        int                `json:"elided,omitempty"`
-	Files         []string           `json:"files,omitempty"`
-	Tree          []compactTraceNode `json:"call_tree,omitempty"`
+	Compact         bool               `json:"compact"`
+	Symbol          string             `json:"symbol"`
+	Direction       string             `json:"direction"`
+	Tier            string             `json:"tier,omitempty"`
+	TotalNodes      int                `json:"total_nodes"`
+	MaxDepth        int                `json:"max_depth,omitempty"`
+	Resolved        int                `json:"resolved,omitempty"`
+	ResolvedMeaning string             `json:"resolved_meaning,omitempty"`
+	Heuristic       int                `json:"heuristic,omitempty"`
+	Unresolved      int                `json:"unresolved,omitempty"`
+	ResolvedRatio   float64            `json:"resolved_ratio,omitempty"`
+	Production      int                `json:"production_caller_count,omitempty"`
+	Warming         string             `json:"warming,omitempty"`
+	Elided          int                `json:"elided,omitempty"`
+	Files           []string           `json:"files,omitempty"`
+	Tree            []compactTraceNode `json:"call_tree,omitempty"`
 }
 
 // compactTraceCounts is the counts rung: totals below the root plus the
@@ -144,7 +145,7 @@ func renderCallTraceCompact(output callTraceOutput, root string, mappings []anal
 		doc := compactTraceDoc{
 			Compact: true, Symbol: output.Symbol, Direction: output.Direction, Tier: output.Tier,
 			TotalNodes: output.Stats.TotalNodes, MaxDepth: output.Stats.MaxDepth,
-			Resolved: output.Stats.Resolved, Heuristic: output.Stats.Heuristic,
+			Resolved: output.Stats.Resolved, ResolvedMeaning: resolvedExactMeaning, Heuristic: output.Stats.Heuristic,
 			Unresolved: output.Stats.Unresolved, ResolvedRatio: output.Stats.ResolvedRatio,
 			Production: output.ProductionCallerCount, Warming: warming, Elided: elided,
 		}

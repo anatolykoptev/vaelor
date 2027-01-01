@@ -350,6 +350,39 @@ func (g *goResolver) resolveQualified(cs *parser.CallSite, scope *goFileScope) c
 	return callResolution{}
 }
 
+// importsSymbolPackage reports whether the calling file's header imports the
+// package containing sym. Package functions must be reachable under the call's
+// qualifier; methods may be reached through an imported type/value, so any
+// non-blank import of their package is boundary evidence (the edge keeps its
+// own heuristic flag when the receiver type is unknown).
+func (g *goResolver) importsSymbolPackage(cs *parser.CallSite, sym *parser.Symbol) bool {
+	scope := g.scope(cs.File)
+	if scope == nil {
+		return false
+	}
+	dir := filepath.Dir(sym.File)
+	if sym.Kind == parser.KindFunction {
+		if cs.Receiver != "" {
+			return g.importNameScore(scope, sym, cs.Receiver) > 0
+		}
+		for _, imp := range scope.imports {
+			if imp.alias == goDotImport && dirImportSuffixLen(dir, imp.path) > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	for _, imp := range scope.imports {
+		if imp.alias == goBlankImport {
+			continue
+		}
+		if dirImportSuffixLen(dir, imp.path) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // importNameScore returns the longest import-path suffix by which scope
 // imports sym's package under the name q: the spec's alias, else the package's
 // declared name. Zero means no import names it.
