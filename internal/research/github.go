@@ -129,7 +129,7 @@ type Citation struct {
 type githubTarget struct {
 	repo, pin string
 	public    *forge.RepoMeta
-	matched   []string // files that code search matched
+	matched   []string // files of a private repository that code search matched
 }
 
 func (q *GitHubQuery) validate() ([]githubTarget, error) {
@@ -198,22 +198,34 @@ func GitHubReuse(ctx context.Context, local Input, public GitHubQuery, client gi
 	external, cancel := context.WithTimeout(ctx, githubTimeout)
 	defer cancel()
 	var modelWarning string
-	if len(targets) == 0 {
+	var added []string
+	plain := plainText(public.Query)
+	discovery := len(targets) == 0
+	if discovery {
 		suggested := askPhrases(external, public.Phrases, public.Query)
 		public.Query = taskVocabulary(public.Query)
-		var phrases []string
-		targets, phrases, modelWarning = out.discover(external, public, client, suggested)
+		targets, added, modelWarning = out.discover(external, public, client, suggested)
 		// Source code is written in Latin script. A description without any
 		// cannot rank examples, so rank them by the model phrases instead.
-		if len(phrases) > 0 && !strings.ContainsFunc(public.Query, func(r rune) bool { return unicode.Is(unicode.Latin, r) }) {
-			public.Query = strings.Join(phrases, " ")
+		if len(added) > 0 && !strings.ContainsFunc(public.Query, func(r rune) bool { return unicode.Is(unicode.Latin, r) }) {
+			public.Query = strings.Join(added, " ")
 		}
 	}
+	var opened []openedProject
 	for _, t := range targets {
 		if external.Err() != nil {
 			break
 		}
-		scan, examples := inspectProject(external, client, t, public)
+		opened = append(opened, openProject(external, client, t))
+	}
+	if access, ok := client.(researchClient); ok && plain && public.Path == "" {
+		out.searchPublicCode(external, public, added, discovery, access, opened)
+	}
+	for _, p := range opened {
+		if p.ok && external.Err() != nil {
+			break
+		}
+		scan, examples := p.inspect(external, client, public)
 		out.Projects = append(out.Projects, scan)
 		out.Examples = append(out.Examples, examples...)
 	}

@@ -108,8 +108,10 @@ func TestResearchCodeSearchNeedsAListedOwner(t *testing.T) {
 	} {
 		f := &fakeGitHub{code: []fakeCodeHit{{repo: "mine/deep", path: "zz.go"}}}
 		_, out := f.research(t, env)
-		if got := f.codeSearches(); len(got) != 0 || strings.Contains(out, "mine/deep") {
-			t.Errorf("%v: code searches %q: %s", env, got, out)
+		// A shared token searches the public candidates and nothing private.
+		private := slices.ContainsFunc(f.codeSearches(), func(q string) bool { return !strings.HasSuffix(q, " repo:open/lib") })
+		if private || strings.Contains(out, "mine/deep") {
+			t.Errorf("%v: code searches %q: %s", env, f.codeSearches(), out)
 		}
 		_, out = f.research(t, env, "--github-query", "@other/secret event relay")
 		if strings.Contains(out, notSearched) {
@@ -290,4 +292,73 @@ func TestResearchOwnerGroupsAreSearchedAtTheSameTime(t *testing.T) {
 		}
 		assert.Equal(t, first, out, "the report depends on the order of the answers")
 	}
+}
+
+func publicExample(r research.GitHubReport, repo string) string {
+	for _, e := range r.Examples {
+		if e.Repo == repo {
+			return e.Implementation.URL
+		}
+	}
+	return ""
+}
+
+// The path ranking reads six other files of open/deep. The one with the code is
+// found only by code search, and is read on top of those six.
+func TestResearchCodeSearchReadsAMatchedPublicFile(t *testing.T) {
+	f := &fakeGitHub{code: []fakeCodeHit{{repo: "open/deep", path: "zz.go", public: true}}}
+	named := []string{"--github-repo", "open/deep"}
+	r, out := f.research(t, map[string]string{"RESEARCH_GITHUB_TOKEN": sharedToken}, named...)
+	assert.Contains(t, publicExample(r, "open/deep"), "/blob/"+sampleSHA+"/zz.go", out)
+	assert.Equal(t, 7, projectByName(r, "open/deep").Files, out)
+	assert.True(t, f.requested("/event/relay0.go"), "the path ranking lost its choice")
+	assert.Equal(t, []string{"event relay repo:open/deep"}, f.codeSearches())
+	assert.Equal(t, f.codeSearches(), r.Queries)
+	f.authorization(t, func(req *http.Request) string {
+		if req.URL.Host == "api.github.com" {
+			return sharedToken
+		}
+		return ""
+	})
+
+	// Without a token the selection is as before.
+	r, out = f.research(t, nil, named...)
+	assert.Empty(t, f.codeSearches())
+	assert.Equal(t, 6, projectByName(r, "open/deep").Files, out)
+	assert.Empty(t, r.Examples, out)
+	// Search syntax is never sent with a token.
+	f.research(t, map[string]string{"RESEARCH_GITHUB_TOKEN": sharedToken}, append(named, "--github-query", "@other/secret relay")...)
+	assert.Empty(t, f.codeSearches())
+}
+
+func TestResearchCodeSearchNamesPublicRepositoriesOnly(t *testing.T) {
+	f := &fakeGitHub{code: []fakeCodeHit{{repo: "mine/deep", path: "zz.go"}, {repo: "other/secret", path: "relay.go", public: true}}}
+	env := map[string]string{"RESEARCH_GITHUB_TOKEN": sharedToken, "RESEARCH_GITHUB_PRIVATE_OWNERS": "mine"}
+	_, out := f.research(t, env, "--github-repo", "open/lib", "--github-repo", "mine/secret", "--github-repo", "other/secret")
+	assert.Equal(t, []string{"event relay repo:open/lib"}, f.codeSearches(), out)
+	assert.False(t, f.requested("other/secret/contents"), out)
+	assert.False(t, f.requested("mine/deep"), out)
+}
+
+func TestResearchPublicCodeSearchFailureKeepsThePathChoice(t *testing.T) {
+	f := &fakeGitHub{codeStatus: http.StatusForbidden}
+	r, out := f.research(t, map[string]string{"RESEARCH_GITHUB_TOKEN": sharedToken}, "--github-repo", "open/deep")
+	assert.Equal(t, 6, projectByName(r, "open/deep").Files, out)
+	assert.Contains(t, r.Warnings, "code search: GitHub rate or access limit")
+}
+
+// An open search sends the description and the first model phrase. A token
+// that also serves private owners has only one search left for the public.
+func TestResearchOpenSearchLooksInsidePublicCandidates(t *testing.T) {
+	f := &fakeGitHub{phrases: `["message bus", "pubsub"]`}
+	env := map[string]string{
+		"RESEARCH_GITHUB_TOKEN": sharedToken,
+		"RESEARCH_LLM_BASE":     "http://model.invalid/v1", "RESEARCH_LLM_MODEL": "m",
+	}
+	r, out := f.research(t, env)
+	assert.ElementsMatch(t, []string{"event relay repo:open/lib", "message bus repo:open/lib"}, f.codeSearches(), out)
+	assert.Contains(t, r.ModelQueries, "message bus repo:open/lib")
+	env["RESEARCH_GITHUB_PRIVATE_OWNERS"] = "mine"
+	f.research(t, env)
+	assert.ElementsMatch(t, []string{"event relay repo:open/lib", "event relay user:mine", "message bus user:mine"}, f.codeSearches())
 }

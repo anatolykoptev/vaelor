@@ -55,10 +55,10 @@ type fakeCodeHit struct {
 
 // deepRepos have many files with telling names and one, zz.go, that only code
 // search points at. Their names say nothing about the question.
-var deepRepos = map[string]bool{"mine/deep": true, "mine/model": true}
+var deepRepos = map[string]bool{"mine/deep": true, "mine/model": true, "open/deep": true}
 
 var fakeRepos = map[string]bool{ // name to private
-	"open/lib": false, "mine/secret": true, "team/secret": true, "other/secret": true,
+	"open/lib": false, "open/deep": false, "mine/secret": true, "team/secret": true, "other/secret": true,
 	"mine/deep": true, "mine/model": true, "mine/opened": false,
 }
 
@@ -140,6 +140,9 @@ func (f *fakeGitHub) RoundTrip(req *http.Request) (*http.Response, error) {
 		file := strings.Join(segments[:2], "/")
 		if fakeRepos[file] {
 			return reply(http.StatusNotFound, "404: Not Found")
+		}
+		if deepRepos[file] && !strings.HasSuffix(path, "/zz.go") {
+			return reply(http.StatusOK, "package lib\nfunc Unrelated() {}\n")
 		}
 		return reply(http.StatusOK, source(file))
 	}

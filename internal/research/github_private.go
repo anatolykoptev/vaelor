@@ -22,6 +22,8 @@ type researchClient interface {
 	PrivateOwnerGroups() [][]string
 	SearchPrivateRepos(ctx context.Context, query string, group int) (forge.RepoSearchPage, error)
 	SearchPrivateCode(ctx context.Context, query string, group int) ([]forge.CodeHit, bool, error)
+	SharedCodeSearch() (ok, alsoPrivate bool)
+	SearchPublicCode(ctx context.Context, query string) ([]forge.CodeHit, bool, error)
 	ResearchNotes() []string
 }
 

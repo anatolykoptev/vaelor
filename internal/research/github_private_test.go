@@ -91,6 +91,11 @@ func (hangingSource) Authenticated() bool            { return true }
 func (hangingSource) MayReadPrivate(string) bool     { return true }
 func (hangingSource) PrivateOwnerGroups() [][]string { return [][]string{{"mine"}, {"team"}} }
 func (hangingSource) ResearchNotes() []string        { return nil }
+func (hangingSource) SharedCodeSearch() (bool, bool) { return false, false }
+
+func (hangingSource) SearchPublicCode(context.Context, string) ([]forge.CodeHit, bool, error) {
+	return nil, false, nil
+}
 
 func (s hangingSource) SearchPrivateCode(ctx context.Context, _ string, _ int) ([]forge.CodeHit, bool, error) {
 	s.searches.Add(1)
