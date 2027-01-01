@@ -37,6 +37,7 @@ type bfsItem struct {
 func traverseCallers(target *parser.Symbol, callerIndex map[*parser.Symbol][]callgraph.CallEdge,
 	communityMap map[*parser.Symbol]int, maxDepth int, result *Result) map[string]bool {
 	visited := map[*parser.Symbol]bool{target: true}
+	referenceSeen := make(map[*parser.Symbol]bool)
 	queue := []bfsItem{{target, 0}}
 	pkgSet := make(map[string]bool)
 
@@ -57,18 +58,24 @@ func traverseCallers(target *parser.Symbol, callerIndex map[*parser.Symbol][]cal
 
 		for _, edge := range callerIndex[item.sym] {
 			caller := edge.Caller
-			if caller == nil || visited[caller] || (edge.IsArgRef && trueCallers[caller]) {
+			if caller == nil {
 				continue
 			}
-			visited[caller] = true
 
 			distance := item.depth + 1
 			affected := makeAffected(caller, distance, communityMap, edge.Line)
 
-			if edge.IsArgRef && !trueCallers[caller] {
-				result.ReferenceCallers = append(result.ReferenceCallers, affected)
+			if edge.IsArgRef {
+				if !trueCallers[caller] && !referenceSeen[caller] {
+					referenceSeen[caller] = true
+					result.ReferenceCallers = append(result.ReferenceCallers, affected)
+				}
 				continue
 			}
+			if visited[caller] {
+				continue
+			}
+			visited[caller] = true
 			pkgSet[affected.Package] = true
 			if distance == 1 {
 				result.DirectCallers = append(result.DirectCallers, affected)
