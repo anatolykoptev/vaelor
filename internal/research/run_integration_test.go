@@ -1574,6 +1574,105 @@ func TestGitHubReuseIndependentOperations(t *testing.T) {
 	}
 }
 
+func TestGitHubReuseNestedFunctionExampleIdentity(t *testing.T) {
+	t.Parallel()
+	client := &sourceFixture{files: map[string]string{
+		"worker.js": "export async function sendAll(records) {\n" +
+			" const buildAndSend = async (record) => {\n" +
+			"  return transmit(record)\n" +
+			" }\n" +
+			" for (const record of records) {\n" +
+			"  await buildAndSend(record)\n" +
+			" }\n" +
+			"}\n" +
+			"function transmit(record) { return record }\n",
+	}}
+	q := GitHubQuery{Query: "build and send records", Symbol: "buildAndSend", Repos: []string{"demo/work"}}
+	r, err := GitHubReuse(t.Context(), Input{}, q, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Examples) == 0 {
+		t.Fatalf("the nested function is missing: %+v", r.Projects)
+	}
+	nested := false
+	for _, x := range r.Examples {
+		if x.Implementation.Symbol != "buildAndSend" {
+			continue
+		}
+		if strings.Contains(x.Signature, "sendAll") || strings.Contains(x.Implementation.URL, "#L1-") {
+			t.Fatalf("nested function name carries the enclosing signature or range: %+v", x)
+		}
+		nested = nested || strings.Contains(x.Signature, "buildAndSend") && strings.Contains(x.Implementation.URL, "#L2-")
+	}
+	if !nested {
+		t.Fatalf("missing the nested function's own signature and range: %+v", r.Examples)
+	}
+}
+
+func TestGitHubReuseComplementaryMatchesSurviveTheScoreCutoff(t *testing.T) {
+	t.Parallel()
+	client := &sourceFixture{files: map[string]string{
+		"multipart/writer.go": "package parts\n" +
+			"type MultipartWriter struct{ out io.Writer }\n" +
+			"// NewMultipartWriter returns a multipart writer.\n" +
+			"func NewMultipartWriter(out io.Writer) *MultipartWriter {\n" +
+			" return &MultipartWriter{out: out}\n}\n",
+		"multipart/transfer.go": "package parts\n" +
+			"type multipartBody struct{ parts []string }\n" +
+			"func (m *multipartBody) writeBodyTo(out io.Writer) { copyParts(out, m.parts) }\n" +
+			"func copyParts(out io.Writer, parts []string) {}\n",
+		"mail/writer.go": "package mailer\n" +
+			"type Writer struct{}\n" +
+			"type AttachmentHeader struct{}\n" +
+			"func prepareAttachment(h AttachmentHeader) {}\n" +
+			"// CreateAttachment prepares one attachment part.\n" +
+			"func (w *Writer) CreateAttachment(h AttachmentHeader) io.WriteCloser {\n" +
+			" prepareAttachment(h)\n return nil\n}\n",
+	}}
+	q := GitHubQuery{Query: "multipart mixed attachment writer", Repos: []string{"demo/mail"}}
+	r, err := GitHubReuse(t.Context(), Input{}, q, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var symbols []string
+	for _, x := range r.Examples {
+		symbols = append(symbols, x.Implementation.Symbol)
+	}
+	if !slices.Contains(symbols, "Writer.CreateAttachment") {
+		t.Fatalf("the fitting attachment writer is missing: %v (%+v)", symbols, r.Projects)
+	}
+	if slices.Contains(symbols, "multipartBody.writeBodyTo") {
+		t.Fatalf("a generic multipart helper was offered as the attachment writer: %v", symbols)
+	}
+
+	helpers := &sourceFixture{files: map[string]string{
+		"multipart/writer.go": client.files["multipart/writer.go"],
+		"multipart/helpers.go": "package parts\n" +
+			"type multipartBody struct{ parts []string }\n" +
+			"func (m *multipartBody) writeBodyTo(out io.Writer) { copyParts(out, m.parts) }\n" +
+			"func (m *multipartBody) copyPartsTo(out io.Writer) { copyParts(out, m.parts) }\n" +
+			"func (m *multipartBody) flushPartsTo(out io.Writer) { copyParts(out, m.parts) }\n" +
+			"func copyParts(out io.Writer, parts []string) {}\n",
+	}}
+	generic, err := GitHubReuse(t.Context(), Input{}, q, helpers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	symbols = symbols[:0]
+	for _, x := range generic.Examples {
+		symbols = append(symbols, x.Implementation.Symbol)
+	}
+	if !slices.Contains(symbols, "NewMultipartWriter") {
+		t.Fatalf("the strong multipart constructor is missing from the control fixture: %v", symbols)
+	}
+	for _, weak := range []string{"multipartBody.writeBodyTo", "multipartBody.copyPartsTo", "multipartBody.flushPartsTo"} {
+		if slices.Contains(symbols, weak) {
+			t.Fatalf("a weak generic multipart helper was offered: %v", symbols)
+		}
+	}
+}
+
 func TestGitHubReuseRanksBeforeCap(t *testing.T) {
 	t.Parallel()
 	var code strings.Builder

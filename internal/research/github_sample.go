@@ -156,15 +156,24 @@ func (p *ProjectScan) scanTree(ctx context.Context, client githubSource, tree fo
 	switch {
 	case len(examples) != 0:
 	case ctx.Err() != nil:
-		p.Issue = fmt.Sprintf("time budget ended: not found in %d of %d eligible files", p.Files, p.Eligible)
+		p.Issue = "time budget ended: " + missCount(p.Files, p.Eligible)
 	case p.Issue == "":
 		// A miss says only how much was read.
-		p.Issue = fmt.Sprintf("not found in %d of %d eligible files", p.Files, p.Eligible)
+		p.Issue = missCount(p.Files, p.Eligible)
 		if len(sources) == 0 {
 			p.Issue = "no eligible source files in scope"
 		}
+	default:
+		p.Issue += "; " + missCount(p.Files, p.Eligible)
 	}
 	return examples
+}
+
+func missCount(files, eligible int) string {
+	if files == 0 && eligible == 0 {
+		return "no files were read"
+	}
+	return fmt.Sprintf("not found in %d of %d eligible files", files, eligible)
 }
 
 // Keep the strongest literal paths first. When they repeat the same
@@ -372,9 +381,9 @@ func (p *ProjectScan) readSample(ctx context.Context, c githubSource, paths []so
 	}
 	_ = group.Wait()
 	for i, b := range bodies {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil && (b.err != nil || b.text == "") {
 			p.Truncated = true
-			break
+			continue
 		}
 		name := paths[i].name
 		if b.err != nil || b.text == "" || len(b.text) > sampleFileBytes || !utf8.ValidString(b.text) || strings.IndexByte(b.text, 0) >= 0 {
@@ -387,7 +396,7 @@ func (p *ProjectScan) readSample(ctx context.Context, c githubSource, paths []so
 			}
 			continue
 		}
-		parsed, calls, err := parser.ParseFileWithCalls(name, []byte(b.text), parser.ParseOpts{Ctx: ctx, IncludeBody: true})
+		parsed, calls, err := parser.ParseFileWithCalls(name, []byte(b.text), parser.ParseOpts{Ctx: context.WithoutCancel(ctx), IncludeBody: true})
 		if err != nil || parsed == nil || parsed.Error != nil {
 			p.Failed++
 			p.Issue = "incomplete parse"

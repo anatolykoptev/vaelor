@@ -55,6 +55,8 @@ type researchAccess struct {
 
 type researchTokenKey struct{}
 
+type researchSharedTokenKey struct{}
+
 // NewResearchGitHub is the public source reader with the optional research
 // credentials. Without any it is exactly NewPublicGitHub. It never uses the
 // server's own token or app.
@@ -120,8 +122,15 @@ func (rt *researchRoundTripper) RoundTrip(req *http.Request) (*http.Response, er
 // An owner's token serves that owner's repositories and its own search.
 // Everything else uses the shared token.
 func (a *researchAccess) tokenFor(req *http.Request) string {
+	sharedOnly, _ := req.Context().Value(researchSharedTokenKey{}).(bool)
 	if token, ok := req.Context().Value(researchTokenKey{}).(string); ok {
+		if sharedOnly && token != "" {
+			return a.token
+		}
 		return token
+	}
+	if sharedOnly {
+		return a.token
 	}
 	if _, rest, ok := strings.Cut(req.URL.Path, "/repos/"); ok {
 		owner, _, _ := strings.Cut(rest, "/")
@@ -135,6 +144,12 @@ func (a *researchAccess) tokenFor(req *http.Request) string {
 // WithoutResearchToken makes the requests under ctx anonymous.
 func WithoutResearchToken(ctx context.Context) context.Context {
 	return context.WithValue(ctx, researchTokenKey{}, "")
+}
+
+// WithoutPrivateResearchTokens makes the requests under ctx use only the
+// shared research token, never a token assigned to one owner.
+func WithoutPrivateResearchTokens(ctx context.Context) context.Context {
+	return context.WithValue(ctx, researchSharedTokenKey{}, true)
 }
 
 // Authenticated reports whether research requests may carry a token.
