@@ -4,15 +4,17 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
 	"github.com/anatolykoptev/vaelor/internal/parser"
 )
 
-// deadMethods runs the real parse and call graph over a Python fixture and
-// returns "Class.method" -> confidence for every dead method.
-func deadMethods(t *testing.T, files map[string]string) map[string]string {
+// analyzePythonDead runs the real parse and call graph over a Python fixture
+// and returns the dead-symbol list, keeping same-named classes in different
+// files distinct for tests that need file evidence.
+func analyzePythonDead(t *testing.T, files map[string]string) []DeadSymbol {
 	t.Helper()
 	root := t.TempDir()
 	for name, src := range files {
@@ -24,8 +26,15 @@ func deadMethods(t *testing.T, files map[string]string) map[string]string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return Analyze(cg, RepoOptions(t.Context(), cg, root, "python", nil)).DeadSymbols
+}
+
+// deadMethods runs the real parse and call graph over a Python fixture and
+// returns "Class.method" -> confidence for every dead method.
+func deadMethods(t *testing.T, files map[string]string) map[string]string {
+	t.Helper()
 	out := map[string]string{}
-	for _, d := range Analyze(cg, RepoOptions(t.Context(), cg, root, "python", nil)).DeadSymbols {
+	for _, d := range analyzePythonDead(t, files) {
 		out[d.receiver+"."+d.Name] = d.Confidence
 	}
 	return out
@@ -186,7 +195,12 @@ func TestPythonAmbiguousBaseLowersConfidence(t *testing.T) {
 		"one.py": "class Base:\n    def _helper(self):\n        pass\n",
 		"two.py": "class Base:\n    def _helper(self):\n        pass\n",
 		"child.py": `
-from one import Base
+import os
+import one
+import two
+
+# Either module may provide Base at runtime, so the static base stays ambiguous.
+Base = two.Base if os.environ.get("USE_TWO") else one.Base
 
 class Child(Base):
     def run(self):
@@ -202,6 +216,34 @@ class Other:
 	}
 	if got["Other._helper"] != ConfidenceMedium {
 		t.Errorf("unrelated class: %v, want Other._helper at %q", got, ConfidenceMedium)
+	}
+}
+
+// Import evidence decides between same-named base classes in dead-code
+// dispatch just as it does for super() resolution.
+func TestPythonImportedBaseDispatchUsesImportedClass(t *testing.T) {
+	dead := analyzePythonDead(t, map[string]string{
+		"one.py": "class Base:\n    def _helper(self):\n        pass\n",
+		"two.py": "class Base:\n    def _helper(self):\n        pass\n",
+		"child.py": `
+from two import Base
+
+class Child(Base):
+    def run(self):
+        self._helper()
+`,
+	})
+	var matches []DeadSymbol
+	for _, d := range dead {
+		if d.receiver == "Base" && d.Name == "_helper" {
+			matches = append(matches, d)
+		}
+	}
+	if len(matches) != 1 || !strings.HasSuffix(filepath.ToSlash(matches[0].File), "/one.py") {
+		t.Fatalf("dead Base._helper matches = %+v, want only the unimported one.py class", matches)
+	}
+	if matches[0].Confidence != ConfidenceMedium {
+		t.Errorf("unimported namesake confidence = %q, want %q", matches[0].Confidence, ConfidenceMedium)
 	}
 }
 

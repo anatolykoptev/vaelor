@@ -52,6 +52,19 @@ func requireRound2Edge(t *testing.T, cg *CallGraph, callerReceiver, callerName, 
 	return CallEdge{}
 }
 
+func requireNoRound2Callee(t *testing.T, cg *CallGraph, callerReceiver, callerName, calleeName string) {
+	t.Helper()
+	edges := round2Edges(cg, callerReceiver, callerName, calleeName)
+	if len(edges) == 0 {
+		t.Fatalf("missing call site %s.%s -> %s", callerReceiver, callerName, calleeName)
+	}
+	for _, edge := range edges {
+		if edge.Callee != nil {
+			t.Fatalf("%s.%s -> %s bound to %s:%s (all matching edges: %+v)", callerReceiver, callerName, calleeName, edge.Callee.File, edge.Callee.Receiver, edges)
+		}
+	}
+}
+
 func TestBuildCallGraph_Issue971PythonImportedClassMethod(t *testing.T) {
 	t.Run("duplicate_method_name", func(t *testing.T) {
 		cg := buildRound2RepoGraph(t, map[string]string{
@@ -151,6 +164,42 @@ func TestBuildCallGraph_Issue971PythonSuperResolvesBase(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("external_dotted_base_ignores_local_namesake", func(t *testing.T) {
+		cg := buildRound2RepoGraph(t, map[string]string{
+			"app.py": "from django.db import models\n\nclass Model:\n    def save(self):\n        pass\n\nclass User(models.Model):\n    def save(self):\n        super().save()\n",
+		})
+		requireNoRound2Callee(t, cg, "User", "save", "save")
+	})
+
+	t.Run("multiline_base_list", func(t *testing.T) {
+		cg := buildRound2RepoGraph(t, map[string]string{
+			"a.py": "class Base:\n    def setup(self):\n        pass\n\nclass C(\n    Base,\n):\n    def setup(self):\n        super().setup()\n",
+		})
+		edge := requireRound2Edge(t, cg, "C", "setup", "setup", "/a.py", "Base")
+		if edge.Heuristic {
+			t.Error("multiline same-file base super() edge must be exact")
+		}
+	})
+
+	t.Run("stdlib_dotted_base_never_binds_self", func(t *testing.T) {
+		cg := buildRound2RepoGraph(t, map[string]string{
+			"worker.py": "import threading\n\nclass Thread(threading.Thread):\n    def run(self):\n        super().run()\n",
+		})
+		requireNoRound2Callee(t, cg, "Thread", "run", "run")
+	})
+
+	t.Run("imported_duplicate_base", func(t *testing.T) {
+		cg := buildRound2RepoGraph(t, map[string]string{
+			"a.py":   "class Base:\n    def setup(self):\n        pass\n",
+			"b.py":   "class Base:\n    def setup(self):\n        pass\n",
+			"app.py": "from b import Base\n\nclass Child(Base):\n    def setup(self):\n        super().setup()\n",
+		})
+		edge := requireRound2Edge(t, cg, "Child", "setup", "setup", "/b.py", "Base")
+		if edge.Heuristic {
+			t.Error("import-selected base super() edge must be exact")
+		}
+	})
 }
 
 func TestBuildCallGraph_Issue971ProductionMayImportTestHelpers(t *testing.T) {
@@ -214,6 +263,32 @@ func TestBuildCallGraph_Issue971TypeScriptNamespaceImports(t *testing.T) {
 		edge := requireRound2Edge(t, cg, "", "main", "parse", "/codec.ts", "")
 		if edge.Heuristic {
 			t.Error("namespace import evidence must beat the builtin-name filter")
+		}
+	})
+}
+
+func TestBuildCallGraph_Issue971TypeScriptImportBeatsSameDirectoryNamesake(t *testing.T) {
+	t.Run("namespace_import", func(t *testing.T) {
+		cg := buildRound2RepoGraph(t, map[string]string{
+			"lib/dates.ts": "export function formatDate() {}\n",
+			"app/dates.ts": "export function formatDate() {}\n",
+			"app/main.ts":  "import * as dates from '../lib/dates';\nexport function main() { dates.formatDate(); }\n",
+		})
+		edge := requireRound2Edge(t, cg, "", "main", "formatDate", "/lib/dates.ts", "")
+		if edge.Heuristic {
+			t.Error("namespace import across directories must be exact")
+		}
+	})
+
+	t.Run("named_import", func(t *testing.T) {
+		cg := buildRound2RepoGraph(t, map[string]string{
+			"lib/dates.ts": "export function formatDate() {}\n",
+			"app/dates.ts": "export function formatDate() {}\n",
+			"app/main.ts":  "import { formatDate } from '../lib/dates';\nexport function main() { formatDate(); }\n",
+		})
+		edge := requireRound2Edge(t, cg, "", "main", "formatDate", "/lib/dates.ts", "")
+		if edge.Heuristic {
+			t.Error("named import across directories must be exact")
 		}
 	})
 }

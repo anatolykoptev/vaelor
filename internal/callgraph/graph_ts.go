@@ -21,19 +21,36 @@ type tsResolver struct{}
 
 func newTSResolver() *tsResolver { return &tsResolver{} }
 
+// resolveImport resolves a call whose binding comes from an ES import before
+// the proximity tiers run. done is true whenever such evidence exists, even
+// when no repository symbol matches: the import still excludes a same-directory
+// namesake, so the typeless answer is no edge rather than a wrong edge.
+func (t *tsResolver) resolveImport(cs *parser.CallSite, byName map[string][]*parser.Symbol) (resolution callResolution, done bool) {
+	module := ""
+	if cs.ReceiverModule != "" {
+		module = cs.ReceiverModule
+	} else if cs.Receiver == "" {
+		var ok bool
+		module, ok = cs.ImportNames[cs.Name]
+		if !ok {
+			return callResolution{}, false
+		}
+	} else {
+		return callResolution{}, false
+	}
+	for _, sym := range byName[cs.Name] {
+		if sym.Kind == parser.KindFunction && ecmaImportTargetsFile(cs.File, module, sym.File) {
+			return callResolution{sym: sym}, true
+		}
+	}
+	return callResolution{}, true
+}
+
 func isECMAScriptLanguage(lang string) bool {
 	return lang == langTypeScript || lang == langJavaScript
 }
 
 func (t *tsResolver) admit(cs *parser.CallSite, sym *parser.Symbol, byName map[string][]*parser.Symbol) (bool, bool) {
-	if cs.ReceiverModule != "" && sym.Kind == parser.KindFunction && ecmaImportTargetsFile(cs.File, cs.ReceiverModule, sym.File) {
-		return true, false
-	}
-	if cs.Receiver == "" && sym.Kind == parser.KindFunction {
-		if module, ok := cs.ImportNames[cs.Name]; ok && ecmaImportTargetsFile(cs.File, module, sym.File) {
-			return true, false
-		}
-	}
 	if !genericAdmit(cs, sym, byName) {
 		return false, false
 	}

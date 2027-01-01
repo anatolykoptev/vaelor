@@ -227,6 +227,25 @@ func TestBuildCallGraph_KeepUnresolvedArgRef_LegacyOptIn(t *testing.T) {
 	}
 }
 
+func TestBuildCallGraph_FieldAccessKeepsLocalArgRef(t *testing.T) {
+	symbols := []*parser.Symbol{
+		{Name: "main", Kind: parser.KindFunction, File: "/src/main.py", StartLine: 1, EndLine: 10, Language: "python"},
+	}
+	calls := []parser.CallSite{
+		{Name: "helper", File: "/src/main.py", Line: 5, IsArgRef: true, IsLocalRef: true},
+	}
+
+	legacy := BuildCallGraphWithOpts(symbols, calls, BuildOpts{IncludeFieldAccess: true})
+	if len(legacy.Edges) != 1 || legacy.Edges[0].CalleeName != "helper" || legacy.Edges[0].Callee != nil {
+		t.Fatalf("field_access must keep the unresolved local reference, got %+v", legacy.Edges)
+	}
+
+	strict := BuildCallGraphWithOpts(symbols, calls, BuildOpts{})
+	if len(strict.Edges) != 0 {
+		t.Fatalf("local reference without field_access must stay dropped, got %+v", strict.Edges)
+	}
+}
+
 func TestBuildCallGraph_FindCaller(t *testing.T) {
 	// outer spans lines 1-20, inner spans lines 5-8.
 	// A call at line 15 is inside outer but outside inner → caller should be outer.

@@ -17,60 +17,22 @@ type pyResolver struct {
 	// receiver that is also a repo module is not treated as the library.
 	repoModules map[string]bool
 	byFile      map[string][]*parser.Symbol
-	// classBases maps file\x00class to the direct base names parsed from the
-	// class signature. classFiles records which files declare each class name;
-	// methods carry only the class name, so a definition file is needed before
-	// inherited methods can be attributed without cross-file name merging.
-	classBases map[string][]string
-	classFiles map[string][]string
+	hierarchy   PythonHierarchy
 }
 
-func newPyResolver(byFile map[string][]*parser.Symbol) *pyResolver {
+func newPyResolver(byFile map[string][]*parser.Symbol, symbols []*parser.Symbol, rels []parser.TypeRelationship) *pyResolver {
 	mods := make(map[string]bool)
 	p := &pyResolver{
 		repoModules: mods,
 		byFile:      byFile,
-		classBases:  make(map[string][]string),
-		classFiles:  make(map[string][]string),
+		hierarchy:   NewPythonHierarchy(symbols, rels, false),
 	}
-	for file, symbols := range byFile {
+	for file := range byFile {
 		if filepath.Ext(file) == ".py" {
 			mods[pyModuleName(file)] = true
 		}
-		for _, sym := range symbols {
-			if sym.Kind != parser.KindClass || sym.Language != langPython {
-				continue
-			}
-			p.classBases[pyClassKey(file, sym.Name)] = pythonClassBases(sym.Signature)
-			p.classFiles[sym.Name] = append(p.classFiles[sym.Name], file)
-		}
 	}
 	return p
-}
-
-func pyClassKey(file, name string) string { return file + "\x00" + name }
-
-// pythonClassBases parses the simple base names from a one-line class signature
-// (`class Child(Base, Mixin):`). Keyword-only class arguments are ignored.
-func pythonClassBases(signature string) []string {
-	open := strings.IndexByte(signature, '(')
-	if open < 0 {
-		return nil
-	}
-	close := strings.IndexByte(signature[open+1:], ')')
-	if close < 0 {
-		return nil
-	}
-	inside := signature[open+1 : open+1+close]
-	var out []string
-	for _, part := range strings.Split(inside, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" || strings.Contains(part, "=") {
-			continue
-		}
-		out = append(out, pyModuleTail(part))
-	}
-	return out
 }
 
 // pyModuleName is the module a Python file defines: its base name without the
@@ -112,9 +74,10 @@ func (p *pyResolver) external(cs *parser.CallSite) bool {
 // is heuristic. Bare Python names are module-scope: they bind in the same file
 // or through a from-import, never merely because another file uses the name.
 // `self.m()` / `cls.m()` target a method of the caller's own class exactly; a
-// unique inherited-looking method is heuristic. A module function needs module
-// plus import evidence. Any other receiver is unknown: only a repo-wide
-// unique, non-stdlib name may bind, and then only as a heuristic.
+// unique method elsewhere in the caller's dispatch hierarchy is heuristic. A
+// module function needs module plus import evidence. Any other receiver is
+// unknown: a repo-wide unique or same-file, non-stdlib method name may bind,
+// and then only as a heuristic.
 func (p *pyResolver) admit(cs *parser.CallSite, caller, sym *parser.Symbol, byName map[string][]*parser.Symbol) (bool, bool) {
 	if cs.Receiver == "" {
 		if sym.Kind != parser.KindFunction {
@@ -140,11 +103,17 @@ func (p *pyResolver) admit(cs *parser.CallSite, caller, sym *parser.Symbol, byNa
 		if caller != nil && caller.Receiver != "" && sym.File == caller.File && sym.Receiver == caller.Receiver {
 			return true, false
 		}
-		// An inherited method is a real possible target, but the typeless tier
-		// does not know the class hierarchy. Keep only the unambiguous one and
-		// report it as heuristic rather than certain.
-		if len(byName[cs.Name]) == 1 && !gocodescip.IsStdlibMethod(cs.Name) {
-			return true, true
+		// An inherited or overriding method is a real possible target only when
+		// the parser's class hierarchy puts its owner in the caller's dispatch
+		// closure. Keep only the unambiguous one and report it as heuristic.
+		if len(byName[cs.Name]) != 1 || gocodescip.IsStdlibMethod(cs.Name) || caller == nil || caller.Receiver == "" {
+			return false, false
+		}
+		owner := PythonClass{File: sym.File, Name: sym.Receiver}
+		for _, class := range p.hierarchy.DispatchClasses(PythonClass{File: caller.File, Name: caller.Receiver}) {
+			if class == owner {
+				return true, true
+			}
 		}
 		return false, false
 	}
@@ -158,10 +127,13 @@ func (p *pyResolver) admit(cs *parser.CallSite, caller, sym *parser.Symbol, byNa
 		return true, false
 	}
 
-	if sym.Kind != parser.KindMethod || len(byName[cs.Name]) != 1 || gocodescip.IsStdlibMethod(cs.Name) {
+	if sym.Kind != parser.KindMethod || gocodescip.IsStdlibMethod(cs.Name) {
 		return false, false
 	}
-	return true, true
+	if len(byName[cs.Name]) == 1 || sym.File == cs.File {
+		return true, true
+	}
+	return false, false
 }
 
 // importedClassBinds reports whether ReceiverModule names an imported class of
@@ -387,14 +359,17 @@ func isPythonSuperReceiver(receiver string) bool {
 }
 
 // resolveSuper resolves `super().method()` through the caller class's direct
-// bases. A single method found in the base graph is exact; competing inherited
-// implementations keep the first base in priority order but are heuristic.
-// The overriding method on the calling class is deliberately never considered.
+// bases in the parser's import-aware hierarchy. A single method found in the
+// base graph is exact; competing inherited implementations keep the first base
+// in priority order but are heuristic. The overriding method on the calling
+// class is deliberately never considered, even when a base name resolves back
+// to that class.
 func (p *pyResolver) resolveSuper(cs *parser.CallSite, caller *parser.Symbol, byName map[string][]*parser.Symbol) callResolution {
 	if caller == nil || caller.Receiver == "" {
 		return callResolution{}
 	}
-	bases := p.classBases[pyClassKey(caller.File, caller.Receiver)]
+	callerClass := PythonClass{File: caller.File, Name: caller.Receiver}
+	bases := p.hierarchy.parents[callerClass]
 	if len(bases) == 0 {
 		return callResolution{}
 	}
@@ -402,14 +377,10 @@ func (p *pyResolver) resolveSuper(cs *parser.CallSite, caller *parser.Symbol, by
 	var priority *parser.Symbol
 	all := make(map[*parser.Symbol]bool)
 	for _, base := range bases {
-		baseFile, ok := p.pythonClassFile(caller.File, base)
-		if !ok {
-			continue
-		}
 		if priority == nil {
-			priority = p.priorityBaseMethod(baseFile, base, cs.Name, byName, make(map[string]bool))
+			priority = p.priorityBaseMethod(base, cs.Name, byName, map[PythonClass]bool{callerClass: true})
 		}
-		p.collectBaseMethods(baseFile, base, cs.Name, byName, make(map[string]bool), all)
+		p.collectBaseMethods(base, cs.Name, byName, map[PythonClass]bool{callerClass: true}, all)
 	}
 	if priority == nil {
 		return callResolution{}
@@ -417,64 +388,42 @@ func (p *pyResolver) resolveSuper(cs *parser.CallSite, caller *parser.Symbol, by
 	return callResolution{sym: priority, heuristic: len(all) != 1}
 }
 
-func (p *pyResolver) pythonClassFile(nearFile, name string) (string, bool) {
-	files := p.classFiles[name]
-	if len(files) == 0 {
-		return "", false
-	}
-	for _, file := range files {
-		if file == nearFile {
-			return file, true
-		}
-	}
-	return files[0], len(files) == 1
-}
-
-func (p *pyResolver) directClassMethods(file, className, method string, byName map[string][]*parser.Symbol) []*parser.Symbol {
+func (p *pyResolver) directClassMethods(class PythonClass, method string, byName map[string][]*parser.Symbol) []*parser.Symbol {
 	var out []*parser.Symbol
 	for _, sym := range byName[method] {
-		if sym.Kind == parser.KindMethod && sym.Receiver == className && sym.File == file {
+		if sym.Kind == parser.KindMethod && sym.Receiver == class.Name && sym.File == class.File {
 			out = append(out, sym)
 		}
 	}
 	return out
 }
 
-func (p *pyResolver) priorityBaseMethod(file, className, method string, byName map[string][]*parser.Symbol, seen map[string]bool) *parser.Symbol {
-	key := pyClassKey(file, className)
-	if seen[key] {
+func (p *pyResolver) priorityBaseMethod(class PythonClass, method string, byName map[string][]*parser.Symbol, seen map[PythonClass]bool) *parser.Symbol {
+	if seen[class] {
 		return nil
 	}
-	seen[key] = true
-	if direct := p.directClassMethods(file, className, method, byName); len(direct) > 0 {
+	seen[class] = true
+	if direct := p.directClassMethods(class, method, byName); len(direct) > 0 {
 		return direct[0]
 	}
-	for _, base := range p.classBases[key] {
-		baseFile, ok := p.pythonClassFile(file, base)
-		if !ok {
-			continue
-		}
-		if found := p.priorityBaseMethod(baseFile, base, method, byName, seen); found != nil {
+	for _, base := range p.hierarchy.parents[class] {
+		if found := p.priorityBaseMethod(base, method, byName, seen); found != nil {
 			return found
 		}
 	}
 	return nil
 }
 
-func (p *pyResolver) collectBaseMethods(file, className, method string, byName map[string][]*parser.Symbol, seen map[string]bool, out map[*parser.Symbol]bool) {
-	key := pyClassKey(file, className)
-	if seen[key] {
+func (p *pyResolver) collectBaseMethods(class PythonClass, method string, byName map[string][]*parser.Symbol, seen map[PythonClass]bool, out map[*parser.Symbol]bool) {
+	if seen[class] {
 		return
 	}
-	seen[key] = true
-	for _, sym := range p.directClassMethods(file, className, method, byName) {
+	seen[class] = true
+	for _, sym := range p.directClassMethods(class, method, byName) {
 		out[sym] = true
 	}
-	for _, base := range p.classBases[key] {
-		baseFile, ok := p.pythonClassFile(file, base)
-		if ok {
-			p.collectBaseMethods(baseFile, base, method, byName, seen, out)
-		}
+	for _, base := range p.hierarchy.parents[class] {
+		p.collectBaseMethods(base, method, byName, seen, out)
 	}
 }
 

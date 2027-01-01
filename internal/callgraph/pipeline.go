@@ -128,8 +128,8 @@ func BuildAndEnrich(ctx context.Context, opts PipelineOpts) (*PipelineResult, er
 	cg := BuildCallGraphWithOpts(allSymbols, allCalls, BuildOpts{
 		IncludeFieldAccess: opts.IncludeFieldAccess,
 		Sources:            goSources(ir.Files, results),
+		TypeRels:           allRels,
 	})
-	cg.TypeRels = allRels
 	cg.Tier = tierBasic
 	cg.Backend = BackendTreeSitter
 

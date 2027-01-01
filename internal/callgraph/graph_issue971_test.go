@@ -238,8 +238,13 @@ def main():
 func TestBuildCallGraph_PythonUniqueInheritedSelfMethodIsHeuristic(t *testing.T) {
 	caller := &parser.Symbol{Name: "run", Kind: parser.KindMethod, Receiver: "Service", File: "/r/service.py", StartLine: 1, EndLine: 8, Language: "python"}
 	base := &parser.Symbol{Name: "inherited", Kind: parser.KindMethod, Receiver: "Base", File: "/r/base.py", StartLine: 3, EndLine: 6, Language: "python"}
+	classes := []*parser.Symbol{
+		{Name: "Service", Kind: parser.KindClass, File: "/r/service.py", StartLine: 1, EndLine: 8, Language: "python"},
+		{Name: "Base", Kind: parser.KindClass, File: "/r/base.py", StartLine: 1, EndLine: 6, Language: "python"},
+	}
+	rels := []parser.TypeRelationship{{Subject: "Service", Target: "Base", Kind: parser.RelExtends, File: "/r/service.py"}}
 	calls := []parser.CallSite{{Name: "inherited", Receiver: "self", File: "/r/service.py", Line: 4}}
-	cg := BuildCallGraph([]*parser.Symbol{caller, base}, calls)
+	cg := BuildCallGraphWithOpts(append(classes, caller, base), calls, BuildOpts{TypeRels: rels})
 	if cg.Edges[0].Callee != base {
 		t.Fatalf("unique inherited self method did not resolve: %+v", cg.Edges[0].Callee)
 	}
@@ -248,7 +253,7 @@ func TestBuildCallGraph_PythonUniqueInheritedSelfMethodIsHeuristic(t *testing.T)
 		t.Fatal("CallEdge.Heuristic missing")
 	}
 	if !heuristic {
-		t.Error("inherited self method without class-hierarchy evidence must be heuristic")
+		t.Error("inherited self method with class-hierarchy evidence must be heuristic")
 	}
 }
 

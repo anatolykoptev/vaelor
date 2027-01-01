@@ -92,6 +92,10 @@ type BuildOpts struct {
 	// repo-controlled path, and the resolver then sees the same bytes the
 	// symbols came from.
 	Sources map[string][]byte
+	// TypeRels carries the parser's type relationships into resolution.
+	// Python self/cls and super() binding uses the same hierarchy that
+	// dead-code dispatch later reads from the returned graph.
+	TypeRels []parser.TypeRelationship
 }
 
 // BuildCallGraph resolves call sites against the symbol table.
@@ -111,13 +115,13 @@ func BuildCallGraphWithOpts(symbols []*parser.Symbol, calls []parser.CallSite, o
 	byFile := indexByFile(symbols)
 	byDir := indexByDir(symbols)
 	gr := newGoResolver(byFile, byDir, byName, opts.Sources)
-	py := newPyResolver(byFile)
+	py := newPyResolver(byFile, symbols, opts.TypeRels)
 	ts := newTSResolver()
 
 	edges := make([]CallEdge, 0, len(calls))
 	for i := range calls {
 		cs := &calls[i]
-		if cs.IsArgRef && cs.IsLocalRef {
+		if cs.IsArgRef && cs.IsLocalRef && !opts.IncludeFieldAccess {
 			recordCallee(cs.File, "argref_dropped_unresolved")
 			continue
 		}
@@ -160,7 +164,7 @@ func BuildCallGraphWithOpts(symbols []*parser.Symbol, calls []parser.CallSite, o
 			Heuristic:  callee != nil && resolution.heuristic,
 		})
 	}
-	return &CallGraph{Edges: edges, Symbols: symbols}
+	return &CallGraph{Edges: edges, Symbols: symbols, TypeRels: opts.TypeRels}
 }
 
 // findCaller returns the narrowest function/method containing the given line.
@@ -238,6 +242,13 @@ func resolveCall(cs *parser.CallSite, caller *parser.Symbol, byFile, byDir, byNa
 				return false, false
 			}
 			return ts.admit(cs, sym, byName)
+		}
+		// ES import evidence names the module object, not merely a name that may
+		// recur in this directory. Resolve that module before the proximity tiers;
+		// when it has no repo target the call stays unresolved rather than taking
+		// a same-directory namesake.
+		if imported, done := ts.resolveImport(cs, byName); done {
+			return imported
 		}
 	}
 
