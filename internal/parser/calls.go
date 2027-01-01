@@ -22,6 +22,15 @@ type CallSite struct {
 	// the call graph drops unresolved IsArgRef sites unless the caller opts in
 	// via the MCP field_access=true flag (filtered in the callgraph layer).
 	IsArgRef bool
+	// IsLocalRef is true when an argument-position identifier is provably bound
+	// as a local variable or parameter of its enclosing Python function. Such a
+	// reference is a value in the typeless tier, not a function reference.
+	IsLocalRef bool
+	// ImportNames maps the Python names visible at this call site to the module
+	// each came from (`np` -> `numpy`, `arrays` -> `sub`); "*" records a
+	// wildcard import's module. The map may be shared with other call sites and
+	// must be treated as read-only.
+	ImportNames map[string]string
 }
 
 // scriptCallSource is implemented by preprocessor-language handlers (Astro,
@@ -118,10 +127,10 @@ func runCallQuery(q *sitter.Query, root *sitter.Node, source []byte, path string
 	defer qc.Close()
 	qc.Exec(q, root)
 
-	var aliases map[string]string
+	var importIndex *pythonImportIndex
 	python := filepath.Ext(path) == ".py"
 	if python {
-		aliases = pythonModuleAliases(root, source)
+		importIndex = newPythonImportIndex(root, source)
 	}
 	var calls []CallSite
 	for {
@@ -133,41 +142,36 @@ func runCallQuery(q *sitter.Query, root *sitter.Node, source []byte, path string
 			capName := q.CaptureNameForId(capture.Index)
 			node := capture.Node
 
+			site := CallSite{
+				Name: node.Content(source),
+				Line: node.StartPoint().Row + 1,
+				File: path,
+			}
+			var imports pythonImportInfo
+			if python {
+				imports = importIndex.importsAt(node, source)
+				site.ImportNames = imports.modules
+			}
+
 			switch capName {
 			case captureCallFunction:
-				calls = append(calls, CallSite{
-					Name: node.Content(source),
-					Line: node.StartPoint().Row + 1,
-					File: path,
-				})
+				calls = append(calls, site)
 			case captureCallMethod:
-				recv := extractCallReceiver(node, source)
-				var module string
+				site.Receiver = extractCallReceiver(node, source)
 				if python {
-					module = pythonReceiverModule(node, source, aliases)
+					site.ReceiverModule = pythonReceiverModule(node, source, imports.bindings)
 				}
-				calls = append(calls, CallSite{
-					Name:           node.Content(source),
-					Receiver:       recv,
-					ReceiverModule: module,
-					Line:           node.StartPoint().Row + 1,
-					File:           path,
-				})
+				calls = append(calls, site)
 			case captureCallArgRef:
-				calls = append(calls, CallSite{
-					Name:     node.Content(source),
-					Line:     node.StartPoint().Row + 1,
-					File:     path,
-					IsArgRef: true,
-				})
+				site.IsArgRef = true
+				if python {
+					site.IsLocalRef = pythonIdentifierLocallyBound(node, source)
+				}
+				calls = append(calls, site)
 			case captureCallArgRefMethod:
-				calls = append(calls, CallSite{
-					Name:     node.Content(source),
-					Receiver: extractCallReceiver(node, source),
-					Line:     node.StartPoint().Row + 1,
-					File:     path,
-					IsArgRef: true,
-				})
+				site.IsArgRef = true
+				site.Receiver = extractCallReceiver(node, source)
+				calls = append(calls, site)
 			}
 		}
 	}

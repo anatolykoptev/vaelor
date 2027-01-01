@@ -508,13 +508,15 @@ func TestBuildCallGraph_PythonStdlibReceiverGuards(t *testing.T) {
 		{Name: "dumps", Kind: parser.KindFunction, File: "/r/app.py", StartLine: 1, EndLine: 2},
 		{Name: "main", Kind: parser.KindFunction, File: "/r/app.py", StartLine: 4, EndLine: 6},
 	}
+	importedJSON := parser.CallSite{Name: "dumps", Receiver: "json", ReceiverModule: "json", File: "/r/app.py", Line: 3}
+	setCallImportNames(t, &importedJSON, map[string]string{"json": "json"})
 	cases := []struct {
 		name    string
 		symbols []*parser.Symbol
 		call    parser.CallSite
 		want    string // callee file:name, "" for none
 	}{
-		{"repo json.py keeps json.dumps", shadowMod, parser.CallSite{Name: "dumps", Receiver: "json", File: "/r/app.py", Line: 3}, "/r/json.py:dumps"},
+		{"repo json.py keeps json.dumps", shadowMod, importedJSON, "/r/json.py:dumps"},
 		{"same-file json symbol keeps the method", sameFileVar, parser.CallSite{Name: "dumps", Receiver: "json", File: "/r/app.py", Line: 7}, "/r/app.py:dumps"},
 		{"bare call still binds", bare, parser.CallSite{Name: "dumps", File: "/r/app.py", Line: 5}, "/r/app.py:dumps"},
 		{"self never binds a module function", bare, parser.CallSite{Name: "dumps", Receiver: "self", File: "/r/app.py", Line: 5}, ""},

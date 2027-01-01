@@ -56,7 +56,8 @@ type TraceResult struct {
 	Tree       []CallChainNode `json:"tree"`
 	MaxDepth   int             `json:"maxDepth"`
 	TotalNodes int             `json:"totalNodes"`
-	Resolved   int             `json:"resolved"`
+	Resolved   int             `json:"resolved"`  // exact resolutions only
+	Heuristic  int             `json:"heuristic"` // heuristic resolutions, additive with Resolved
 	Unresolved int             `json:"unresolved"`
 	Tier       string          `json:"tier,omitempty"`
 	// Warm carries the repo's go/types warm state: "warming" means a retry
@@ -169,7 +170,11 @@ func traceNode(
 			continue
 		}
 
-		result.Resolved++
+		if e.Heuristic {
+			result.Heuristic++
+		} else {
+			result.Resolved++
+		}
 
 		if visited[target] {
 			node.Children = append(node.Children, CallChainNode{

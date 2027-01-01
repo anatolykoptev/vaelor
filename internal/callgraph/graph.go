@@ -3,8 +3,11 @@ package callgraph
 
 import (
 	"path/filepath"
+	"strings"
 
+	"github.com/anatolykoptev/vaelor/internal/langutil"
 	"github.com/anatolykoptev/vaelor/internal/parser"
+	gocodescip "github.com/anatolykoptev/vaelor/internal/scip"
 )
 
 const (
@@ -20,6 +23,9 @@ type CallEdge struct {
 	Receiver    string         // qualifier if method call
 	Line        uint32         // 1-based call site line
 	IsInterface bool           // true when resolved via interface dispatch (go/types or SCIP)
+	// Heuristic is true when Callee was bound by a repo-wide name-only guess.
+	// false means the edge has syntax, import, receiver, or type evidence.
+	Heuristic bool
 }
 
 // CallGraph holds all call relationships for a repository.
@@ -110,11 +116,21 @@ func BuildCallGraphWithOpts(symbols []*parser.Symbol, calls []parser.CallSite, o
 	edges := make([]CallEdge, 0, len(calls))
 	for i := range calls {
 		cs := &calls[i]
+		if cs.IsArgRef && cs.IsLocalRef {
+			recordCallee(cs.File, "argref_dropped_unresolved")
+			continue
+		}
 		caller := findCaller(byFile[cs.File], cs.Line)
-		callee := resolveCall(cs, caller, byFile, byDir, byName, gr, py)
+		resolution := resolveCall(cs, caller, byFile, byDir, byName, gr, py)
+		callee := resolution.sym
+		if callee != nil && productionTestEdgeBlocked(cs, callee, py) {
+			callee = nil
+			resolution.heuristic = false
+		}
 		if opts.RequireGoReceiver && callee != nil && callee.Language == langGo &&
 			callee.Kind == parser.KindMethod && !gr.supportsMethod(cs, callee) {
 			callee = nil
+			resolution.heuristic = false
 		}
 
 		if cs.IsArgRef {
@@ -138,6 +154,7 @@ func BuildCallGraphWithOpts(symbols []*parser.Symbol, calls []parser.CallSite, o
 			CalleeName: cs.Name,
 			Receiver:   cs.Receiver,
 			Line:       cs.Line,
+			Heuristic:  callee != nil && resolution.heuristic,
 		})
 	}
 	return &CallGraph{Edges: edges, Symbols: symbols}
@@ -159,6 +176,14 @@ func findCaller(fileSymbols []*parser.Symbol, line uint32) *parser.Symbol {
 	return best
 }
 
+// callResolution is one candidate binding plus whether it rests only on a
+// repo-wide name match. Exact resolutions have syntax, import, receiver, or
+// type evidence; heuristic ones may be useful but must never read as certain.
+type callResolution struct {
+	sym       *parser.Symbol
+	heuristic bool
+}
+
 // resolveCall finds the target symbol. Priority: same file -> same dir ->
 // global UNIQUE name match.
 //
@@ -172,36 +197,47 @@ func findCaller(fileSymbols []*parser.Symbol, line uint32) *parser.Symbol {
 // symbol that shares a builtin's name is not the call's target. Same-file
 // and same-package resolution still run first, so a package that genuinely
 // shadows a builtin keeps working.
-func resolveCall(cs *parser.CallSite, caller *parser.Symbol, byFile, byDir, byName map[string][]*parser.Symbol, gr *goResolver, py *pyResolver) *parser.Symbol {
+func resolveCall(cs *parser.CallSite, caller *parser.Symbol, byFile, byDir, byName map[string][]*parser.Symbol, gr *goResolver, py *pyResolver) callResolution {
 	lang := parser.DetectLanguageFromPath(cs.File)
 	if lang == langGo {
 		return gr.resolve(cs)
 	}
 	name := cs.Name
-	admit := isFuncOrMethod
+	admit := func(sym *parser.Symbol) (bool, bool) {
+		if !isFuncOrMethod(sym) || !genericAdmit(cs, sym, byName) {
+			return false, false
+		}
+		return true, genericHeuristic(cs, sym)
+	}
 	if lang == langPython {
 		// A qualified Python call binds only a symbol its qualifier can reach
-		// (graph_python.go); a stdlib-module qualifier binds nothing in the repo.
+		// (graph_python.go); an imported external-module qualifier binds nothing
+		// in the repo.
 		if cs.ReceiverModule != "" {
 			site := *cs
 			site.Receiver = cs.ReceiverModule
 			cs = &site
 		}
 		if py.external(cs) {
-			return nil
+			return callResolution{}
 		}
-		admit = func(sym *parser.Symbol) bool { return isFuncOrMethod(sym) && py.admit(cs, caller, sym) }
+		admit = func(sym *parser.Symbol) (bool, bool) {
+			if !isFuncOrMethod(sym) {
+				return false, false
+			}
+			return py.admit(cs, caller, sym, byName)
+		}
 	}
 
 	if syms, ok := byFile[cs.File]; ok {
-		if found := findByNameWhere(syms, name, admit); found != nil {
+		if found := findResolutionWhere(syms, name, admit); found.sym != nil {
 			return found
 		}
 	}
 
 	dir := filepath.Dir(cs.File)
 	if syms, ok := byDir[dir]; ok {
-		if found := findByNameWhere(syms, name, admit); found != nil {
+		if found := findResolutionWhere(syms, name, admit); found.sym != nil {
 			return found
 		}
 	}
@@ -210,7 +246,7 @@ func resolveCall(cs *parser.CallSite, caller *parser.Symbol, byFile, byDir, byNa
 	// #793): `len(x)` is not a call to the repo's own `len` — that edge is
 	// what gave a random set.go:len thousands of phantom callers.
 	if cs.Receiver == "" && IsBuiltinCallName(parser.DetectLanguageFromPath(cs.File), name) {
-		return nil
+		return callResolution{}
 	}
 
 	// Global: only when the name is unique across the whole repo (issue
@@ -218,11 +254,86 @@ func resolveCall(cs *parser.CallSite, caller *parser.Symbol, byFile, byDir, byNa
 	// merges call sites of unrelated `Close`/`main`/`handle` symbols —
 	// the edge poisons PageRank, who_calls and surprises far more than a
 	// missing edge does.
-	if cands := byName[name]; len(cands) == 1 && (lang != langPython || py.admit(cs, caller, cands[0])) {
-		return cands[0]
+	if cands := byName[name]; len(cands) == 1 {
+		if ok, heuristic := admit(cands[0]); ok {
+			return callResolution{sym: cands[0], heuristic: heuristic}
+		}
 	}
 
-	return nil
+	return callResolution{}
+}
+
+// genericAdmit applies the receiver rule shared by languages without a
+// language-specific resolver: an unknown value receiver may bind only a
+// repo-wide unique, non-stdlib method/function name. Instance and type/class
+// receivers carry their own evidence and stay exact.
+func genericAdmit(cs *parser.CallSite, sym *parser.Symbol, byName map[string][]*parser.Symbol) bool {
+	if cs.Receiver == "" {
+		return true
+	}
+	switch cs.Receiver {
+	case "self", "this", "cls":
+		return true
+	}
+	if sym.Receiver != "" && sym.Receiver == cs.Receiver {
+		return true
+	}
+	return len(byName[cs.Name]) == 1 && !gocodescip.IsStdlibMethod(cs.Name)
+}
+
+// genericHeuristic reports whether a generic-tier binding is only a name
+// match. Bare same-file calls and receiver-evidence calls are exact;
+// everything else is heuristic.
+func genericHeuristic(cs *parser.CallSite, sym *parser.Symbol) bool {
+	if cs.Receiver == "" {
+		return sym.File != cs.File
+	}
+	switch cs.Receiver {
+	case "self", "this", "cls":
+		return false
+	}
+	return sym.Receiver == "" || sym.Receiver != cs.Receiver
+}
+
+func findResolutionWhere(symbols []*parser.Symbol, name string, admit func(*parser.Symbol) (bool, bool)) callResolution {
+	for _, sym := range symbols {
+		if sym.Name != name {
+			continue
+		}
+		if ok, heuristic := admit(sym); ok {
+			return callResolution{sym: sym, heuristic: heuristic}
+		}
+	}
+	return callResolution{}
+}
+
+// productionTestEdgeBlocked reports the cross-file test boundary violation:
+// a production caller must never acquire a test helper by name alone. Python
+// keeps the edge only when the calling file imports that helper's module.
+func productionTestEdgeBlocked(cs *parser.CallSite, callee *parser.Symbol, py *pyResolver) bool {
+	if callee == nil || callgraphTestFile(cs.File) || !callgraphTestFile(callee.File) {
+		return false
+	}
+	if parser.DetectLanguageFromPath(cs.File) == langPython && py.importsSymbolModule(cs, callee) {
+		return false
+	}
+	return true
+}
+
+// callgraphTestFile reuses the shared test-file predicate with one Go carveout:
+// its Python-style `test_` prefix must not mark production Go files such as
+// test_execution.go as test-only code. Go test directories and `_test.go`
+// keep the shared meaning.
+func callgraphTestFile(path string) bool {
+	base := filepath.Base(path)
+	if filepath.Ext(path) == ".go" && strings.HasPrefix(base, "test_") && !strings.HasSuffix(base, "_test.go") {
+		// Keep the shared directory rule while ignoring the Python-style prefix:
+		// a neutral basename in the same directory is test code only when the
+		// directory itself is.
+		neutral := filepath.Join(filepath.Dir(path), "probe.go")
+		return langutil.IsTestFile(neutral)
+	}
+	return langutil.IsTestFile(path)
 }
 
 func isFuncOrMethod(sym *parser.Symbol) bool {

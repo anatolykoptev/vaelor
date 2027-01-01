@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"reflect"
 	"testing"
 )
 
@@ -683,5 +684,128 @@ func TestExtractCalls_Unsupported(t *testing.T) {
 	}
 	if len(calls) != 0 {
 		t.Errorf("got %d calls for unsupported file, want 0", len(calls))
+	}
+}
+
+func TestExtractCalls_PythonImportEvidence(t *testing.T) {
+	t.Parallel()
+	source := []byte(`import json
+import numpy as np
+from sub import arrays
+from utils import util_fn
+from wild import *
+
+def main():
+    json.dumps({})
+    np.array([])
+    arrays.array([])
+    util_fn()
+    wild_fn()
+
+def local_import():
+    import utils
+    utils.util_fn()
+`)
+	calls, err := ExtractCalls("main.py", source, ParseOpts{})
+	if err != nil {
+		t.Fatalf("ExtractCalls: %v", err)
+	}
+	find := func(name, receiver string) *CallSite {
+		for i := range calls {
+			if calls[i].Name == name && calls[i].Receiver == receiver && !calls[i].IsArgRef {
+				return &calls[i]
+			}
+		}
+		return nil
+	}
+	for _, tc := range []struct {
+		name     string
+		receiver string
+		module   string
+	}{
+		{"dumps", "json", "json"},
+		{"array", "np", "numpy"},
+		{"array", "arrays", "sub.arrays"},
+		{"util_fn", "utils", "utils"},
+	} {
+		call := find(tc.name, tc.receiver)
+		if call == nil {
+			t.Fatalf("missing call %s.%s", tc.receiver, tc.name)
+		}
+		if call.ReceiverModule != tc.module {
+			t.Errorf("%s.%s ReceiverModule = %q, want %q", tc.receiver, tc.name, call.ReceiverModule, tc.module)
+		}
+	}
+	util := find("util_fn", "")
+	if util == nil {
+		t.Fatal("missing bare util_fn call")
+	}
+	importsField := reflect.ValueOf(*util).FieldByName("ImportNames")
+	if !importsField.IsValid() {
+		t.Fatal("CallSite.ImportNames missing")
+	}
+	imports, ok := importsField.Interface().(map[string]string)
+	if !ok {
+		t.Fatalf("CallSite.ImportNames has type %T, want map[string]string", importsField.Interface())
+	}
+	if imports["util_fn"] != "utils" {
+		t.Errorf("util_fn import evidence = %q, want utils", imports["util_fn"])
+	}
+	if imports["*"] != "wild" {
+		t.Errorf("wildcard import evidence = %q, want wild", imports["*"])
+	}
+}
+
+func TestExtractCalls_PythonLocalBindings(t *testing.T) {
+	t.Parallel()
+	source := []byte(`
+def f(a: int, b=2, *args, c: str = "x", **kwargs):
+    x = 1
+    y: int = 2
+    m, n = pair()
+    for z in xs:
+        pass
+    with open("x") as w:
+        pass
+    if (v := 1):
+        pass
+    helper(a, b, args, c, kwargs, x, y, m, n, z, w, v, outer)
+
+def g():
+    global globref
+    globref = 1
+    helper(globref)
+`)
+	calls, err := ExtractCalls("x.py", source, ParseOpts{})
+	if err != nil {
+		t.Fatalf("ExtractCalls: %v", err)
+	}
+	want := map[string]bool{
+		"a": true, "b": true, "args": true, "c": true, "kwargs": true,
+		"x": true, "y": true, "m": true, "n": true, "z": true, "w": true, "v": true,
+		"outer": false, "globref": false,
+	}
+	seen := make(map[string]bool)
+	for _, call := range calls {
+		if !call.IsArgRef {
+			continue
+		}
+		expect, ok := want[call.Name]
+		if !ok {
+			continue
+		}
+		seen[call.Name] = true
+		localField := reflect.ValueOf(call).FieldByName("IsLocalRef")
+		if !localField.IsValid() {
+			t.Fatal("CallSite.IsLocalRef missing")
+		}
+		if localField.Bool() != expect {
+			t.Errorf("%s IsLocalRef = %v, want %v", call.Name, localField.Bool(), expect)
+		}
+	}
+	for name := range want {
+		if !seen[name] {
+			t.Errorf("missing argument reference %s", name)
+		}
 	}
 }

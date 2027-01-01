@@ -1,6 +1,7 @@
 package codegraph
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
@@ -213,4 +214,38 @@ func TestBuildGraphInheritsEdgesExternalTarget(t *testing.T) {
 			t.Errorf("unexpected %s edge: %s -> %s (target should be external)", e.EdgeLabel, e.FromKey, e.ToKey)
 		}
 	}
+}
+
+func TestBuildGraphCallEdgeHeuristicProp(t *testing.T) {
+	t.Parallel()
+
+	caller := &parser.Symbol{Name: "main", Kind: parser.KindFunction, File: "/repo/main.py", StartLine: 1, EndLine: 8}
+	callee := &parser.Symbol{Name: "spin", Kind: parser.KindMethod, File: "/repo/service.py", StartLine: 1, EndLine: 5}
+	edge := callgraph.CallEdge{Caller: caller, Callee: callee, CalleeName: "spin", Receiver: "obj", Line: 3}
+	heuristic := reflect.ValueOf(&edge).Elem().FieldByName("Heuristic")
+	if !heuristic.IsValid() {
+		t.Fatal("CallEdge.Heuristic missing")
+	}
+	heuristic.SetBool(true)
+
+	files := []*ingest.File{
+		{Path: "/repo/main.py", RelPath: "main.py", Language: "python", Size: 100},
+		{Path: "/repo/service.py", RelPath: "service.py", Language: "python", Size: 100},
+	}
+	_, edges, _ := buildGraph(buildGraphInput{
+		Root:      "/repo",
+		Files:     files,
+		Symbols:   []*parser.Symbol{caller, callee},
+		CallGraph: &callgraph.CallGraph{Edges: []callgraph.CallEdge{edge}},
+	})
+	for _, got := range edges {
+		if got.EdgeLabel != "CALLS" {
+			continue
+		}
+		if got.Props["heuristic"] != "true" {
+			t.Fatalf("CALLS heuristic prop = %q, want true", got.Props["heuristic"])
+		}
+		return
+	}
+	t.Fatal("CALLS edge missing")
 }

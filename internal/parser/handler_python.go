@@ -237,38 +237,165 @@ func isAllCaps(name string) bool {
 	return hasLetter
 }
 
-// pythonModuleAliases handles module-scope "import pkg.mod as m" and
-// "from pkg import mod as m". Local imports have a narrower scope.
-func pythonModuleAliases(root *sitter.Node, source []byte) map[string]string {
-	var aliases map[string]string
-	for i := 0; i < int(root.NamedChildCount()); i++ {
-		stmt := root.NamedChild(i)
-		if stmt.Type() != "import_statement" && stmt.Type() != "import_from_statement" {
-			continue
-		}
+// pythonImportInfo is the import evidence visible at one call site: bindings
+// maps each visible name to the full dotted object it imports (for a qualified
+// receiver), modules maps it to the module it came from (for import evidence).
+type pythonImportInfo struct {
+	bindings map[string]string
+	modules  map[string]string
+}
+
+func (info *pythonImportInfo) bind(visible, objectPath, modulePath string) {
+	if visible == "" || modulePath == "" {
+		return
+	}
+	if info.bindings == nil {
+		info.bindings = make(map[string]string)
+		info.modules = make(map[string]string)
+	}
+	info.bindings[visible] = objectPath
+	info.modules[visible] = modulePath
+}
+
+// pythonModuleImports handles module-scope imports in their three forms:
+// "import pkg.mod [as m]", "from pkg import mod [as m]" and comma-separated
+// variants. For an unaliased dotted import Python binds the first component
+// (`import os.path` binds `os`).
+func pythonModuleImports(root *sitter.Node, source []byte) pythonImportInfo {
+	var info pythonImportInfo
+	scanPythonScopedImports(root, source, &info)
+	return info
+}
+
+func addPythonImport(info *pythonImportInfo, stmt *sitter.Node, source []byte) {
+	switch stmt.Type() {
+	case "import_statement":
 		for j := 0; j < int(stmt.NamedChildCount()); j++ {
 			child := stmt.NamedChild(j)
-			if child.Type() != "aliased_import" {
-				continue
+			switch child.Type() {
+			case "dotted_name":
+				path := child.Content(source)
+				visible := path
+				if idx := strings.IndexByte(visible, '.'); idx >= 0 {
+					visible = visible[:idx]
+				}
+				info.bind(visible, path, path)
+			case "aliased_import":
+				name, alias := child.ChildByFieldName("name"), child.ChildByFieldName("alias")
+				if name != nil && alias != nil {
+					info.bind(alias.Content(source), name.Content(source), name.Content(source))
+				}
 			}
-			name, alias := child.ChildByFieldName("name"), child.ChildByFieldName("alias")
-			if name == nil || alias == nil {
-				continue
+		}
+	case "import_from_statement":
+		moduleNode := stmt.ChildByFieldName("module_name")
+		if moduleNode == nil {
+			return
+		}
+		modulePath := moduleNode.Content(source)
+		// The module name is the first named child; the rest are the imported names.
+		for j := 1; j < int(stmt.NamedChildCount()); j++ {
+			child := stmt.NamedChild(j)
+			switch child.Type() {
+			case "dotted_name":
+				name := child.Content(source)
+				visible := name[strings.LastIndexByte(name, '.')+1:]
+				info.bind(visible, joinPythonImport(modulePath, name), modulePath)
+			case "aliased_import":
+				name, alias := child.ChildByFieldName("name"), child.ChildByFieldName("alias")
+				if name != nil && alias != nil {
+					info.bind(alias.Content(source), joinPythonImport(modulePath, name.Content(source)), modulePath)
+				}
+			case "wildcard_import":
+				info.bind("*", modulePath, modulePath)
 			}
-			if aliases == nil {
-				aliases = make(map[string]string)
-			}
-			path := name.Content(source)
-			aliases[alias.Content(source)] = path[strings.LastIndexByte(path, '.')+1:]
 		}
 	}
-	return aliases
+}
+
+// pythonImportIndex caches the visible import sets by innermost function. An
+// import inside a Python function binds that name in the whole function scope,
+// and an enclosing function's binding is visible to a nested function as a
+// closure. Treating only module imports would lose those real edges.
+type pythonImportIndex struct {
+	base  pythonImportInfo
+	cache map[uint32]pythonImportInfo
+}
+
+func newPythonImportIndex(root *sitter.Node, source []byte) *pythonImportIndex {
+	return &pythonImportIndex{base: pythonModuleImports(root, source), cache: make(map[uint32]pythonImportInfo)}
+}
+
+func (idx *pythonImportIndex) importsAt(node *sitter.Node, source []byte) pythonImportInfo {
+	var scopes []*sitter.Node
+	for scope := node.Parent(); scope != nil; scope = scope.Parent() {
+		if scope.Type() == "function_definition" || scope.Type() == "lambda" {
+			scopes = append(scopes, scope)
+		}
+	}
+	if len(scopes) == 0 {
+		return idx.base
+	}
+	key := scopes[0].StartByte()
+	if info, ok := idx.cache[key]; ok {
+		return info
+	}
+
+	var local pythonImportInfo
+	for i := len(scopes) - 1; i >= 0; i-- { // outermost first, so inner imports shadow outer ones
+		scanPythonScopedImports(pythonScopeBody(scopes[i]), source, &local)
+	}
+	if len(local.bindings) == 0 {
+		idx.cache[key] = idx.base
+		return idx.base
+	}
+	merged := pythonImportInfo{
+		bindings: make(map[string]string, len(idx.base.bindings)+len(local.bindings)),
+		modules:  make(map[string]string, len(idx.base.modules)+len(local.modules)),
+	}
+	for name, path := range idx.base.bindings {
+		merged.bindings[name] = path
+	}
+	for name, path := range idx.base.modules {
+		merged.modules[name] = path
+	}
+	for name, path := range local.bindings {
+		merged.bindings[name] = path
+	}
+	for name, path := range local.modules {
+		merged.modules[name] = path
+	}
+	idx.cache[key] = merged
+	return merged
+}
+
+func scanPythonScopedImports(node *sitter.Node, source []byte, info *pythonImportInfo) {
+	if node == nil {
+		return
+	}
+	switch node.Type() {
+	case "import_statement", "import_from_statement":
+		addPythonImport(info, node, source)
+		return
+	case "function_definition", "class_definition", "lambda":
+		return
+	}
+	for i := 0; i < int(node.NamedChildCount()); i++ {
+		scanPythonScopedImports(node.NamedChild(i), source, info)
+	}
+}
+
+func joinPythonImport(modulePath, name string) string {
+	if modulePath == "" {
+		return name
+	}
+	return strings.TrimSuffix(modulePath, ".") + "." + name
 }
 
 // pythonReceiverModule only infers a local variable from an immediately
 // preceding literal assignment in the same block. Crossing intervening
 // statements would require tracking reassignments and control flow.
-func pythonReceiverModule(method *sitter.Node, src []byte, aliases map[string]string) string {
+func pythonReceiverModule(method *sitter.Node, src []byte, bindings map[string]string) string {
 	attr := method.Parent()
 	if attr == nil {
 		return ""
@@ -277,14 +404,164 @@ func pythonReceiverModule(method *sitter.Node, src []byte, aliases map[string]st
 	if obj == nil {
 		return ""
 	}
-	if obj.Type() != nodeIdentifier {
-		return pythonLiteralModule(obj)
+	if obj.Type() == nodeIdentifier {
+		name := obj.Content(src)
+		if value := previousPythonValue(attr.Parent(), name, src); value != nil {
+			return pythonLiteralModule(value)
+		}
+		if pythonIdentifierLocallyBound(obj, src) {
+			return ""
+		}
+		return bindings[name]
 	}
-	name := obj.Content(src)
-	if value := previousPythonValue(attr.Parent(), name, src); value != nil {
-		return pythonLiteralModule(value)
+	if root := pythonAttributeRoot(obj, src); root != "" {
+		if module := bindings[root]; module != "" {
+			return module
+		}
 	}
-	return aliases[name]
+	return pythonLiteralModule(obj)
+}
+
+func pythonAttributeRoot(node *sitter.Node, src []byte) string {
+	for node != nil && node.Type() == "attribute" {
+		object := node.ChildByFieldName("object")
+		if object == nil {
+			return ""
+		}
+		node = object
+	}
+	if node != nil && node.Type() == nodeIdentifier {
+		return node.Content(src)
+	}
+	return ""
+}
+
+// pythonIdentifierLocallyBound reports whether node names a local variable or
+// parameter in an enclosing Python function or lambda. The typeless call tier
+// cannot promote such a value to a function reference merely because a symbol
+// elsewhere has the same name.
+func pythonIdentifierLocallyBound(node *sitter.Node, src []byte) bool {
+	name := node.Content(src)
+	for scope := node.Parent(); scope != nil; scope = scope.Parent() {
+		if scope.Type() != "function_definition" && scope.Type() != "lambda" {
+			continue
+		}
+		if pythonScopeBinds(scope, name, src) {
+			return true
+		}
+	}
+	return false
+}
+
+func pythonScopeBody(scope *sitter.Node) *sitter.Node {
+	if body := scope.ChildByFieldName("body"); body != nil {
+		return body
+	}
+	for i := int(scope.NamedChildCount()) - 1; i >= 0; i-- {
+		child := scope.NamedChild(i)
+		if child.Type() != "parameters" && child.Type() != "lambda_parameters" && child.Type() != nodeIdentifier {
+			return child
+		}
+	}
+	return nil
+}
+
+func pythonScopeBinds(scope *sitter.Node, name string, src []byte) bool {
+	for i := 0; i < int(scope.NamedChildCount()); i++ {
+		child := scope.NamedChild(i)
+		if child.Type() == "parameters" || child.Type() == "lambda_parameters" {
+			if pythonParametersBind(child, name, src) {
+				return true
+			}
+		}
+	}
+	body := pythonScopeBody(scope)
+	if pythonNodeDeclaresGlobal(body, name, src) {
+		return false
+	}
+	return pythonNodeBinds(body, name, src)
+}
+
+func pythonNodeDeclaresGlobal(node *sitter.Node, name string, src []byte) bool {
+	if node == nil {
+		return false
+	}
+	switch node.Type() {
+	case "function_definition", "class_definition", "lambda":
+		return false
+	case "global_statement":
+		for i := 0; i < int(node.NamedChildCount()); i++ {
+			child := node.NamedChild(i)
+			if child.Type() == nodeIdentifier && child.Content(src) == name {
+				return true
+			}
+		}
+	}
+	for i := 0; i < int(node.NamedChildCount()); i++ {
+		if pythonNodeDeclaresGlobal(node.NamedChild(i), name, src) {
+			return true
+		}
+	}
+	return false
+}
+
+func pythonParametersBind(params *sitter.Node, name string, src []byte) bool {
+	for i := 0; i < int(params.NamedChildCount()); i++ {
+		param := params.NamedChild(i)
+		candidate := param
+		if param.Type() != nodeIdentifier && param.NamedChildCount() > 0 {
+			candidate = param.NamedChild(0)
+		}
+		if candidate != nil && candidate.Type() == nodeIdentifier && candidate.Content(src) == name {
+			return true
+		}
+	}
+	return false
+}
+
+func pythonNodeBinds(node *sitter.Node, name string, src []byte) bool {
+	if node == nil {
+		return false
+	}
+	switch node.Type() {
+	case "function_definition", "class_definition", "lambda":
+		return false
+	case "assignment", "augmented_assignment", "for_statement":
+		if left := node.ChildByFieldName("left"); pythonBindingTargetHas(left, name, src) {
+			return true
+		}
+	case "as_pattern_target":
+		return pythonBindingTargetHas(node, name, src)
+	case "named_expression":
+		if node.NamedChildCount() > 0 {
+			return pythonBindingTargetHas(node.NamedChild(0), name, src)
+		}
+		return false
+	}
+	for i := 0; i < int(node.NamedChildCount()); i++ {
+		if pythonNodeBinds(node.NamedChild(i), name, src) {
+			return true
+		}
+	}
+	return false
+}
+
+func pythonBindingTargetHas(node *sitter.Node, name string, src []byte) bool {
+	if node == nil {
+		return false
+	}
+	if node.Type() == nodeIdentifier {
+		return node.Content(src) == name
+	}
+	switch node.Type() {
+	case "pattern_list", "tuple", "list", "parenthesized_expression", "as_pattern_target":
+		for i := 0; i < int(node.NamedChildCount()); i++ {
+			if pythonBindingTargetHas(node.NamedChild(i), name, src) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func pythonLiteralModule(value *sitter.Node) string {

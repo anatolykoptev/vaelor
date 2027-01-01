@@ -5,38 +5,10 @@ import (
 	"strings"
 
 	"github.com/anatolykoptev/vaelor/internal/parser"
+	gocodescip "github.com/anatolykoptev/vaelor/internal/scip"
 )
 
 const langPython = "python"
-
-// pyExternalModules are standard-library modules that are practically never
-// used as a variable or attribute name, so a call qualified by one of them
-// (`json.dumps(x)`, `subprocess.run(...)`) is a call into the library, not into
-// a repo symbol that happens to share the callee's name. The set is
-// deliberately short: modules whose names double as common variables (`queue`,
-// `time`, `copy`, `types`, `string`, `parser`, `token`, `code`, …) are left out,
-// and third-party packages are not listed because that needs the file's imports.
-// Anything not listed keeps the pre-existing name matching.
-var pyExternalModules = setOf(
-	"abc", "argparse", "ast", "asyncio", "base64", "binascii", "bisect", "builtins",
-	"collections", "concurrent", "configparser", "contextlib", "csv", "ctypes",
-	"dataclasses", "datetime", "decimal", "difflib", "email", "enum", "errno",
-	"fnmatch", "fractions", "functools", "glob", "gzip", "hashlib", "heapq",
-	"hmac", "html", "http", "importlib", "inspect", "itertools", "json",
-	"logging", "math", "multiprocessing", "os", "pathlib", "pickle", "platform",
-	"pprint", "random", "re", "secrets", "shlex", "shutil", "signal", "socket",
-	"sqlite3", "ssl", "statistics", "struct", "subprocess", "sys", "tempfile",
-	"textwrap", "threading", "traceback", "typing", "unittest", "urllib",
-	"uuid", "warnings", "weakref", "xml", "zipfile", "zlib",
-)
-
-func setOf(names ...string) map[string]bool {
-	m := make(map[string]bool, len(names))
-	for _, n := range names {
-		m[n] = true
-	}
-	return m
-}
 
 // pyResolver carries the per-build facts the Python qualified-call rules need.
 type pyResolver struct {
@@ -67,42 +39,114 @@ func pyModuleName(file string) string {
 	return base
 }
 
-// external reports whether cs is a call into a standard-library module that the
-// repo does not shadow: the receiver is a listed stdlib module, no repo file or
-// package carries that name, and the calling file does not define a symbol with
-// that name (`json = MyCodec()`).
+// external reports whether cs is a call into a module the file imports and the
+// repo does not shadow. ReceiverModule is extraction-time import evidence, so
+// this covers third-party modules as well as the standard library; a repo
+// module of the same name or a same-file symbol shadowing it keeps local
+// resolution open.
 func (p *pyResolver) external(cs *parser.CallSite) bool {
-	if p == nil || cs.Receiver == "" || !pyExternalModules[cs.Receiver] {
+	if p == nil || cs.Receiver == "" || cs.ReceiverModule == "" {
 		return false
 	}
-	if p.repoModules[cs.Receiver] {
-		return false
+	if cs.Receiver == "builtins" {
+		return true
+	}
+	for _, part := range strings.Split(strings.Trim(cs.Receiver, "."), ".") {
+		if p.repoModules[part] {
+			return false
+		}
 	}
 	for _, sym := range p.byFile[cs.File] {
-		if sym.Name == cs.Receiver {
+		if sym.Name == cs.Receiver || sym.Name == pyModuleTail(cs.Receiver) {
 			return false
 		}
 	}
 	return true
 }
 
-// admit reports whether sym may be the target of cs. An unqualified call keeps
-// every candidate. A qualified call `recv.name()` is an attribute lookup, so a
-// module-level function is the target only when recv is that function's own
-// module (`utils.helper()` → utils.py); `self.m()` / `cls.m()` target a method.
-func (p *pyResolver) admit(cs *parser.CallSite, caller, sym *parser.Symbol) bool {
+// admit reports whether sym may be the target of cs and whether that binding
+// is heuristic. Bare Python names are module-scope: they bind in the same file
+// or through a from-import, never merely because another file uses the name.
+// `self.m()` / `cls.m()` target a method of the caller's own class exactly; a
+// unique inherited-looking method is heuristic. A module function needs module
+// plus import evidence. Any other receiver is unknown: only a repo-wide
+// unique, non-stdlib name may bind, and then only as a heuristic.
+func (p *pyResolver) admit(cs *parser.CallSite, caller, sym *parser.Symbol, byName map[string][]*parser.Symbol) (bool, bool) {
 	if cs.Receiver == "" {
-		return true
+		if sym.Kind != parser.KindFunction {
+			return false, false
+		}
+		if sym.File == cs.File || p.bareImport(cs, sym) {
+			return true, false
+		}
+		return false, false
 	}
+
 	switch cs.Receiver {
 	case "self", "cls":
-		return sym.Kind == parser.KindMethod && (caller == nil || caller.Receiver == "" ||
-			(sym.File == caller.File && sym.Receiver == caller.Receiver))
+		if sym.Kind != parser.KindMethod {
+			return false, false
+		}
+		if caller != nil && caller.Receiver != "" && sym.File == caller.File && sym.Receiver == caller.Receiver {
+			return true, false
+		}
+		// An inherited method is a real possible target, but the typeless tier
+		// does not know the class hierarchy. Keep only the unambiguous one and
+		// report it as heuristic rather than certain.
+		if len(byName[cs.Name]) == 1 && !gocodescip.IsStdlibMethod(cs.Name) {
+			return true, true
+		}
+		return false, false
 	}
-	if sym.Kind == parser.KindFunction {
-		return pyModuleName(sym.File) == cs.Receiver
+
+	if sym.Kind == parser.KindMethod && sym.Receiver == cs.Receiver {
+		return true, false
 	}
-	return true
+	if sym.Kind == parser.KindFunction && pyModuleName(sym.File) == pyModuleTail(cs.Receiver) {
+		if cs.ReceiverModule != "" {
+			return true, false
+		}
+		if _, imported := cs.ImportNames[cs.Receiver]; imported {
+			return true, false
+		}
+		return false, false
+	}
+
+	if sym.Kind != parser.KindMethod || len(byName[cs.Name]) != 1 || gocodescip.IsStdlibMethod(cs.Name) {
+		return false, false
+	}
+	return true, true
+}
+
+// bareImport reports whether cs.Name was brought into the calling file by a
+// from-import of sym's module (`from utils import helper` or a wildcard).
+func (p *pyResolver) bareImport(cs *parser.CallSite, sym *parser.Symbol) bool {
+	if module, ok := cs.ImportNames[cs.Name]; ok && pyModuleTail(module) == pyModuleName(sym.File) {
+		return true
+	}
+	module, ok := cs.ImportNames["*"]
+	return ok && pyModuleTail(module) == pyModuleName(sym.File)
+}
+
+// importsSymbolModule reports whether the calling file imports the module that
+// owns sym. It is deliberately module-granular: either a direct import or a
+// from-import of that module satisfies the production-to-test boundary.
+func (p *pyResolver) importsSymbolModule(cs *parser.CallSite, sym *parser.Symbol) bool {
+	target := pyModuleName(sym.File)
+	if target == "" {
+		return false
+	}
+	for visible, module := range cs.ImportNames {
+		if visible == target || pyModuleTail(module) == target {
+			return true
+		}
+	}
+	return cs.ReceiverModule != "" && pyModuleTail(cs.ReceiverModule) == target
+}
+
+func pyModuleTail(path string) string {
+	path = strings.Trim(path, ".")
+	return path[strings.LastIndexByte(path, '.')+1:]
 }
 
 // pythonTierNoteText is short on purpose: the understand ladder's last rung

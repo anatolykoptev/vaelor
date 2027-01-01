@@ -52,6 +52,7 @@ type compactTraceDoc struct {
 	TotalNodes    int                `json:"total_nodes"`
 	MaxDepth      int                `json:"max_depth,omitempty"`
 	Resolved      int                `json:"resolved,omitempty"`
+	Heuristic     int                `json:"heuristic,omitempty"`
 	Unresolved    int                `json:"unresolved,omitempty"`
 	ResolvedRatio float64            `json:"resolved_ratio,omitempty"`
 	Production    int                `json:"production_caller_count,omitempty"`
@@ -143,7 +144,8 @@ func renderCallTraceCompact(output callTraceOutput, root string, mappings []anal
 		doc := compactTraceDoc{
 			Compact: true, Symbol: output.Symbol, Direction: output.Direction, Tier: output.Tier,
 			TotalNodes: output.Stats.TotalNodes, MaxDepth: output.Stats.MaxDepth,
-			Resolved: output.Stats.Resolved, Unresolved: output.Stats.Unresolved, ResolvedRatio: output.Stats.ResolvedRatio,
+			Resolved: output.Stats.Resolved, Heuristic: output.Stats.Heuristic,
+			Unresolved: output.Stats.Unresolved, ResolvedRatio: output.Stats.ResolvedRatio,
 			Production: output.ProductionCallerCount, Warming: warming, Elided: elided,
 		}
 		doc.Tree = b.nodes(src)

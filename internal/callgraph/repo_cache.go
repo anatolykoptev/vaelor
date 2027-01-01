@@ -43,7 +43,8 @@ const cgL2KeyVersion = "v2"
 //	5: Merged graphs preserve distinct same-file method declarations.
 //	6: Python qualified calls account for module and class receivers.
 //	7: Flow JavaScript files are read with the Flow grammar.
-const ResolverVersion = 7
+//	8: Python import/local evidence constrains binding and heuristic edges are separated.
+const ResolverVersion = 8
 
 // cgL2Prefix carries the resolver version so entries cached by an older resolver
 // are never read back.
