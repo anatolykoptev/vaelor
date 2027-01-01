@@ -293,8 +293,6 @@ func isInterfaceImpl(sym *parser.Symbol, info *interfaceInfo) bool {
 }
 
 // buildCalledSet returns the set of symbols that appear as callees in any edge.
-// A function taking its own address is only a self-reference, not evidence of
-// external use; a direct recursive invocation still counts as a call.
 func buildCalledSet(edges []callgraph.CallEdge) map[*parser.Symbol]bool {
 	called := make(map[*parser.Symbol]bool)
 	for _, e := range edges {

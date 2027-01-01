@@ -21,12 +21,8 @@ type tsResolver struct {
 	// dirs is every repository directory that contains an indexed file.
 	// dirNames is the base-name index of those directories, used only to
 	// recognise a bare single-segment specifier that may be repository-local.
-	dirs     map[string]bool
-	dirNames map[string]bool
-	// files indexes indexed source files both literally and without their
-	// script extension. It lets an existing direct target (`./values` ->
-	// values.ts) prove that a non-function import is not a same-named function
-	// elsewhere, while directory/index fallbacks keep supporting re-exports.
+	dirs      map[string]bool
+	dirNames  map[string]bool
 	files     map[string]bool
 	fileBases map[string]bool
 }
@@ -135,11 +131,6 @@ func (t *tsResolver) resolveImport(cs *parser.CallSite, byName map[string][]*par
 	return callResolution{}, false
 }
 
-// importTargetsConcreteFile reports whether a relative specifier names an
-// indexed file rather than only a directory or an unresolved alias. When such
-// a file has no function of the imported name, the binding is a non-function
-// (or at least not callable as that repo function), so the proximity tiers
-// must not bind a same-named function in a neighbouring file.
 func (t *tsResolver) importTargetsConcreteFile(callerFile, module string) bool {
 	if module == "" || !strings.HasPrefix(module, ".") {
 		return false

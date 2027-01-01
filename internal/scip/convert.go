@@ -200,8 +200,6 @@ func extractDocEdges(doc *sciplib.Document, symLookup map[string]*sciplib.Symbol
 	return edges
 }
 
-// scipImportScanLimit bounds source text read only to recognise import
-// declarations. Indexers that embed Document.Text need no filesystem read.
 const scipImportScanLimit = 1 << 20
 
 func scipDocumentText(doc *sciplib.Document, projectRoot string) string {
@@ -220,10 +218,6 @@ func scipDocumentText(doc *sciplib.Document, projectRoot string) string {
 	return string(data)
 }
 
-// scipImportLineNumbers returns the 1-based lines belonging to import/use
-// declarations, including parenthesised or braced multi-line declarations.
-// Indexers do not consistently set SymbolRole_Import, so this source-shape
-// filter is the second line of defence against turning imports into calls.
 func scipImportLineNumbers(text string) map[int32]bool {
 	if text == "" {
 		return nil

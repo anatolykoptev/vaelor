@@ -23,9 +23,6 @@ type NodeKind string
 
 const ModuleCallerName = "<module>"
 
-// IsModuleCallerSymbol reports whether sym is the synthetic module-level
-// caller used to carry file-scope function-value references. It is auxiliary
-// graph plumbing, not a repository symbol.
 func IsModuleCallerSymbol(sym *Symbol) bool {
 	return sym != nil && sym.Name == ModuleCallerName && sym.Kind == KindModule
 }
@@ -156,9 +153,6 @@ type Symbol struct {
 	// "Display for Config" for impl Display for Config). Empty for free functions.
 	Receiver string
 
-	// Module is the language-specific module path that directly contains the
-	// symbol. Rust inline modules use :: separators; empty for module-level
-	// symbols and languages without module evidence.
 	Module string
 
 	// IsPublic indicates the symbol has public visibility (pub in Rust, uppercase in Go).

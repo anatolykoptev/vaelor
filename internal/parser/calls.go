@@ -225,9 +225,6 @@ func runCallQuery(q *sitter.Query, root *sitter.Node, source []byte, path string
 	return calls
 }
 
-// rustScopedQualifier returns the path qualifying a scoped_identifier name
-// (`Vec` in `Vec::<T>::default`, `crate::worker` in `crate::worker::compute`).
-// It returns empty for plain identifiers and macro names.
 func rustScopedQualifier(node *sitter.Node, source []byte) string {
 	parent := node.Parent()
 	if parent == nil || parent.Type() != "scoped_identifier" {

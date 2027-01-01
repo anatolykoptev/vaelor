@@ -209,10 +209,6 @@ func buildSymbolGraph(root string, symbols []*parser.Symbol, prScores map[string
 	return vertices, edges
 }
 
-// symbolVertexLabel keeps synthetic module callers out of the Symbol label.
-// The auxiliary vertex preserves the provenance of a file-scope reference,
-// while Symbol queries, counts, ranking and community detection continue to
-// describe only real repository symbols.
 func symbolVertexLabel(sym *parser.Symbol) string {
 	if parser.IsModuleCallerSymbol(sym) {
 		return "Module"

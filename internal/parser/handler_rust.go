@@ -41,9 +41,6 @@ func init() {
 
 func (h *rustHandler) Extensions() []string { return []string{".rs"} }
 
-// rustEnclosingModule returns the ::-joined path of inline mod items that
-// contain node. File-system modules are represented by File; this path is only
-// for lexical mod items inside one file.
 func rustEnclosingModule(node *sitter.Node, source []byte) string {
 	var parts []string
 	for parent := node.Parent(); parent != nil; parent = parent.Parent() {

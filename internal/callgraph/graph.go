@@ -338,11 +338,6 @@ func resolveCall(cs *parser.CallSite, caller *parser.Symbol, byFile, byDir, byNa
 	return callResolution{}
 }
 
-// resolveRustQualified binds a Rust path only to the symbol its qualifier
-// names. A type qualifier binds methods of that impl type; a module qualifier
-// binds free functions in that inline module or same-named source file. There
-// is deliberately no proximity or repo-wide fallback for qualified Rust paths:
-// `u32::max` is not evidence for an unrelated `Foo::max` of the same name.
 func resolveRustQualified(cs *parser.CallSite, caller *parser.Symbol, byName map[string][]*parser.Symbol) callResolution {
 	qualifier := cs.Receiver
 	if qualifier == "Self" {
