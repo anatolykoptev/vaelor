@@ -192,3 +192,18 @@ impl Foo {
 	})
 	requireIssue970Round2Edge(t, cg, "runner", "max", false)
 }
+
+func TestBuildCallGraphIssue970Round2RustCrateFileModuleResolves(t *testing.T) {
+	cg := buildRound2RepoGraph(t, map[string]string{
+		"worker.rs": "pub fn compute() {}\n",
+		"main.rs": `fn use_it<T>(x: T) {}
+fn run() {
+    use_it(crate::worker::compute);
+}
+`,
+	})
+	edge := requireIssue970Round2Edge(t, cg, "run", "compute", true)
+	if edge.Heuristic {
+		t.Errorf("crate::worker::compute is heuristic, want exact module evidence")
+	}
+}
