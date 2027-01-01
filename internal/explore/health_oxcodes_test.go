@@ -36,3 +36,31 @@ func TestOxCheckNotRunReason(t *testing.T) {
 		}
 	}
 }
+
+func TestHealthFocusFileGlob(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		files []string
+		want  string
+	}{
+		{"shared directory", []string{"focused/auth.go", "focused/user.go"}, "focused/**"},
+		{"deepest nested directory", []string{"pkg/auth/login.go", "pkg/auth/user.go"}, "pkg/auth/**"},
+		{"parent of nested file", []string{"pkg/auth/login.go", "pkg/auth/oauth/token.go"}, "pkg/auth/**"},
+		{"single file uses its directory", []string{"focused/auth.go"}, "focused/**"},
+		{"root file has no directory", []string{"main.go"}, ""},
+		{"disjoint directories", []string{"auth/login.go", "user/login.go"}, ""},
+		{"comma", []string{"pkg/a,b/auth.go"}, ""},
+		{"braces", []string{"pkg/{auth}/login.go"}, ""},
+		{"brackets", []string{"pkg/[auth]/login.go"}, ""},
+		{"star", []string{"pkg/a*auth/login.go"}, ""},
+		{"question mark", []string{"pkg/a?auth/login.go"}, ""},
+		{"backslash", []string{`pkg/a\auth/login.go`}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := healthFocusFileGlob(tc.files); got != tc.want {
+				t.Errorf("healthFocusFileGlob(%q) = %q, want %q", tc.files, got, tc.want)
+			}
+		})
+	}
+}
