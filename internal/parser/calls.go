@@ -151,7 +151,7 @@ func runCallQuery(q *sitter.Query, root *sitter.Node, source []byte, path string
 	}
 	if ecma {
 		tsImports = newTSImportIndex(root, source)
-		tsBindings = newTSBindingIndex()
+		tsBindings = newTSBindingIndex(root)
 	}
 	var calls []CallSite
 	for {

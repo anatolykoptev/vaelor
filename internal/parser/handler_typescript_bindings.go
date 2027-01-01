@@ -1,18 +1,28 @@
 package parser
 
-import sitter "github.com/smacker/go-tree-sitter"
+import (
+	"sort"
 
-// tsBindingIndex caches the non-function local bindings of TypeScript and
+	sitter "github.com/smacker/go-tree-sitter"
+)
+
+// tsBindingIndex holds the non-function local bindings of TypeScript and
 // JavaScript scopes in one parsed file. It exists for reference-position
 // captures: without it a local value such as a destructured `size` or an Error
 // object named `error` can be mistaken for a same-named function elsewhere in
 // the repository.
 type tsBindingIndex struct {
-	cache map[uintptr]map[string]bool
+	root *sitter.Node
+	// spans maps a name to the byte ranges of the outermost scopes binding it,
+	// in source order and disjoint. It is built on the first lookup: asking
+	// each reference for its parents is quadratic on minified sources.
+	spans map[string][]byteSpan
 }
 
-func newTSBindingIndex() *tsBindingIndex {
-	return &tsBindingIndex{cache: make(map[uintptr]map[string]bool)}
+type byteSpan struct{ start, end uint32 }
+
+func newTSBindingIndex(root *sitter.Node) *tsBindingIndex {
+	return &tsBindingIndex{root: root}
 }
 
 // locallyBound reports whether node names a non-function local binding visible
@@ -20,16 +30,30 @@ func newTSBindingIndex() *tsBindingIndex {
 // to function/arrow expressions are not marked: those bindings are the function
 // references this analysis is meant to keep.
 func (idx *tsBindingIndex) locallyBound(node *sitter.Node, src []byte) bool {
-	name := node.Content(src)
-	for scope := node.Parent(); scope != nil; scope = scope.Parent() {
+	if idx.spans == nil {
+		idx.build(src)
+	}
+	spans := idx.spans[node.Content(src)]
+	start := node.StartByte()
+	i := sort.Search(len(spans), func(i int) bool { return spans[i].start > start })
+	return i > 0 && node.EndByte() <= spans[i-1].end
+}
+
+func (idx *tsBindingIndex) build(src []byte) {
+	idx.spans = make(map[string][]byteSpan)
+	walkBindingScope(idx.root, func(scope *sitter.Node) bool {
 		if !isTSScopeNode(scope) {
-			continue
-		}
-		if idx.scopeNames(scope, src)[name] {
 			return true
 		}
-	}
-	return false
+		span := byteSpan{scope.StartByte(), scope.EndByte()}
+		for name := range scopeNames(scope, src) {
+			// Pre-order: a span starting inside the previous one is nested in it.
+			if prev := idx.spans[name]; len(prev) == 0 || span.start >= prev[len(prev)-1].end {
+				idx.spans[name] = append(prev, span)
+			}
+		}
+		return true
+	})
 }
 
 func isTSScopeNode(node *sitter.Node) bool {
@@ -51,11 +75,7 @@ func isTSFunctionScope(node *sitter.Node) bool {
 	return false
 }
 
-func (idx *tsBindingIndex) scopeNames(scope *sitter.Node, src []byte) map[string]bool {
-	key := scope.ID()
-	if names, ok := idx.cache[key]; ok {
-		return names
-	}
+func scopeNames(scope *sitter.Node, src []byte) map[string]bool {
 	names := make(map[string]bool)
 	if isTSFunctionScope(scope) {
 		if params := scope.ChildByFieldName("parameters"); params != nil {
@@ -78,7 +98,6 @@ func (idx *tsBindingIndex) scopeNames(scope *sitter.Node, src []byte) map[string
 			}
 		}
 	}
-	idx.cache[key] = names
 	return names
 }
 

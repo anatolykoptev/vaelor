@@ -24,10 +24,18 @@ type tsResolver struct {
 	// recognise a bare single-segment specifier that may be repository-local.
 	dirs     map[string]bool
 	dirNames map[string]bool
-	// indexedFiles is scanned only for an unresolved argument reference to an
-	// imported name; ordinary call resolution never consults it.
-	indexedFiles []string
+	// The remaining fields serve only an unresolved argument reference to an
+	// imported name; ordinary call resolution never consults them. files is
+	// looked up by extensionless path and by index-module directory, and the
+	// two caches keep each target read and answered once per build.
+	files      []string
+	byStem     map[string]int
+	byIndexDir map[string]int
+	nonFunc    map[tsImportedName]bool
+	declared   map[string]map[string]bool
 }
+
+type tsImportedName struct{ file, name string }
 
 func newTSResolver(symbols []*parser.Symbol, files []string) *tsResolver {
 	seen := make(map[string]bool, len(files)+len(symbols))
@@ -49,9 +57,22 @@ func newTSResolver(symbols []*parser.Symbol, files []string) *tsResolver {
 	}
 
 	t := &tsResolver{
-		dirs:         make(map[string]bool),
-		dirNames:     make(map[string]bool),
-		indexedFiles: append([]string(nil), paths...),
+		dirs:       make(map[string]bool),
+		dirNames:   make(map[string]bool),
+		files:      paths,
+		byStem:     make(map[string]int, len(paths)),
+		byIndexDir: make(map[string]int),
+		nonFunc:    make(map[tsImportedName]bool),
+		declared:   make(map[string]map[string]bool),
+	}
+	for i, file := range paths {
+		file = filepath.Clean(file)
+		if stem := stripECMAScriptExtension(file); !hasKey(t.byStem, stem) {
+			t.byStem[stem] = i
+		}
+		if dir := filepath.Dir(file); isECMAScriptIndexFile(file) && !hasKey(t.byIndexDir, dir) {
+			t.byIndexDir[dir] = i
+		}
 	}
 	if len(paths) == 0 {
 		return t
@@ -134,39 +155,69 @@ func (t *tsResolver) resolveImport(cs *parser.CallSite, byName map[string][]*par
 // ordinary resolver behaviour, while a value reference must not fall through
 // to an unrelated same-named function elsewhere in the repository.
 func (t *tsResolver) importDefinesNonFunction(cs *parser.CallSite, module string, byName map[string][]*parser.Symbol) bool {
-	target := ""
-	for _, file := range t.indexedFiles {
-		if ecmaImportTargetsFile(cs.File, module, file) {
-			target = file
-			break
-		}
-	}
-	if target == "" {
+	target, ok := t.importedFile(cs.File, module)
+	if !ok {
 		return false
 	}
-	for _, sym := range byName[cs.Name] {
-		if filepath.Clean(sym.File) != filepath.Clean(target) {
-			continue
-		}
-		if isFuncOrMethod(sym) {
-			return false
-		}
-		return true
+	key := tsImportedName{target, cs.Name}
+	if answer, ok := t.nonFunc[key]; ok {
+		return answer
 	}
-	data, err := (*readRepoFilePrefix.Load())(filepath.Dir(target), filepath.Base(target), maxFileBytes)
-	if err != nil {
-		return false
-	}
-	return tsSourceDefinesVariable(data, cs.Name)
+	answer := t.definesNonFunction(target, cs.Name, byName)
+	t.nonFunc[key] = answer
+	return answer
 }
 
-// tsSourceDefinesVariable recognises the exported module-level bindings the
-// symbol tier deliberately does not represent (`export const item = 1`). An
-// arrow/function-valued const is already a function symbol and returns before
-// this source scan.
-func tsSourceDefinesVariable(source []byte, name string) bool {
-	pattern := `(?m)^[ \t]*(?:export[ \t]+)?(?:declare[ \t]+)?(?:const|let|var)[ \t]+` + regexp.QuoteMeta(name) + `(?:[ \t]*[:,=,]|[ \t]*$)`
-	return regexp.MustCompile(pattern).Match(source)
+// importedFile returns the first indexed file that a relative specifier
+// targets, matching ecmaImportTargetsFile without scanning every file.
+func (t *tsResolver) importedFile(callerFile, specifier string) (string, bool) {
+	if !strings.HasPrefix(specifier, ".") {
+		return "", false
+	}
+	base := filepath.Clean(filepath.Join(filepath.Dir(callerFile), filepath.FromSlash(specifier)))
+	i, ok := t.byStem[stripECMAScriptExtension(base)]
+	if j, index := t.byIndexDir[base]; index && (!ok || j < i) {
+		i, ok = j, true
+	}
+	if !ok {
+		return "", false
+	}
+	return t.files[i], true
+}
+
+func (t *tsResolver) definesNonFunction(target, name string, byName map[string][]*parser.Symbol) bool {
+	for _, sym := range byName[name] {
+		if filepath.Clean(sym.File) == filepath.Clean(target) {
+			return !isFuncOrMethod(sym)
+		}
+	}
+	vars, ok := t.declared[target]
+	if !ok {
+		data, err := (*readRepoFilePrefix.Load())(filepath.Dir(target), filepath.Base(target), maxFileBytes)
+		if err == nil {
+			vars = tsSourceVariables(data)
+		}
+		t.declared[target] = vars
+	}
+	return vars[name]
+}
+
+// tsVariableDecl matches the module-level bindings the symbol tier
+// deliberately does not represent (`export const item = 1`).
+var tsVariableDecl = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?(?:declare[ \t]+)?(?:const|let|var)[ \t]+([^ \t\n:,=]+)(?:[ \t]*[:,=]|[ \t]*$)`)
+
+// tsSourceVariables returns the names source declares with const, let or var.
+func tsSourceVariables(source []byte) map[string]bool {
+	names := make(map[string]bool)
+	for _, match := range tsVariableDecl.FindAllSubmatch(source, -1) {
+		names[string(match[1])] = true
+	}
+	return names
+}
+
+func hasKey(m map[string]int, key string) bool {
+	_, ok := m[key]
+	return ok
 }
 
 // unresolvedImport reports whether import evidence exists but did not yield a
