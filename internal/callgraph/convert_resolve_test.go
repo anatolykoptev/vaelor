@@ -120,3 +120,27 @@ func TestMergeCallGraphs_KeepsReferenceAtDistinctLineApartFromCall(t *testing.T)
 		t.Errorf("call/reference separation lost: %+v", merged.Edges)
 	}
 }
+
+// A line that both calls and passes a function (`handler(handler)`,
+// `register(h); h()`) must keep the call when typed edges are merged.
+func TestMergeCallGraphs_SameLineReferenceKeepsTheCall(t *testing.T) {
+	caller := fnSym("same", "/r/a.go", 8, 8)
+	for _, callee := range []string{"handler", "h"} {
+		call := CallEdge{Caller: caller, CalleeName: callee, Line: 8}
+		ref := CallEdge{Caller: caller, CalleeName: callee, Line: 8, IsArgRef: true}
+		for name, tsEdges := range map[string][]CallEdge{"call first": {call, ref}, "reference first": {ref, call}} {
+			merged := MergeCallGraphs(&CallGraph{Edges: tsEdges}, &CallGraph{Edges: []CallEdge{call}})
+			var calls, refs int
+			for _, e := range merged.Edges {
+				if e.IsArgRef {
+					refs++
+				} else {
+					calls++
+				}
+			}
+			if calls != 1 || refs != 1 {
+				t.Errorf("%s, %s: calls=%d refs=%d, want 1 and 1: %+v", callee, name, calls, refs, merged.Edges)
+			}
+		}
+	}
+}

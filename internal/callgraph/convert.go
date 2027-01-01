@@ -78,13 +78,26 @@ func MergeCallGraphs(tsGraph, typedGraph *CallGraph) *CallGraph {
 		seen[edgeKey(e)] = i
 	}
 
+	// A line that both calls and passes a function has two tree-sitter edges
+	// under one key; that call must not be relabelled as a reference.
+	type callSite struct {
+		key  string
+		line uint32
+	}
+	invoked := make(map[callSite]bool)
+	for _, e := range tsGraph.Edges {
+		if !e.IsArgRef {
+			invoked[callSite{edgeKey(e), e.Line}] = true
+		}
+	}
+
 	// Start with all typed edges; append unmatched tree-sitter edges.
 	merged := make([]CallEdge, len(typedGraph.Edges), len(typedGraph.Edges)+len(tsGraph.Edges))
 	copy(merged, typedGraph.Edges)
 	for _, e := range tsGraph.Edges {
 		if typedIndex, dup := seen[edgeKey(e)]; dup {
 			if e.IsArgRef {
-				if merged[typedIndex].Line == e.Line {
+				if merged[typedIndex].Line == e.Line && !invoked[callSite{edgeKey(e), e.Line}] {
 					merged[typedIndex].IsArgRef = true
 					continue
 				}
