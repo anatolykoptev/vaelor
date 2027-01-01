@@ -53,3 +53,12 @@
   right: (expression_list
     (selector_expression
       field: (field_identifier) @call.argref_method)))
+
+(short_var_declaration
+  right: (expression_list
+    (identifier) @call.argref))
+
+(short_var_declaration
+  right: (expression_list
+    (selector_expression
+      field: (field_identifier) @call.argref_method)))

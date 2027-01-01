@@ -382,8 +382,9 @@ func rustUniqueReferenceFallback(cs *parser.CallSite, byName map[string][]*parse
 // rustReferenceBlocked suppresses fallback guesses for qualifiers that are
 // overwhelmingly not repository targets: primitive and std/core/alloc types
 // or modules, and lowercase crate-like qualifiers with no local Rust module
-// of that name. Local modules and capitalized local/type-parameter qualifiers
-// may still use the unique-name fallback.
+// of that name, and capitalized qualifiers that are not a repository type
+// (`Default::default`). Local modules and types may still use the unique-name
+// fallback.
 func rustReferenceBlocked(cs *parser.CallSite, localModules map[string]bool) bool {
 	first := cs.ReceiverModule
 	if idx := strings.Index(first, "::"); idx >= 0 {
@@ -412,10 +413,7 @@ func rustReferenceBlocked(cs *parser.CallSite, localModules map[string]bool) boo
 	case "crate", "self", "super", "Self":
 		return false
 	}
-	if localModules[first] {
-		return false
-	}
-	return first[0] == '_' || (first[0] >= 'a' && first[0] <= 'z')
+	return !localModules[first]
 }
 
 func rustLocalModuleRoots(byName map[string][]*parser.Symbol) map[string]bool {
@@ -425,7 +423,8 @@ func rustLocalModuleRoots(byName map[string][]*parser.Symbol) map[string]bool {
 			if sym.Language != langRust && filepath.Ext(sym.File) != ".rs" {
 				continue
 			}
-			if sym.Kind == parser.KindModule {
+			switch sym.Kind {
+			case parser.KindModule, parser.KindStruct, parser.KindType, parser.KindInterface:
 				roots[sym.Name] = true
 			}
 			if sym.Module != "" {

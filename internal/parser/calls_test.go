@@ -122,6 +122,8 @@ var once sync.Once
 func setup() {
 	Register("heading", renderHeading)
 	once.Do(initStealth)
+	short := shortDecl
+	method := cfg.shortMethod
 }
 `)
 	calls, err := ExtractCalls("main.go", source, ParseOpts{})
@@ -134,7 +136,7 @@ func setup() {
 		found[c.Name] = true
 	}
 
-	for _, want := range []string{"renderHeading", "initStealth"} {
+	for _, want := range []string{"renderHeading", "initStealth", "shortDecl", "shortMethod"} {
 		if !found[want] {
 			t.Errorf("missing function reference %q in extracted calls", want)
 		}

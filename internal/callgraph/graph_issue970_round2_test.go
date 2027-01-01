@@ -189,6 +189,29 @@ fn run() {
 	}
 }
 
+func TestBuildCallGraphIssue970Round2RustForeignTypeQualifierDoesNotFallBack(t *testing.T) {
+	cg := buildRound2RepoGraph(t, map[string]string{
+		"a.rs": `struct Config;
+impl Config {
+    fn default() -> Config { Config }
+}
+fn use_it<T>(x: T) {}
+fn run() {
+    use_it(Default::default);
+}
+fn own() {
+    use_it(Config::default);
+}
+`,
+	})
+	requireIssue970Round2Edge(t, cg, "own", "default", true)
+	for _, edge := range cg.Edges {
+		if edge.Caller != nil && edge.Caller.Name == "run" && edge.CalleeName == "default" && edge.Callee != nil {
+			t.Errorf("Default::default bound to a repository method: %+v", edge)
+		}
+	}
+}
+
 func TestBuildCallGraphIssue970Round2RustModuleStoredOnSymbols(t *testing.T) {
 	parsed, err := parser.ParseFile("/r/a.rs", []byte("mod worker { pub fn compute() {} }\n"), parser.ParseOpts{})
 	if err != nil {
