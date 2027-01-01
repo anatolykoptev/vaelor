@@ -12,6 +12,9 @@ func addRustImports(graph importGraph, langs importMetadata, pkg, superBase stri
 			if imp == "" {
 				continue
 			}
+			if path, _, ok := strings.Cut(imp, " as "); ok {
+				imp = path
+			}
 			imp = strings.Trim(imp, "\"'")
 			if !includeStdlib && isRustStdlib(imp) {
 				continue
@@ -95,6 +98,7 @@ func rustUseCloseBrace(s string, open int) int {
 }
 
 func splitRustUseItems(s string) []string {
+	s = stripRustUseComments(s)
 	var out []string
 	start, depth := 0, 0
 	for i := 0; i < len(s); i++ {
@@ -116,6 +120,44 @@ func splitRustUseItems(s string) []string {
 		out = append(out, item)
 	}
 	return out
+}
+
+func stripRustUseComments(s string) string {
+	if !strings.Contains(s, "//") && !strings.Contains(s, "/*") {
+		return s
+	}
+	var out strings.Builder
+	out.Grow(len(s))
+	for i := 0; i < len(s); {
+		if i+1 < len(s) && s[i] == '/' && s[i+1] == '/' {
+			for i < len(s) && s[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if i+1 < len(s) && s[i] == '/' && s[i+1] == '*' {
+			depth := 1
+			i += 2
+			for i < len(s) && depth > 0 {
+				if i+1 < len(s) && s[i] == '/' && s[i+1] == '*' {
+					depth++
+					i += 2
+					continue
+				}
+				if i+1 < len(s) && s[i] == '*' && s[i+1] == '/' {
+					depth--
+					i += 2
+					continue
+				}
+				i++
+			}
+			out.WriteByte(' ')
+			continue
+		}
+		out.WriteByte(s[i])
+		i++
+	}
+	return out.String()
 }
 
 func joinRustUsePath(prefix, item string) string {

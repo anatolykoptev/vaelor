@@ -114,11 +114,19 @@ func addImports(graph importGraph, langs importMetadata, pkg, language string, i
 // imports resolution could not prove local. A local Python package named
 // logging therefore survives while an unresolved import os is still hidden
 // unless include_stdlib is set.
-func filterNonLocalStdlibImports(parsed parsedImportGraph) {
+func filterNonLocalStdlibImports(parsed parsedImportGraph, imports importMetadata) {
 	for pkg, deps := range parsed.graph {
 		for dep := range deps {
 			if _, local := parsed.localEdges[pkg][dep]; local {
 				continue
+			}
+			if info := imports[pkg][dep]; info != nil {
+				if _, rust := info.languages["rust"]; rust {
+					if isRustStdlib(dep) {
+						delete(deps, dep)
+					}
+					continue
+				}
 			}
 			if goutil.IsStdlibImport(dep) {
 				delete(deps, dep)

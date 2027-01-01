@@ -230,7 +230,7 @@ func BuildDepGraph(ctx context.Context, input DepGraphInput) (string, error) {
 		graph, imports := buildImportGraphWithLanguages(root, results, true)
 		parsed := resolver.resolveGraph(graph, imports)
 		if !input.IncludeStdlib {
-			filterNonLocalStdlibImports(parsed)
+			filterNonLocalStdlibImports(parsed, imports)
 		}
 		return parsed
 	}

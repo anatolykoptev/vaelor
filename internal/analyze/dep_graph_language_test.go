@@ -175,6 +175,72 @@ func TestDepGraphExpandsRustUseBraceGroups(t *testing.T) {
 	}
 }
 
+func TestDepGraphDefaultExternalOutputKeepsRustCrates(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for name, src := range map[string]string{
+		"src/api/mod.rs": "use serde::{Serialize, Deserialize};\nuse tokio::sync::Mutex;\nuse anyhow::Result;\n",
+		"src/lib.rs":     "pub mod api;\n",
+		"web/index.ts":   "import React from \"react\";\nimport dotted from \"example.com/lib\";\nexport const x = [React, dotted];\n",
+		"app/main.py":    "import requests\nimport example.com.lib\n",
+	} {
+		writeFile(t, filepath.Join(root, filepath.FromSlash(name)), src)
+	}
+
+	var got map[string][]string
+	if err := json.Unmarshal([]byte(depGraph(t, root, "json")), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{
+		"src/api": {"anyhow::Result", "serde::Deserialize", "serde::Serialize", "tokio::sync::Mutex"},
+		"web":     {"example.com/lib"},
+		"app":     {"example.com.lib"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("graph = %v, want default external output %v", got, want)
+	}
+}
+
+func TestDepGraphRustUseAliasesResolveLocalModules(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for name, src := range map[string]string{
+		"src/api/mod.rs":     "use crate::cfg as config;\nuse crate::net::tcp as t;\n",
+		"src/lib.rs":         "pub mod api;\n",
+		"src/cfg/mod.rs":     "pub struct Config;\n",
+		"src/net/mod.rs":     "pub mod tcp;\n",
+		"src/net/tcp/mod.rs": "pub struct Tcp;\n",
+	} {
+		writeFile(t, filepath.Join(root, filepath.FromSlash(name)), src)
+	}
+
+	got := focusedAdjacency(t, root, "src/api/mod.rs", 1)
+	want := map[string][]string{"src/api": {"src/cfg", "src/net/tcp"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("graph = %v, want aliased Rust imports %v", got, want)
+	}
+}
+
+func TestDepGraphRustUseItemsIgnoreComments(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for name, src := range map[string]string{
+		"src/api/mod.rs": "use crate::{\n // storage, and config\n db,\n cfg, // trailing\n log,\n};\n",
+		"src/lib.rs":     "pub mod api;\n",
+		"src/db/mod.rs":  "pub struct Db;\n",
+		"src/cfg/mod.rs": "pub struct Config;\n",
+		"src/log/mod.rs": "pub struct Log;\n",
+	} {
+		writeFile(t, filepath.Join(root, filepath.FromSlash(name)), src)
+	}
+
+	got := focusedAdjacency(t, root, "src/api/mod.rs", 1)
+	want := map[string][]string{"src/api": {"src/cfg", "src/db", "src/log"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("graph = %v, want commented use items %v", got, want)
+	}
+}
+
 func TestDepGraphRustSuperDependsOnTheImportingFileKind(t *testing.T) {
 	t.Parallel()
 	files := func(importingFile string) map[string]string {
