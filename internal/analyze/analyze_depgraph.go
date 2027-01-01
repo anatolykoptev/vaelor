@@ -12,16 +12,29 @@ import (
 
 	"github.com/anatolykoptev/vaelor/internal/fsutil"
 	"github.com/anatolykoptev/vaelor/internal/goutil"
-	"github.com/anatolykoptev/vaelor/internal/importresolve"
 	"github.com/anatolykoptev/vaelor/internal/ingest"
 )
 
 // importGraph maps a package path to the set of packages it imports.
 type importGraph map[string]map[string]struct{}
 
+// importLanguages records which language declared each package-level import.
+// Import resolution rules differ by language: a bare Python package can be
+// local, while the same bare JavaScript package name is external unless an
+// alias proves otherwise.
+type importLanguages map[string]map[string]map[string]struct{}
+
 // buildImportGraph builds a package-level import graph from parse results.
 func buildImportGraph(root string, results []fileParseResult, includeStdlib bool) importGraph {
+	graph, _ := buildImportGraphWithLanguages(root, results, includeStdlib)
+	return graph
+}
+
+// buildImportGraphWithLanguages builds the import graph and remembers the
+// language of every import for the dependency graph's resolver.
+func buildImportGraphWithLanguages(root string, results []fileParseResult, includeStdlib bool) (importGraph, importLanguages) {
 	graph := make(importGraph)
+	langs := make(importLanguages)
 
 	for _, pr := range results {
 		if pr.result == nil || len(pr.result.Imports) == 0 {
@@ -29,28 +42,46 @@ func buildImportGraph(root string, results []fileParseResult, includeStdlib bool
 		}
 		pkg := goutil.PackageDir(root, pr.file.Path)
 		if pr.result.Language == "rust" {
-			addRustImports(graph, pkg, pr.result.Imports, includeStdlib)
+			addRustImports(graph, langs, pkg, pr.result.Imports, includeStdlib)
 		} else {
-			addImports(graph, pkg, pr.result.Imports, includeStdlib)
+			addImports(graph, langs, pkg, pr.result.Language, pr.result.Imports, includeStdlib)
 		}
 	}
 
-	return graph
+	return graph, langs
 }
 
-// addImports inserts all valid imports for a package into the graph.
-func addImports(graph importGraph, pkg string, imports []string, includeStdlib bool) {
+func recordImportLanguage(langs importLanguages, pkg, dep, language string) {
+	if langs == nil || language == "" {
+		return
+	}
+	if _, ok := langs[pkg]; !ok {
+		langs[pkg] = make(map[string]map[string]struct{})
+	}
+	if _, ok := langs[pkg][dep]; !ok {
+		langs[pkg][dep] = make(map[string]struct{})
+	}
+	langs[pkg][dep][language] = struct{}{}
+}
+
+func addGraphImport(graph importGraph, langs importLanguages, pkg, dep, language string) {
 	if _, ok := graph[pkg]; !ok {
 		graph[pkg] = make(map[string]struct{})
 	}
+	graph[pkg][dep] = struct{}{}
+	recordImportLanguage(langs, pkg, dep, language)
+}
+
+// addImports inserts all valid imports for a package into the graph.
+func addImports(graph importGraph, langs importLanguages, pkg, language string, imports []string, includeStdlib bool) {
 	for _, imp := range imports {
 		if imp == "" {
 			continue
 		}
-		if !includeStdlib && goutil.IsStdlibImport(imp) {
+		if !includeStdlib && language == "go" && goutil.IsStdlibImport(imp) {
 			continue
 		}
-		graph[pkg][imp] = struct{}{}
+		addGraphImport(graph, langs, pkg, imp, language)
 	}
 }
 
@@ -61,53 +92,6 @@ func resolveGoModuleImport(dep string, modules map[string]string) (string, bool)
 		}
 	}
 	return "", false
-}
-
-// localImportResolver returns a function that renames each import of a package in
-// this repository to the directory that keys the package in the graph. Cycle detection and the root
-// list need both ends of an edge to use the same name. A Go import is local when
-// a go.mod in the repository declares its module, a relative import when its
-// target exists. Any other import keeps its path: matching by suffix would turn
-// github.com/pkg/errors into a local pkg/errors. files is every file an import
-// may point to, parsed or not.
-func localImportResolver(root string, files []*ingest.File) func(importGraph) importGraph {
-	pkgDirs := make(map[string]struct{})
-	fileSet := make(map[string]struct{}, len(files))
-	for _, f := range files {
-		pkgDirs[filepath.Dir(f.RelPath)] = struct{}{}
-		fileSet[f.RelPath] = struct{}{}
-	}
-	modules := goModuleDirs(root, pkgDirs)
-	r := importresolve.New(pkgDirs, fileSet, importresolve.Config{})
-	rootPkg := goutil.PackageDir(root, filepath.Join(root, "file"))
-
-	localDir := func(dep, pkg string) (string, bool) {
-		if strings.HasPrefix(dep, "./") || strings.HasPrefix(dep, "../") {
-			if pkg == rootPkg {
-				pkg = "."
-			}
-			return r.Resolve(dep, pkg)
-		}
-		return resolveGoModuleImport(dep, modules)
-	}
-
-	return func(graph importGraph) importGraph {
-		out := make(importGraph, len(graph))
-		for pkg, deps := range graph {
-			out[pkg] = make(map[string]struct{}, len(deps))
-			for dep := range deps {
-				if dir, ok := localDir(dep, pkg); ok {
-					if dep = dir; dep == "." {
-						dep = rootPkg
-					}
-				}
-				if dep != pkg {
-					out[pkg][dep] = struct{}{}
-				}
-			}
-		}
-		return out
-	}
 }
 
 // goModuleDirs maps each module path declared by a go.mod in dirs or their
@@ -149,7 +133,7 @@ var goModuleLine = regexp.MustCompile(`(?m)^module\s*\(?\s*"?([^\s"()]+)`)
 // parse runs once per level, so only the packages shown are read.
 func focusedImportGraph(
 	root string, files []*ingest.File, focus string, depth int,
-	parse func([]*ingest.File) importGraph,
+	parse func([]*ingest.File) parsedImportGraph,
 ) importGraph {
 	pkgFiles := make(map[string][]*ingest.File)
 	seen := make(map[string]bool)
@@ -170,9 +154,13 @@ func focusedImportGraph(
 			level = append(level, pkgFiles[pkg]...)
 		}
 		frontier = nil
-		for pkg, deps := range parse(level) {
+		parsed := parse(level)
+		for pkg, deps := range parsed.graph {
 			graph[pkg] = deps
 			for dep := range deps {
+				if _, local := parsed.localEdges[pkg][dep]; !local {
+					continue
+				}
 				if !seen[dep] && pkgFiles[dep] != nil {
 					seen[dep] = true
 					frontier = append(frontier, dep)

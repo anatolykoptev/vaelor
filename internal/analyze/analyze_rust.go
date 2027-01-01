@@ -3,10 +3,7 @@ package analyze
 import "strings"
 
 // addRustImports handles Rust use declarations for the import graph.
-func addRustImports(graph importGraph, pkg string, imports []string, includeStdlib bool) {
-	if _, ok := graph[pkg]; !ok {
-		graph[pkg] = make(map[string]struct{})
-	}
+func addRustImports(graph importGraph, langs importLanguages, pkg string, imports []string, includeStdlib bool) {
 	for _, imp := range imports {
 		if imp == "" {
 			continue
@@ -18,7 +15,7 @@ func addRustImports(graph importGraph, pkg string, imports []string, includeStdl
 		if strings.HasPrefix(imp, "self::") {
 			continue
 		}
-		graph[pkg][imp] = struct{}{}
+		addGraphImport(graph, langs, pkg, imp, "rust")
 	}
 }
 
