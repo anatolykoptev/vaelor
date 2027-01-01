@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,11 +21,14 @@ import (
 // phraseGitHub answers each search by the first matching phrase and serves
 // one Go source file from any repository.
 type phraseGitHub struct {
+	mu      sync.Mutex
 	hits    map[string][]forge.RepoSearchResult
 	queries []string
 }
 
 func (s *phraseGitHub) SearchRepos(_ context.Context, q, _ string) (forge.RepoSearchPage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.queries = append(s.queries, q)
 	phrase, _, _ := strings.Cut(q, " is:public")
 	return forge.RepoSearchPage{Results: s.hits[phrase]}, nil
@@ -92,7 +96,8 @@ func TestModelPhrasesFollowTheExistingOnes(t *testing.T) {
 	t.Parallel()
 	public := GitHubQuery{Query: "merge sorted windows"}
 	without := &phraseGitHub{}
-	if _, err := GitHubReuse(t.Context(), Input{}, public, without); err != nil {
+	before, err := GitHubReuse(t.Context(), Input{}, public, without)
+	if err != nil {
 		t.Fatal(err)
 	}
 	with := &phraseGitHub{}
@@ -102,9 +107,14 @@ func TestModelPhrasesFollowTheExistingOnes(t *testing.T) {
 		t.Fatal(err)
 	}
 	// "Merge Sorted" repeats an existing phrase. Only two more are added.
-	want := append(slices.Clone(without.queries),
+	want := append(slices.Clone(before.Queries),
 		"interval tree is:public archived:false fork:false", "k-way merge is:public archived:false fork:false")
-	if len(without.queries) != 2 || !slices.Equal(with.queries, want) || !slices.Equal(r.Queries, want) ||
+	// The model phrases are sent together, so their requests have no order.
+	sent := with.queries
+	if len(sent) == len(want) {
+		slices.Sort(sent[2:])
+	}
+	if len(before.Queries) != 2 || !slices.Equal(sent, want) || !slices.Equal(r.Queries, want) ||
 		!slices.Equal(r.ModelQueries, want[2:]) {
 		t.Fatalf("queries = %v, model = %v", with.queries, r.ModelQueries)
 	}
@@ -207,8 +217,13 @@ type limitedGitHub struct {
 }
 
 func (s *limitedGitHub) SearchRepos(ctx context.Context, q, sort string) (forge.RepoSearchPage, error) {
-	if len(s.queries) >= s.allowed {
+	s.mu.Lock()
+	limited := len(s.queries) >= s.allowed
+	if limited {
 		s.queries = append(s.queries, q)
+	}
+	s.mu.Unlock()
+	if limited {
 		return forge.RepoSearchPage{}, forge.NewGitHubAPIError(http.StatusForbidden, "limit")
 	}
 	return s.phraseGitHub.SearchRepos(ctx, q, sort)
@@ -218,7 +233,8 @@ func (s *limitedGitHub) SearchRepos(ctx context.Context, q, sort string) (forge.
 // phrases from the description, and a limit keeps what was already found.
 func TestSearchLimitKeepsEarlierResultsAndStops(t *testing.T) {
 	t.Parallel()
-	for allowed, sent := range map[int]int{1: 2, 2: 3} {
+	// The two model phrases are sent together, after the description.
+	for allowed, sent := range map[int]int{1: 2, 2: 4} {
 		s := &limitedGitHub{allowed: allowed, phraseGitHub: phraseGitHub{hits: map[string][]forge.RepoSearchResult{
 			"merge sorted windows": {{FullName: "demo/found"}},
 		}}}

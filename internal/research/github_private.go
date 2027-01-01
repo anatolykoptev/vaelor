@@ -22,7 +22,24 @@ type researchClient interface {
 	PrivateOwnerGroups() [][]string
 	SearchPrivateRepos(ctx context.Context, query string, group int) (forge.RepoSearchPage, error)
 	SearchPrivateCode(ctx context.Context, query string, group int) ([]forge.CodeHit, bool, error)
+	SharedCodeSearch() (ok, alsoPrivate bool)
+	SearchPublicCode(ctx context.Context, query string) ([]forge.CodeHit, bool, error)
 	ResearchNotes() []string
+}
+
+// publicOnlySource is a research client whose private owners are left out, as
+// if none were listed.
+type publicOnlySource struct {
+	githubSource
+	researchClient
+}
+
+func (publicOnlySource) MayReadPrivate(string) bool     { return false }
+func (publicOnlySource) PrivateOwnerGroups() [][]string { return nil }
+
+func (s publicOnlySource) SharedCodeSearch() (ok, alsoPrivate bool) {
+	ok, _ = s.researchClient.SharedCodeSearch()
+	return ok, false
 }
 
 var errMissing = errors.New("no such GitHub repository")
@@ -91,10 +108,14 @@ func (out *GitHubReport) searchPrivate(ctx context.Context, q GitHubQuery, phras
 			rejected[i] = rejectedToken(err)
 			continue
 		}
-		pages = append(pages, slices.DeleteFunc(slices.Clone(found[i].Results), func(r forge.RepoSearchResult) bool {
+		results := slices.DeleteFunc(slices.Clone(found[i].Results), func(r forge.RepoSearchResult) bool {
 			owner, _, _ := strings.Cut(r.FullName, "/")
 			return !r.Private || !slices.ContainsFunc(owners, func(o string) bool { return strings.EqualFold(o, owner) })
-		}))
+		})
+		for _, r := range results {
+			out.note(r.FullName, Finding{Phrase: strings.TrimSuffix(phrase, " in:readme")})
+		}
+		pages = append(pages, results)
 	}
 	return pages, rejected
 }
@@ -150,7 +171,7 @@ func (out *GitHubReport) searchPrivateCode(ctx context.Context, q GitHubQuery, p
 			out.Warnings = append(out.Warnings, "private code search for "+strings.Join(owners, ", ")+": "+sourceIssue(group.err))
 		}
 		incomplete = incomplete || group.incomplete
-		for _, hits := range group.hits {
+		for n, hits := range group.hits {
 			var list []string
 			for _, hit := range hits {
 				owner, _, _ := strings.Cut(hit.Repo, "/")
@@ -165,6 +186,7 @@ func (out *GitHubReport) searchPrivateCode(ctx context.Context, q GitHubQuery, p
 				if !slices.Contains(found[key].matched, hit.Path) {
 					found[key].matched = append(found[key].matched, hit.Path)
 				}
+				out.note(hit.Repo, Finding{Phrase: phrases[n], Model: n > 0, Code: true})
 				list = append(list, key)
 			}
 			lists = append(lists, list)

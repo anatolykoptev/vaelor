@@ -284,6 +284,12 @@ GitHub research is anonymous by default: 60 requests an hour and 10 searches a m
 
 The token is sent only to `https://api.github.com`, redirects are not followed, and a rejected token is reported without falling back to anonymous access. Only public repositories are read, even if the token can see more.
 
+Each project reports `files_read` and `eligible`. A miss says "not found in N of M eligible files": the rest were not read, so it is not evidence of absence. `found_by` lists the searches that returned a project, with `model` on a model phrase and `code` on a code search.
+
+Candidates and independent searches run at the same time, with at most four requests in flight for public repositories and four for private ones. The report keeps its order, and lists a project that the time budget ended before, saying so.
+
+With a token, research also runs GitHub code search inside the public repositories it inspects, to choose more files to read on top of the ones their paths suggest. It sends pairs of words from the `--github-query` text (and the first model phrase), at most three searches a request under one 8 second limit. Code search covers the default branch only.
+
 To also search and read private repositories, list their owners:
 
 ```bash
@@ -294,6 +300,7 @@ export RESEARCH_GITHUB_PRIVATE_OWNERS="my-user,my-org=$MY_ORG_TOKEN"
 - Such a token needs read-only access to Contents and Metadata of those repositories. A GitHub App installation token covers one owner, so give each its own entry.
 - At most five owners are used. Each distinct token adds one repository search and up to two code searches: one for the description and one for the first model phrase. Tokens are searched at the same time, and a repository search that takes over 6 seconds is dropped with a warning. GitHub code search sees the default branch only and files under 384 KB (research reads files up to 256 KB), and allows 10 searches a minute for each token. A failed code search leaves the repository search results and a warning. A `user:OWNER` code search also returns that owner's public files and only one page of 100 hits is read, so an owner with much public code can hide private matches, and GitHub searches the code only of repositories active in the last year.
 - A `github_query` with anything other than letters, digits, spaces and `- _ . , + # / ' ?` (search syntax such as `:` or `@`, quotes, parentheses) is searched anonymously and without private repositories. The report then warns that they were not searched.
+- `--github-skip-private` (MCP `github_skip_private`) leaves the private owners out of one request.
 - Private results are ranked apart from public ones, appear in `private_examples`, and carry `"private": true`. Do not copy them into public work.
 - Private repositories of any other owner are reported like missing ones, except that an SSO 403 can reveal a repository named explicitly.
 - On a shared MCP server, **every client that can call the tool can read those private repositories.**
