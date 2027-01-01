@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"net/http"
 	"slices"
@@ -255,7 +254,7 @@ func GitHubReuse(ctx context.Context, local Input, public GitHubQuery, client gi
 		for _, p := range out.Projects {
 			read, eligible = read+p.Files, eligible+p.Eligible
 		}
-		out.Warnings = append(out.Warnings, fmt.Sprintf("no implementation verified: not found in %d of %d eligible files", read, eligible))
+		out.Warnings = append(out.Warnings, "no implementation verified: "+missCount(read, eligible))
 	}
 	if modelWarning != "" {
 		out.Warnings = append(out.Warnings, modelWarning)

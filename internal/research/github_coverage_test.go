@@ -23,3 +23,14 @@ func TestMissSaysHowManyFilesWereRead(t *testing.T) {
 		t.Fatalf("warnings = %q", r.Warnings)
 	}
 }
+
+func TestEmptyMissSaysNoFilesWereRead(t *testing.T) {
+	t.Parallel()
+	r, err := GitHubReuse(t.Context(), Input{}, GitHubQuery{Query: "merge sorted windows", Repos: []string{"demo/source"}}, &sourceFixture{files: map[string]string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(r.Warnings, "no implementation verified: no files were read") {
+		t.Fatalf("warnings = %q", r.Warnings)
+	}
+}
