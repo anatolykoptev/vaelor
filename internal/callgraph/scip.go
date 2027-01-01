@@ -136,11 +136,6 @@ func trySCIPResolution(ctx context.Context, root string, files []*ingest.File, t
 	return ConvertToCallGraph(allTypedEdges, tsSymbols)
 }
 
-// indexOneLanguage runs the SCIP indexer for a single language, using the
-// content-addressed cache to skip re-indexing when source files haven't
-// changed. Returns the typed edges and true on success, nil and false on
-// any failure. contentHash is the pre-computed CacheKey(root) to avoid
-// redundant filesystem walks when indexing multiple languages.
 func convertSCIPIndex(idx *gocodescip.Index, root string) []goanalysis.TypedEdge {
 	if idx.Metadata == nil {
 		idx.Metadata = &sciplib.Metadata{}
@@ -149,6 +144,11 @@ func convertSCIPIndex(idx *gocodescip.Index, root string) []goanalysis.TypedEdge
 	return gocodescip.ConvertToEdges(idx)
 }
 
+// indexOneLanguage runs the SCIP indexer for a single language, using the
+// content-addressed cache to skip re-indexing when source files haven't
+// changed. Returns the typed edges and true on success, nil and false on
+// any failure. contentHash is the pre-computed CacheKey(root) to avoid
+// redundant filesystem walks when indexing multiple languages.
 func indexOneLanguage(ctx context.Context, cfg gocodescip.IndexerConfig, lang, root, contentHash string) ([]goanalysis.TypedEdge, bool) {
 	// Content-addressed cache: keyed by language + content hash so each
 	// language gets its own cache entry (rust-analyzer and scip-typescript
