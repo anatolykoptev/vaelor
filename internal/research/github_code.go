@@ -103,6 +103,7 @@ func (out *GitHubReport) searchPublicCode(ctx context.Context, q GitHubQuery, mo
 	for i := range hits {
 		for _, hit := range hits[i] {
 			if _, asked := index[strings.ToLower(hit.Repo)]; asked && !hit.Private {
+				out.note(hit.Repo, Finding{Phrase: phrases[i], Model: i >= plain, Code: true})
 				lists[i] = append(lists[i], strings.ToLower(hit.Repo)+"\x00"+hit.Path)
 			}
 		}

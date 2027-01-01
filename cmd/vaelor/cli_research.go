@@ -203,6 +203,9 @@ func shrinkResearchReport(r *research.GitHubReport) bool {
 		return true
 	case len(r.Queries) > 0:
 		r.Queries, r.ModelQueries = nil, nil
+		for i := range r.Projects {
+			r.Projects[i].FoundBy = nil
+		}
 	case dropExtraProjects(r):
 		return true
 	case len(r.Examples) == 1 && trimExample(&r.Examples[0], r.Local):

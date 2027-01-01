@@ -362,3 +362,20 @@ func TestResearchOpenSearchLooksInsidePublicCandidates(t *testing.T) {
 	f.research(t, env)
 	assert.ElementsMatch(t, []string{"event relay repo:open/lib", "event relay user:mine", "message bus user:mine"}, f.codeSearches())
 }
+
+func TestResearchReportsThePhraseThatFoundEachProject(t *testing.T) {
+	f := &fakeGitHub{phrases: `["message bus"]`, code: []fakeCodeHit{
+		{phrase: "message bus", repo: "open/lib", path: "relay.go", public: true},
+		{phrase: "message bus", repo: "mine/model", path: "zz.go"},
+	}}
+	r, out := f.research(t, map[string]string{
+		"RESEARCH_GITHUB_TOKEN": sharedToken, "RESEARCH_GITHUB_PRIVATE_OWNERS": "mine=" + ownerToken,
+		"RESEARCH_LLM_BASE": "http://model.invalid/v1", "RESEARCH_LLM_MODEL": "m",
+	})
+	assert.Equal(t, []research.Finding{
+		{Phrase: "event relay"},
+		{Phrase: "message bus", Model: true},
+		{Phrase: "message bus", Model: true, Code: true},
+	}, projectByName(r, "open/lib").FoundBy, out)
+	assert.Equal(t, []research.Finding{{Phrase: "message bus", Model: true, Code: true}}, projectByName(r, "mine/model").FoundBy, out)
+}

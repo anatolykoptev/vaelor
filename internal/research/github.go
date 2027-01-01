@@ -62,6 +62,26 @@ type GitHubReport struct {
 	PrivateExamples []Example `json:"private_examples,omitempty"`
 	Warnings        []string  `json:"warnings,omitempty"`
 	Truncated       bool      `json:"truncated,omitempty"`
+	found           map[string][]Finding
+}
+
+// Finding is a phrase whose search returned a project.
+type Finding struct {
+	Phrase string `json:"phrase"`
+	// Model marks a phrase that a model suggested.
+	Model bool `json:"model,omitempty"`
+	// Code marks a search of the code. Other searches match repositories.
+	Code bool `json:"code,omitempty"`
+}
+
+func (out *GitHubReport) note(repo string, f Finding) {
+	key := strings.ToLower(repo)
+	if out.found == nil {
+		out.found = make(map[string][]Finding)
+	}
+	if !slices.Contains(out.found[key], f) {
+		out.found[key] = append(out.found[key], f)
+	}
 }
 
 type LocalMatch struct {
@@ -91,6 +111,9 @@ type ProjectScan struct {
 	Issue     string `json:"issue,omitempty"`
 	// Private marks a repository that must not be copied into public work.
 	Private bool `json:"private,omitempty"`
+	// FoundBy lists the searches that returned the project. It is empty for
+	// a named repository that no code search matched.
+	FoundBy []Finding `json:"found_by,omitempty"`
 }
 
 // Example describes one implementation. References are syntax evidence,
@@ -227,6 +250,7 @@ func GitHubReuse(ctx context.Context, local Input, public GitHubQuery, client gi
 			break
 		}
 		scan, examples := p.inspect(external, client, public)
+		scan.FoundBy = out.found[strings.ToLower(scan.Repo)]
 		out.Projects = append(out.Projects, scan)
 		out.Examples = append(out.Examples, examples...)
 	}
@@ -370,7 +394,7 @@ func (out *GitHubReport) discover(ctx context.Context, q GitHubQuery, client git
 	if !plain {
 		searchCtx = forge.WithoutResearchToken(ctx)
 	}
-	search := func(phrase string) string {
+	search := func(phrase string, model bool) string {
 		searched = append(searched, strings.TrimSuffix(phrase, " in:readme"))
 		query := phrase + " is:public archived:false fork:false"
 		if q.Language != "" {
@@ -387,7 +411,11 @@ func (out *GitHubReport) discover(ctx context.Context, q GitHubQuery, client git
 			out.Warnings = append(out.Warnings, "GitHub reported incomplete repository search results")
 		}
 		// A token can see private repositories. None of them may enter here.
-		ranked = append(ranked, slices.DeleteFunc(slices.Clone(page.Results), func(r forge.RepoSearchResult) bool { return r.Private }))
+		results := slices.DeleteFunc(slices.Clone(page.Results), func(r forge.RepoSearchResult) bool { return r.Private })
+		for _, r := range results {
+			out.note(r.FullName, Finding{Phrase: strings.TrimSuffix(phrase, " in:readme"), Model: model})
+		}
+		ranked = append(ranked, results)
 		return query
 	}
 	access, _ := client.(researchClient)
@@ -402,7 +430,7 @@ func (out *GitHubReport) discover(ctx context.Context, q GitHubQuery, client git
 		if i == 1 && len(ranked) != 0 {
 			phrase = followupPhrase(queries[0], phrase, ranked[0])
 		}
-		search(phrase)
+		search(phrase, false)
 	}
 	var added []string
 	var warning string
@@ -417,7 +445,7 @@ func (out *GitHubReport) discover(ctx context.Context, q GitHubQuery, client git
 				continue
 			}
 			added = append(added, phrase)
-			out.ModelQueries = append(out.ModelQueries, search(phrase))
+			out.ModelQueries = append(out.ModelQueries, search(phrase, true))
 		}
 	}
 	if len(queries) == 0 && len(added) == 0 {
