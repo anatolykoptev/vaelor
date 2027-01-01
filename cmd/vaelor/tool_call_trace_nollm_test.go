@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/anatolykoptev/go-kit/llm"
@@ -45,5 +47,38 @@ func TestCallTrace_NoLLM_NarrativeEmpty(t *testing.T) {
 	}
 	if output.Symbol != "main" {
 		t.Errorf("expected Symbol=main, got: %q", output.Symbol)
+	}
+}
+
+func TestCallTraceHeuristicRatioSeparatesExact(t *testing.T) {
+	result := &callgraph.TraceResult{
+		TotalNodes: 4,
+		MaxDepth:   1,
+		Resolved:   1,
+		Unresolved: 2,
+	}
+	heuristicField := reflect.ValueOf(result).Elem().FieldByName("Heuristic")
+	if !heuristicField.IsValid() {
+		t.Fatal("TraceResult.Heuristic missing")
+	}
+	heuristicField.SetInt(1)
+
+	output := buildCallTraceOutput(context.Background(), "main", "callees", result, analyze.Deps{}, true)
+	raw, err := json.Marshal(output.Stats)
+	if err != nil {
+		t.Fatalf("marshal stats: %v", err)
+	}
+	var stats map[string]any
+	if err := json.Unmarshal(raw, &stats); err != nil {
+		t.Fatalf("unmarshal stats: %v", err)
+	}
+	if stats["heuristic"] != float64(1) {
+		t.Errorf("heuristic = %v, want 1", stats["heuristic"])
+	}
+	if stats["resolved_meaning"] != "exact edges only" {
+		t.Errorf("resolved_meaning = %v, want exact edges only", stats["resolved_meaning"])
+	}
+	if stats["resolved_ratio"] != float64(0.25) {
+		t.Errorf("resolved_ratio = %v, want 0.25 (exact/(exact+heuristic+unresolved))", stats["resolved_ratio"])
 	}
 }

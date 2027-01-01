@@ -212,7 +212,7 @@ func (g *goResolver) methodCandidates(name string) int {
 	return n
 }
 
-func (g *goResolver) resolve(cs *parser.CallSite) *parser.Symbol {
+func (g *goResolver) resolve(cs *parser.CallSite) callResolution {
 	callDir := filepath.Dir(cs.File)
 	bare := cs.Receiver == ""
 
@@ -221,7 +221,7 @@ func (g *goResolver) resolve(cs *parser.CallSite) *parser.Symbol {
 	// name-only rules below cannot see (issue #835).
 	if !bare && g.methodCandidates(cs.Name) > 1 {
 		if sym := g.resolveFieldMethod(cs); sym != nil {
-			return sym
+			return callResolution{sym: sym}
 		}
 	}
 
@@ -241,15 +241,15 @@ func (g *goResolver) resolve(cs *parser.CallSite) *parser.Symbol {
 		return g.samePackageFamily(cs, sym)
 	}
 	if found := findByNameWhere(g.byFile[cs.File], cs.Name, inPackage); found != nil {
-		return found
+		return callResolution{sym: found, heuristic: !bare && cs.Receiver != found.Receiver}
 	}
 	if found := findByNameWhere(g.byDir[callDir], cs.Name, inPackage); found != nil {
-		return found
+		return callResolution{sym: found, heuristic: !bare && cs.Receiver != found.Receiver}
 	}
 
 	scope := g.scope(cs.File)
 	if bare {
-		return g.resolveDotImported(cs, scope)
+		return callResolution{sym: g.resolveDotImported(cs, scope)}
 	}
 	return g.resolveQualified(cs, scope)
 }
@@ -303,7 +303,7 @@ func (g *goResolver) resolveDotImported(cs *parser.CallSite, scope *goFileScope)
 
 // resolveQualified resolves `q.Name` to a function of an imported package, or
 // to a method reached through the value q.
-func (g *goResolver) resolveQualified(cs *parser.CallSite, scope *goFileScope) *parser.Symbol {
+func (g *goResolver) resolveQualified(cs *parser.CallSite, scope *goFileScope) callResolution {
 	callDir := filepath.Dir(cs.File)
 	cands := g.byName[cs.Name]
 
@@ -330,9 +330,9 @@ func (g *goResolver) resolveQualified(cs *parser.CallSite, scope *goFileScope) *
 		}
 		if hit != nil {
 			if ambiguous {
-				return nil
+				return callResolution{}
 			}
-			return hit
+			return callResolution{sym: hit}
 		}
 	}
 
@@ -341,13 +341,46 @@ func (g *goResolver) resolveQualified(cs *parser.CallSite, scope *goFileScope) *
 	// package function is never bound without import evidence: the header
 	// must name the package under the caller's qualifier.
 	if len(cands) != 1 || filepath.Dir(cands[0].File) == callDir {
-		return nil
+		return callResolution{}
 	}
 	sym := cands[0]
 	if sym.Kind == parser.KindMethod {
-		return sym
+		return callResolution{sym: sym, heuristic: true}
 	}
-	return nil
+	return callResolution{}
+}
+
+// importsSymbolPackage reports whether the calling file's header imports the
+// package containing sym. Package functions must be reachable under the call's
+// qualifier; methods may be reached through an imported type/value, so any
+// non-blank import of their package is boundary evidence (the edge keeps its
+// own heuristic flag when the receiver type is unknown).
+func (g *goResolver) importsSymbolPackage(cs *parser.CallSite, sym *parser.Symbol) bool {
+	scope := g.scope(cs.File)
+	if scope == nil {
+		return false
+	}
+	dir := filepath.Dir(sym.File)
+	if sym.Kind == parser.KindFunction {
+		if cs.Receiver != "" {
+			return g.importNameScore(scope, sym, cs.Receiver) > 0
+		}
+		for _, imp := range scope.imports {
+			if imp.alias == goDotImport && dirImportSuffixLen(dir, imp.path) > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	for _, imp := range scope.imports {
+		if imp.alias == goBlankImport {
+			continue
+		}
+		if dirImportSuffixLen(dir, imp.path) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // importNameScore returns the longest import-path suffix by which scope

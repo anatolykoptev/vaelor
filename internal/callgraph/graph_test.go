@@ -227,6 +227,25 @@ func TestBuildCallGraph_KeepUnresolvedArgRef_LegacyOptIn(t *testing.T) {
 	}
 }
 
+func TestBuildCallGraph_FieldAccessKeepsLocalArgRef(t *testing.T) {
+	symbols := []*parser.Symbol{
+		{Name: "main", Kind: parser.KindFunction, File: "/src/main.py", StartLine: 1, EndLine: 10, Language: "python"},
+	}
+	calls := []parser.CallSite{
+		{Name: "helper", File: "/src/main.py", Line: 5, IsArgRef: true, IsLocalRef: true},
+	}
+
+	legacy := BuildCallGraphWithOpts(symbols, calls, BuildOpts{IncludeFieldAccess: true})
+	if len(legacy.Edges) != 1 || legacy.Edges[0].CalleeName != "helper" || legacy.Edges[0].Callee != nil {
+		t.Fatalf("field_access must keep the unresolved local reference, got %+v", legacy.Edges)
+	}
+
+	strict := BuildCallGraphWithOpts(symbols, calls, BuildOpts{})
+	if len(strict.Edges) != 0 {
+		t.Fatalf("local reference without field_access must stay dropped, got %+v", strict.Edges)
+	}
+}
+
 func TestBuildCallGraph_FindCaller(t *testing.T) {
 	// outer spans lines 1-20, inner spans lines 5-8.
 	// A call at line 15 is inside outer but outside inner → caller should be outer.
@@ -508,13 +527,15 @@ func TestBuildCallGraph_PythonStdlibReceiverGuards(t *testing.T) {
 		{Name: "dumps", Kind: parser.KindFunction, File: "/r/app.py", StartLine: 1, EndLine: 2},
 		{Name: "main", Kind: parser.KindFunction, File: "/r/app.py", StartLine: 4, EndLine: 6},
 	}
+	importedJSON := parser.CallSite{Name: "dumps", Receiver: "json", ReceiverModule: "json", File: "/r/app.py", Line: 3}
+	setCallImportNames(t, &importedJSON, map[string]string{"json": "json"})
 	cases := []struct {
 		name    string
 		symbols []*parser.Symbol
 		call    parser.CallSite
 		want    string // callee file:name, "" for none
 	}{
-		{"repo json.py keeps json.dumps", shadowMod, parser.CallSite{Name: "dumps", Receiver: "json", File: "/r/app.py", Line: 3}, "/r/json.py:dumps"},
+		{"repo json.py keeps json.dumps", shadowMod, importedJSON, "/r/json.py:dumps"},
 		{"same-file json symbol keeps the method", sameFileVar, parser.CallSite{Name: "dumps", Receiver: "json", File: "/r/app.py", Line: 7}, "/r/app.py:dumps"},
 		{"bare call still binds", bare, parser.CallSite{Name: "dumps", File: "/r/app.py", Line: 5}, "/r/app.py:dumps"},
 		{"self never binds a module function", bare, parser.CallSite{Name: "dumps", Receiver: "self", File: "/r/app.py", Line: 5}, ""},

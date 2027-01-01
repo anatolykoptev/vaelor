@@ -1,6 +1,7 @@
 package codegraph
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/anatolykoptev/vaelor/internal/callgraph"
@@ -212,5 +213,73 @@ func TestBuildGraphInheritsEdgesExternalTarget(t *testing.T) {
 		if e.EdgeLabel == "INHERITS" || e.EdgeLabel == "IMPLEMENTS" {
 			t.Errorf("unexpected %s edge: %s -> %s (target should be external)", e.EdgeLabel, e.FromKey, e.ToKey)
 		}
+	}
+}
+
+func TestBuildGraphCallEdgeHeuristicProp(t *testing.T) {
+	t.Parallel()
+
+	caller := &parser.Symbol{Name: "main", Kind: parser.KindFunction, File: "/repo/main.py", StartLine: 1, EndLine: 8}
+	callee := &parser.Symbol{Name: "spin", Kind: parser.KindMethod, File: "/repo/service.py", StartLine: 1, EndLine: 5}
+	edge := callgraph.CallEdge{Caller: caller, Callee: callee, CalleeName: "spin", Receiver: "obj", Line: 3}
+	heuristic := reflect.ValueOf(&edge).Elem().FieldByName("Heuristic")
+	if !heuristic.IsValid() {
+		t.Fatal("CallEdge.Heuristic missing")
+	}
+	heuristic.SetBool(true)
+
+	files := []*ingest.File{
+		{Path: "/repo/main.py", RelPath: "main.py", Language: "python", Size: 100},
+		{Path: "/repo/service.py", RelPath: "service.py", Language: "python", Size: 100},
+	}
+	_, edges, _ := buildGraph(buildGraphInput{
+		Root:      "/repo",
+		Files:     files,
+		Symbols:   []*parser.Symbol{caller, callee},
+		CallGraph: &callgraph.CallGraph{Edges: []callgraph.CallEdge{edge}},
+	})
+	for _, got := range edges {
+		if got.EdgeLabel != "CALLS" {
+			continue
+		}
+		if got.Props["heuristic"] != "true" {
+			t.Fatalf("CALLS heuristic prop = %q, want true", got.Props["heuristic"])
+		}
+		return
+	}
+	t.Fatal("CALLS edge missing")
+}
+
+func TestBuildGraphDeduplicatesSameTargetExtendsEdges(t *testing.T) {
+	t.Parallel()
+
+	root := "/repo"
+	files := []*ingest.File{
+		{Path: "/repo/c.py", RelPath: "c.py", Language: "python", Size: 100},
+		{Path: "/repo/a.py", RelPath: "a.py", Language: "python", Size: 100},
+	}
+	symbols := []*parser.Symbol{
+		{Name: "C", Kind: parser.KindClass, File: "/repo/c.py", StartLine: 1, EndLine: 4},
+		{Name: "Base", Kind: parser.KindClass, File: "/repo/a.py", StartLine: 1, EndLine: 4},
+	}
+	rels := []parser.TypeRelationship{
+		{Subject: "C", Target: "Base", TargetPath: "a.Base", TargetModule: "a", Kind: parser.RelExtends, File: "/repo/c.py"},
+		{Subject: "C", Target: "Base", TargetPath: "b.Base", TargetModule: "b", Kind: parser.RelExtends, File: "/repo/c.py"},
+	}
+	_, edges, _ := buildGraph(buildGraphInput{
+		Root: root, Files: files, Symbols: symbols,
+		CallGraph: &callgraph.CallGraph{}, Rels: rels,
+	})
+
+	wantFrom := "C" + compositeKeyDelim + "c.py"
+	wantTo := "Base" + compositeKeyDelim + "a.py"
+	count := 0
+	for _, e := range edges {
+		if e.EdgeLabel == edgeLabelInherits && e.FromKey == wantFrom && e.ToKey == wantTo {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Errorf("INHERITS edges for C -> Base = %d, want 1", count)
 	}
 }

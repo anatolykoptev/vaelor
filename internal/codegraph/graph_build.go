@@ -114,15 +114,19 @@ func buildGraph(in buildGraphInput) ([]vertexData, []edgeData, map[string]float6
 		}
 		callerRelFile := relPath(ce.Caller.File, in.Root)
 		calleeRelFile := relPath(ce.Callee.File, in.Root)
+		props := map[string]string{
+			"line": strconv.Itoa(int(ce.Line)),
+		}
+		if ce.Heuristic {
+			props["heuristic"] = "true"
+		}
 		edges = append(edges, edgeData{
 			FromLabel: "Symbol",
 			FromKey:   ce.Caller.Name + compositeKeyDelim + callerRelFile,
 			ToLabel:   "Symbol",
 			ToKey:     ce.Callee.Name + compositeKeyDelim + calleeRelFile,
 			EdgeLabel: "CALLS",
-			Props: map[string]string{
-				"line": strconv.Itoa(int(ce.Line)),
-			},
+			Props:     props,
 		})
 	}
 

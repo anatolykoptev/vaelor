@@ -348,9 +348,8 @@ func typedEnrichEnabled() bool {
 
 // buildAGECallGraph builds the CallGraph the AGE-graph indexing path
 // persists as CALLS edges. It always runs the untyped tree-sitter builder
-// (callgraph.BuildCallGraph) first. With typed enrichment disabled this is
-// the entire function, byte-identical to calling callgraph.BuildCallGraph
-// directly as IndexRepo did before this change.
+// first, with parsed type relationships and indexed files available to
+// Python inheritance and module resolution.
 //
 // When typed enrichment is enabled (default) AND root is a Go module, it
 // additionally routes the graph through callgraph.EnrichWithTypedResolution —
@@ -379,8 +378,12 @@ func typedEnrichEnabled() bool {
 // (`if cg.Tier == "basic"`) is always false, silently disabling SCIP
 // enrichment for this caller on every mixed-language repo where go/types
 // alone makes no progress.
-func buildAGECallGraph(ctx context.Context, root string, symbols []*parser.Symbol, calls []parser.CallSite, files []*ingest.File) *callgraph.CallGraph {
-	cg := callgraph.BuildCallGraph(symbols, calls)
+func buildAGECallGraph(ctx context.Context, root string, symbols []*parser.Symbol, calls []parser.CallSite, rels []parser.TypeRelationship, files []*ingest.File) *callgraph.CallGraph {
+	filePaths := make([]string, 0, len(files))
+	for _, f := range files {
+		filePaths = append(filePaths, f.Path)
+	}
+	cg := callgraph.BuildCallGraphWithOpts(symbols, calls, callgraph.BuildOpts{TypeRels: rels, Files: filePaths})
 
 	if !typedEnrichEnabled() {
 		return cg

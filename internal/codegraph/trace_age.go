@@ -115,6 +115,11 @@ func TraceFromAGE(ctx context.Context, store *Store, graphName, symbolName, dire
 				}
 				fn.node.Children = append(fn.node.Children, newChild)
 				totalNodes++
+				if child.heuristic {
+					result.Heuristic++
+				} else {
+					result.Resolved++
+				}
 
 				nextFrontier = append(nextFrontier, frontierNode{
 					node:    &fn.node.Children[len(fn.node.Children)-1],
@@ -129,7 +134,6 @@ func TraceFromAGE(ctx context.Context, store *Store, graphName, symbolName, dire
 
 	result.Tree = []callgraph.CallChainNode{rootNode}
 	result.TotalNodes = totalNodes
-	result.Resolved = totalNodes - 1 // root doesn't count as resolved
 	result.MaxDepth = maxDepthOf(rootNode, 0)
 
 	return result, nil
@@ -143,6 +147,7 @@ type ageSymbol struct {
 	endLine   uint32
 	signature string
 	callLine  uint32
+	heuristic bool
 }
 
 // queryDirectNeighbors queries direct CALLS neighbors (depth=1) of a symbol.
@@ -159,25 +164,25 @@ func queryDirectNeighbors(ctx context.Context, store *Store, graphName, symName,
 	if direction == "callers" {
 		cypher = fmt.Sprintf(
 			`MATCH (caller:Symbol)-[r:CALLS]->(s:Symbol {name: '%s'})
-			 RETURN caller.name, caller.kind, caller.file, caller.start_line, caller.end_line, caller.signature, r.line`,
+			 RETURN caller.name, caller.kind, caller.file, caller.start_line, caller.end_line, caller.signature, r.line, r.heuristic`,
 			escapeCypher(symName),
 		)
 	} else {
 		cypher = fmt.Sprintf(
 			`MATCH (s:Symbol {name: '%s'})-[r:CALLS]->(callee:Symbol)
-			 RETURN callee.name, callee.kind, callee.file, callee.start_line, callee.end_line, callee.signature, r.line`,
+			 RETURN callee.name, callee.kind, callee.file, callee.start_line, callee.end_line, callee.signature, r.line, r.heuristic`,
 			escapeCypher(symName),
 		)
 	}
 
-	rows, err := store.ExecCypher(ctx, graphName, cypher, 7)
+	rows, err := store.ExecCypher(ctx, graphName, cypher, 8)
 	if err != nil {
 		return nil, err
 	}
 
 	symbols := make([]ageSymbol, 0, len(rows))
 	for _, row := range rows {
-		if len(row) < 7 {
+		if len(row) < 8 {
 			continue
 		}
 		s := ageSymbol{
@@ -186,6 +191,7 @@ func queryDirectNeighbors(ctx context.Context, store *Store, graphName, symName,
 			file:      strutil.UnquoteAgtype(row[2]),
 			signature: strutil.UnquoteAgtype(row[5]),
 			callLine:  parseUint32(row[6]),
+			heuristic: strutil.UnquoteAgtype(row[7]) == "true",
 		}
 		s.startLine = parseUint32(row[3])
 		s.endLine = parseUint32(row[4])

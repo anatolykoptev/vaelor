@@ -25,10 +25,18 @@ const (
 // class inheritance, interface implementation).
 type TypeRelationship struct {
 	Subject string  // the type declaring the relationship
-	Target  string  // the referenced type
+	Target  string  // the referenced type, without a package/module qualifier
 	Kind    RelKind // relationship kind
 	Line    uint32  // 1-based line number
 	File    string  // absolute file path
+	// TargetPath is the Python base expression as written (`models.Model`),
+	// before Target's qualifier stripping. It is empty for other languages.
+	TargetPath string
+	// TargetModule is the Python module that owns the target when import or
+	// dotted-name evidence identifies one (`django.db.models` for
+	// `models.Model` after `from django.db import models`). Empty means the
+	// target is local, unimported, or unknown.
+	TargetModule string
 }
 
 // ExtractRelationships parses a source file and returns all type relationships.
@@ -59,6 +67,7 @@ func ExtractRelationships(path string, source []byte, opts ParseOpts) ([]TypeRel
 type relMatchResult struct {
 	subject    string
 	target     string
+	targetPath string
 	implTarget string
 	line       uint32
 }
@@ -70,6 +79,10 @@ func runRelQuery(q *sitter.Query, root *sitter.Node, source []byte, path, lang s
 
 	var rels []TypeRelationship
 	seen := make(map[string]struct{})
+	var pyImports pythonImportInfo
+	if lang == "python" {
+		pyImports = pythonModuleImports(root, source)
+	}
 
 	for {
 		match, ok := qc.NextMatch()
@@ -78,8 +91,12 @@ func runRelQuery(q *sitter.Query, root *sitter.Node, source []byte, path, lang s
 		}
 
 		m := extractRelMatch(q, match, source, lang)
-		appendRelIfNew(&rels, seen, m.subject, m.target, relKindForLang(lang), m.line, path)
-		appendRelIfNew(&rels, seen, m.subject, m.implTarget, RelImplements, m.line, path)
+		targetModule := ""
+		if lang == "python" {
+			targetModule = pythonTypeTargetModule(m.targetPath, pyImports)
+		}
+		appendRelIfNew(&rels, seen, m.subject, m.target, relKindForLang(lang), m.line, path, m.targetPath, targetModule)
+		appendRelIfNew(&rels, seen, m.subject, m.implTarget, RelImplements, m.line, path, "", "")
 	}
 
 	return rels
@@ -100,6 +117,9 @@ func extractRelMatch(q *sitter.Query, match *sitter.QueryMatch, source []byte, l
 				continue
 			}
 			m.target = stripPackageQualifier(text)
+			if lang == "python" {
+				m.targetPath = text
+			}
 			m.line = capture.Node.StartPoint().Row + 1
 		case captureRelImplTarget:
 			m.implTarget = stripPackageQualifier(text)
@@ -119,16 +139,18 @@ func relKindForLang(lang string) RelKind {
 
 // appendRelIfNew appends a TypeRelationship to rels if both subject and target
 // are non-empty and the relationship has not been seen before.
-func appendRelIfNew(rels *[]TypeRelationship, seen map[string]struct{}, subject, target string, kind RelKind, line uint32, path string) {
+func appendRelIfNew(rels *[]TypeRelationship, seen map[string]struct{}, subject, target string, kind RelKind, line uint32, path, targetPath, targetModule string) {
 	if subject == "" || target == "" {
 		return
 	}
 	rel := TypeRelationship{
-		Subject: subject,
-		Target:  target,
-		Kind:    kind,
-		Line:    line,
-		File:    path,
+		Subject:      subject,
+		Target:       target,
+		Kind:         kind,
+		Line:         line,
+		File:         path,
+		TargetPath:   targetPath,
+		TargetModule: targetModule,
 	}
 	key := dedupeKey(rel)
 	if _, exists := seen[key]; !exists {
@@ -147,7 +169,32 @@ func stripPackageQualifier(name string) string {
 }
 
 func dedupeKey(r TypeRelationship) string {
-	return r.Subject + ":" + string(r.Kind) + ":" + r.Target
+	return r.Subject + ":" + string(r.Kind) + ":" + r.Target + ":" + r.TargetPath + ":" + r.TargetModule
+}
+
+// pythonTypeTargetModule returns the module path that owns a Python base
+// target. Import bindings expand aliases first: `from django.db import
+// models` makes `models.Model` the object `django.db.models.Model`, whose
+// owning module is `django.db.models`. A simple imported name uses the module
+// it was imported from. Without either evidence the empty string leaves the
+// target resolved as a local or ambiguous class name.
+func pythonTypeTargetModule(targetPath string, imports pythonImportInfo) string {
+	targetPath = strings.TrimSpace(targetPath)
+	if targetPath == "" {
+		return ""
+	}
+	if !strings.Contains(targetPath, ".") {
+		return imports.modules[targetPath]
+	}
+	root, _, _ := strings.Cut(targetPath, ".")
+	if object := imports.bindings[root]; object != "" {
+		targetPath = object + targetPath[len(root):]
+	}
+	idx := strings.LastIndexByte(targetPath, '.')
+	if idx <= 0 {
+		return ""
+	}
+	return targetPath[:idx]
 }
 
 // isNamedField checks whether a target node is inside a Go field_declaration
