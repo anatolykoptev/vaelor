@@ -3,6 +3,7 @@ package research
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"io/fs"
 	"path"
 	"slices"
@@ -145,7 +146,8 @@ func (p *ProjectScan) scanTree(ctx context.Context, client githubSource, tree fo
 		}
 	}
 	if len(examples) == 0 && p.Issue == "" {
-		p.Issue = "no strong match in sample"
+		// A miss says only how much was read.
+		p.Issue = fmt.Sprintf("not found in %d of %d eligible files", p.Files, p.Eligible)
 		if len(sources) == 0 {
 			p.Issue = "no eligible source files in scope"
 		}

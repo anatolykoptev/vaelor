@@ -284,6 +284,8 @@ GitHub research is anonymous by default: 60 requests an hour and 10 searches a m
 
 The token is sent only to `https://api.github.com`, redirects are not followed, and a rejected token is reported without falling back to anonymous access. Only public repositories are read, even if the token can see more.
 
+Each project reports `files_read` and `eligible`. A miss says "not found in N of M eligible files": the rest were not read, so it is not evidence of absence.
+
 With a token, research also runs GitHub code search inside the public repositories it inspects, to choose more files to read on top of the ones their paths suggest. It sends pairs of words from the `--github-query` text (and the first model phrase), at most three searches a request under one 8 second limit. Code search covers the default branch only.
 
 To also search and read private repositories, list their owners:

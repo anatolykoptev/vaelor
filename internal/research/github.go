@@ -3,6 +3,7 @@ package research
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"slices"
@@ -247,7 +248,11 @@ func GitHubReuse(ctx context.Context, local Input, public GitHubQuery, client gi
 			out.Warnings = append(out.Warnings, "no public repositories matched the search")
 		}
 	case len(out.Examples)+len(out.PrivateExamples) == 0:
-		out.Warnings = append(out.Warnings, "no implementation verified in sampled files")
+		var read, eligible int
+		for _, p := range out.Projects {
+			read, eligible = read+p.Files, eligible+p.Eligible
+		}
+		out.Warnings = append(out.Warnings, fmt.Sprintf("no implementation verified: not found in %d of %d eligible files", read, eligible))
 	}
 	if modelWarning != "" {
 		out.Warnings = append(out.Warnings, modelWarning)
