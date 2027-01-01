@@ -27,6 +27,21 @@ type researchClient interface {
 	ResearchNotes() []string
 }
 
+// publicOnlySource is a research client whose private owners are left out, as
+// if none were listed.
+type publicOnlySource struct {
+	githubSource
+	researchClient
+}
+
+func (publicOnlySource) MayReadPrivate(string) bool     { return false }
+func (publicOnlySource) PrivateOwnerGroups() [][]string { return nil }
+
+func (s publicOnlySource) SharedCodeSearch() (ok, alsoPrivate bool) {
+	ok, _ = s.researchClient.SharedCodeSearch()
+	return ok, false
+}
+
 var errMissing = errors.New("no such GitHub repository")
 
 func rejectedToken(err error) bool {

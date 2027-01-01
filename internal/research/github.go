@@ -38,6 +38,8 @@ type GitHubQuery struct {
 	Path     string
 	Limit    int
 	Phrases  PhraseSource
+	// SkipPrivate leaves the private owners out of this request.
+	SkipPrivate bool
 	// Tests shorten codeSearchTimeout and privateSearchTimeout with these.
 	codeSearchLimit, privateSearchLimit time.Duration
 }
@@ -219,6 +221,9 @@ func GitHubReuse(ctx context.Context, local Input, public GitHubQuery, client gi
 	}
 	out.Mode = GitHubReuseMode
 	localWarnings := len(out.Warnings)
+	if access, ok := client.(researchClient); ok && public.SkipPrivate {
+		client = publicOnlySource{client, access}
+	}
 	external, cancel := context.WithTimeout(ctx, githubTimeout)
 	defer cancel()
 	var modelWarning string
