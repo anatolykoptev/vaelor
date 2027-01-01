@@ -12,6 +12,7 @@ import (
 	"github.com/anatolykoptev/vaelor/internal/parser"
 	"github.com/anatolykoptev/vaelor/internal/polyglot"
 	gocodescip "github.com/anatolykoptev/vaelor/internal/scip"
+	sciplib "github.com/scip-code/scip/bindings/go/scip"
 )
 
 const maxSCIPSourceFiles = 2000
@@ -140,6 +141,14 @@ func trySCIPResolution(ctx context.Context, root string, files []*ingest.File, t
 // changed. Returns the typed edges and true on success, nil and false on
 // any failure. contentHash is the pre-computed CacheKey(root) to avoid
 // redundant filesystem walks when indexing multiple languages.
+func convertSCIPIndex(idx *gocodescip.Index, root string) []goanalysis.TypedEdge {
+	if idx.Metadata == nil {
+		idx.Metadata = &sciplib.Metadata{}
+	}
+	idx.Metadata.ProjectRoot = "file://" + root
+	return gocodescip.ConvertToEdges(idx)
+}
+
 func indexOneLanguage(ctx context.Context, cfg gocodescip.IndexerConfig, lang, root, contentHash string) ([]goanalysis.TypedEdge, bool) {
 	// Content-addressed cache: keyed by language + content hash so each
 	// language gets its own cache entry (rust-analyzer and scip-typescript
@@ -151,7 +160,7 @@ func indexOneLanguage(ctx context.Context, cfg gocodescip.IndexerConfig, lang, r
 		if err != nil {
 			slog.Warn("scip: cached index read failed, re-indexing", "err", err)
 		} else {
-			typedEdges := gocodescip.ConvertToEdges(idx)
+			typedEdges := convertSCIPIndex(idx, root)
 			if len(typedEdges) == 0 {
 				slog.Debug("scip: cached index has no typed edges", "documents", idx.DocumentCount())
 				return nil, false
@@ -191,7 +200,7 @@ func indexOneLanguage(ctx context.Context, cfg gocodescip.IndexerConfig, lang, r
 		slog.Info("scip: cached", "key", cacheKey, "path", filepath.Join(scipCacheDir(), cacheKey+".scip"))
 	}
 
-	typedEdges := gocodescip.ConvertToEdges(idx)
+	typedEdges := convertSCIPIndex(idx, root)
 	if len(typedEdges) == 0 {
 		recordSCIPFallback(cfg.Name, "no_edges")
 		slog.Debug("scip: no typed edges extracted", "documents", idx.DocumentCount())
