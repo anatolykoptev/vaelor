@@ -79,6 +79,15 @@ func TestBuildCallGraphIssue970Round2TypeScriptImportedNonFunctionDoesNotResolve
 	requireNoIssue970Round2Resolved(t, cg, "item")
 }
 
+func TestBuildCallGraphIssue970Round2TypeScriptImportedNonFunctionFromIndexDoesNotResolve(t *testing.T) {
+	cg := buildRound2RepoGraph(t, map[string]string{
+		"values/index.ts": "export const item = 1\n",
+		"a.ts":            "import { item } from './values'\nfunction use(a) {}\nexport function run() { use(item) }\n",
+		"b.ts":            "export function item() {}\n",
+	})
+	requireNoIssue970Round2Resolved(t, cg, "item")
+}
+
 func TestBuildCallGraphIssue970Round2RustLocalBindingsAndWrongQualifiers(t *testing.T) {
 	cg := buildRound2RepoGraph(t, map[string]string{
 		"a.rs": `struct Foo;

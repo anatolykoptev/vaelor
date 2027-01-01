@@ -136,7 +136,7 @@ func (t *tsResolver) importTargetsConcreteFile(callerFile, module string) bool {
 		return false
 	}
 	base := filepath.Clean(filepath.Join(filepath.Dir(callerFile), filepath.FromSlash(module)))
-	return t.files[base] || t.fileBases[stripECMAScriptExtension(base)]
+	return t.files[base] || t.fileBases[stripECMAScriptExtension(base)] || t.fileBases[filepath.Join(base, "index")]
 }
 
 // unresolvedImport reports whether import evidence exists but did not yield a
