@@ -31,6 +31,7 @@ type depGraphImportResolver struct {
 	fileSet    map[string]struct{}
 	extsByDir  map[string]map[string]bool
 	modules    map[string]string
+	probeDisk  bool
 	jsResolver *importresolve.Resolver
 
 	fileCache   map[string]bool
@@ -38,7 +39,7 @@ type depGraphImportResolver struct {
 	dirExtCache map[string]bool
 }
 
-func newDepGraphImportResolver(root string, files []*ingest.File) *depGraphImportResolver {
+func newDepGraphImportResolver(root string, files []*ingest.File, probeDisk bool) *depGraphImportResolver {
 	pkgDirs := make(map[string]struct{})
 	fileSet := make(map[string]struct{}, len(files))
 	extsByDir := make(map[string]map[string]bool)
@@ -53,18 +54,23 @@ func newDepGraphImportResolver(root string, files []*ingest.File) *depGraphImpor
 	}
 	modules := goModuleDirs(root, pkgDirs)
 	aliasCfg := importresolve.BuildConfig(root)
-	return &depGraphImportResolver{
+	resolver := &depGraphImportResolver{
 		root:        root,
 		rootPkg:     goutil.PackageDir(root, filepath.Join(root, "file")),
 		pkgDirs:     pkgDirs,
 		fileSet:     fileSet,
 		extsByDir:   extsByDir,
 		modules:     modules,
-		jsResolver:  importresolve.New(pkgDirs, fileSet, aliasCfg),
+		probeDisk:   probeDisk,
 		fileCache:   make(map[string]bool),
 		dirCache:    make(map[string]bool),
 		dirExtCache: make(map[string]bool),
 	}
+	// The shared resolver normally sees every indexed file. dep_graph can still
+	// prove a local relative import when the capped walk omitted that file.
+	aliasCfg.FileExists = resolver.repoFile
+	resolver.jsResolver = importresolve.New(pkgDirs, fileSet, aliasCfg)
+	return resolver
 }
 
 // resolveGraph renames local imports to the directory that keys the target
@@ -282,6 +288,9 @@ func (r *depGraphImportResolver) repoFile(rel string) bool {
 	if _, ok := r.fileSet[rel]; ok {
 		return true
 	}
+	if !r.probeDisk {
+		return false
+	}
 	if ok, cached := r.fileCache[rel]; cached {
 		return ok
 	}
@@ -295,6 +304,9 @@ func (r *depGraphImportResolver) repoDir(rel string) bool {
 	rel = filepath.Clean(rel)
 	if _, ok := r.pkgDirs[rel]; ok {
 		return true
+	}
+	if !r.probeDisk {
+		return false
 	}
 	if ok, cached := r.dirCache[rel]; cached {
 		return ok
@@ -325,6 +337,9 @@ func (r *depGraphImportResolver) dirHasExt(dir, ext string) bool {
 	dir = filepath.Clean(dir)
 	if exts := r.extsByDir[dir]; exts[ext] {
 		return true
+	}
+	if !r.probeDisk {
+		return false
 	}
 	key := dir + "\x00" + ext
 	if ok, cached := r.dirExtCache[key]; cached {

@@ -35,9 +35,20 @@ func focusedDeps(t *testing.T, root, focus string, depth int) map[string][]strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got map[string][]string
-	if err := json.Unmarshal([]byte(out), &got); err != nil {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(out), &raw); err != nil {
 		t.Fatal(err)
+	}
+	got := make(map[string][]string, len(raw))
+	for pkg, depsJSON := range raw {
+		if pkg == "partial" {
+			continue
+		}
+		var deps []string
+		if err := json.Unmarshal(depsJSON, &deps); err != nil {
+			t.Fatal(err)
+		}
+		got[pkg] = deps
 	}
 	return got
 }
