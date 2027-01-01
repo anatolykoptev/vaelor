@@ -27,7 +27,7 @@ type DepGraphInput struct {
 	// Type selects what to graph: imports (file-level), packages, modules, or calls (function call graph).
 	Type string `json:"type,omitempty" jsonschema:"Graph type: imports | packages | modules | calls (default: packages)"`
 
-	// Format controls output: json (adjacency list), dot (Graphviz), mermaid, or summary.
+	// Format controls output: json (adjacency list, or a graph/partial envelope for a partial graph), dot, mermaid, or summary.
 	Format string `json:"format,omitempty" jsonschema:"Output format: json | dot | mermaid | summary (default: mermaid)"`
 
 	// Focus limits the graph to what the matching packages import.
@@ -57,7 +57,7 @@ func registerDepGraph(server *mcp.Server, cfg Config, deps analyze.Deps) {
 		Description: "Build and visualize the dependency graph of a repository. " +
 			"Parses import/require/use statements across all source files using tree-sitter, " +
 			"then constructs a directed graph of package or module dependencies. " +
-			"Supports output as Mermaid diagrams, Graphviz DOT, or JSON adjacency lists. " +
+			"Supports output as Mermaid diagrams, Graphviz DOT, or JSON adjacency lists (partial graphs use a graph/partial envelope). " +
 			"Can detect cycles, hotspots, and layering violations. " +
 			"For cross-repo co-change, use federated_cochange. " +
 			"Set cross_language=true to add HTTP Route edges connecting frontend callers to backend handlers.",

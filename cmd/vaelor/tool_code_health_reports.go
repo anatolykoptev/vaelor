@@ -41,13 +41,20 @@ type xmlHealth struct {
 // xmlOxCodesChecks holds additional quality indicators from ox-codes scoped search.
 // A check that did not run has no count attribute and a notRun element instead.
 type xmlOxCodesChecks struct {
-	TodoCount       *int             `xml:"todoCount,attr,omitempty"`
-	UnhandledErrors *int             `xml:"unhandledErrors,attr,omitempty"`
-	MagicNumbers    *int             `xml:"magicNumbers,attr,omitempty"`
-	NotRun          []xmlCheckNotRun `xml:"notRun,omitempty"`
+	TodoCount       *int                 `xml:"todoCount,attr,omitempty"`
+	UnhandledErrors *int                 `xml:"unhandledErrors,attr,omitempty"`
+	MagicNumbers    *int                 `xml:"magicNumbers,attr,omitempty"`
+	Scope           string               `xml:"scope,attr,omitempty"`
+	NotRun          []xmlCheckNotRun     `xml:"notRun,omitempty"`
+	LowerBound      []xmlCheckLowerBound `xml:"lowerBound,omitempty"`
 }
 
 type xmlCheckNotRun struct {
+	Check  string `xml:"check,attr"`
+	Reason string `xml:",chardata"`
+}
+
+type xmlCheckLowerBound struct {
 	Check  string `xml:"check,attr"`
 	Reason string `xml:",chardata"`
 }
@@ -60,6 +67,12 @@ func convertOxCodesChecks(c *explore.OxCodesHealthChecks) *xmlOxCodesChecks {
 		TodoCount:       &c.TodoCount,
 		UnhandledErrors: &c.UnhandledErrors,
 		MagicNumbers:    &c.MagicNumbers,
+		Scope:           c.Scope,
+	}
+	for _, check := range c.LowerBound {
+		x.LowerBound = append(x.LowerBound, xmlCheckLowerBound{
+			Check: check, Reason: "search results incomplete: count is a lower bound",
+		})
 	}
 	for _, n := range c.NotRun {
 		x.NotRun = append(x.NotRun, xmlCheckNotRun{Check: n.Check, Reason: n.Reason})

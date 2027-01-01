@@ -10,8 +10,11 @@ import (
 
 // renderSummary produces a compact text overview of the dependency graph:
 // package/edge counts, top fan-in/fan-out, cycles, and leaf packages.
-func renderSummary(graph importGraph) string {
+func renderSummary(graph importGraph, partial *depGraphMeta) string {
 	var sb strings.Builder
+	if partial != nil {
+		sb.WriteString(partial.Notice + "\n")
+	}
 
 	pkgCount := len(graph)
 	edgeCount := countEdges(graph)
@@ -23,7 +26,11 @@ func renderSummary(graph importGraph) string {
 
 	cycles := detectCycles(graph)
 	if len(cycles) > 0 {
-		fmt.Fprintf(&sb, "Cycles detected: %d\n", len(cycles))
+		if partial != nil {
+			fmt.Fprintf(&sb, "Cycles detected in the expanded portion: %d\n", len(cycles))
+		} else {
+			fmt.Fprintf(&sb, "Cycles detected: %d\n", len(cycles))
+		}
 		const maxCycles = 5
 		for i, c := range cycles {
 			if i >= maxCycles {
@@ -33,11 +40,13 @@ func renderSummary(graph importGraph) string {
 			fmt.Fprintf(&sb, "  %s\n", strings.Join(c, " → "))
 		}
 		sb.WriteString("\n")
+	} else if partial != nil {
+		sb.WriteString("Cycles: unknown outside the expanded portion (none inside it)\n\n")
 	} else {
 		sb.WriteString("Cycles: none\n\n")
 	}
 
-	writeLeaves(&sb, graph, fanIn)
+	writeLeaves(&sb, graph, fanIn, partial != nil)
 
 	return sb.String()
 }
@@ -156,7 +165,7 @@ func detectCycles(graph importGraph) [][]string {
 }
 
 // writeLeaves lists leaf packages: those with no deps (fan-out=0) or not imported (fan-in=0).
-func writeLeaves(sb *strings.Builder, graph importGraph, fanIn []pkgCount) {
+func writeLeaves(sb *strings.Builder, graph importGraph, fanIn []pkgCount, partial bool) {
 	importedSet := make(map[string]struct{})
 	for _, fc := range fanIn {
 		importedSet[fc.Name] = struct{}{}
@@ -175,9 +184,17 @@ func writeLeaves(sb *strings.Builder, graph importGraph, fanIn []pkgCount) {
 	sort.Strings(noIn)
 
 	if len(noOut) > 0 {
-		fmt.Fprintf(sb, "Leaf packages (no dependencies): %s\n", strings.Join(noOut, ", "))
+		if partial {
+			fmt.Fprintf(sb, "Leaf packages in this partial graph (no visible dependencies): %s\n", strings.Join(noOut, ", "))
+		} else {
+			fmt.Fprintf(sb, "Leaf packages (no dependencies): %s\n", strings.Join(noOut, ", "))
+		}
 	}
 	if len(noIn) > 0 {
-		fmt.Fprintf(sb, "Root packages (not imported): %s\n", strings.Join(noIn, ", "))
+		if partial {
+			fmt.Fprintf(sb, "Packages not imported in this partial graph (not proven roots): %s\n", strings.Join(noIn, ", "))
+		} else {
+			fmt.Fprintf(sb, "Root packages (not imported): %s\n", strings.Join(noIn, ", "))
+		}
 	}
 }

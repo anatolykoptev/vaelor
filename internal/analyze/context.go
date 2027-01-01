@@ -1,6 +1,7 @@
 package analyze
 
 import (
+	"path/filepath"
 	"strings"
 
 	"github.com/anatolykoptev/vaelor/internal/goutil"
@@ -58,6 +59,7 @@ func buildContextData(ir *ingest.IngestResult, results []fileParseResult, query 
 	queryTerms := extractQueryTerms(query)
 	rankedFiles, fileScores := prioritizeFilesWithScores(ir.Root, ir.Files, results, queryTerms)
 	ig := buildImportGraph(ir.Root, results, false)
+	dropResolvedSelfEdges(ir.Root, results, ig)
 	importedBy := computeImportedByCounts(ir.Root, results)
 	symbolCounts := computeSymbolCounts(results)
 	fileTree := ingest.RenderTree(ir.Files)
@@ -92,19 +94,55 @@ func computeSymbolCounts(results []fileParseResult) map[string]int {
 	return counts
 }
 
+func packageDirs(root string, results []fileParseResult) map[string]struct{} {
+	// Collect local package dirs (fileSet is empty — analyze works at pkg granularity).
+	pkgDirs := make(map[string]struct{})
+	for _, pr := range results {
+		pkgDirs[goutil.PackageDir(root, pr.file.Path)] = struct{}{}
+	}
+	return pkgDirs
+}
+
+func newPackageImportResolver(root string, results []fileParseResult) *importresolve.Resolver {
+	return importresolve.New(packageDirs(root, results), nil, importresolve.Config{})
+}
+
+func dropResolvedSelfEdges(root string, results []fileParseResult, graph importGraph) {
+	pkgDirs := packageDirs(root, results)
+	r := importresolve.New(pkgDirs, nil, importresolve.Config{})
+	modules := goModuleDirs(root, pkgDirs)
+	rootPkg := goutil.PackageDir(root, filepath.Join(root, "file"))
+	for importingPkg, deps := range graph {
+		for dep := range deps {
+			resolved, ok := r.Resolve(dep, importingPkg)
+			if ok && resolved == importingPkg && provenSelfImport(dep, importingPkg, rootPkg, modules) {
+				delete(deps, dep)
+			}
+		}
+	}
+}
+
+func provenSelfImport(dep, pkg, rootPkg string, modules map[string]string) bool {
+	if dep == pkg || strings.HasPrefix(dep, "./") || strings.HasPrefix(dep, "../") {
+		return true
+	}
+	dir, ok := resolveGoModuleImport(dep, modules)
+	if !ok {
+		return false
+	}
+	if dir == "." {
+		dir = rootPkg
+	}
+	return dir == pkg
+}
+
 // computeImportedByCounts returns how many packages import the package of each file.
 // Uses the package-level import graph with the shared importresolve.Resolver for
 // import resolution. This handles both Go-style suffix matches and TS/JS-style
 // relative imports ("./x", "../x") that the old suffix-only implementation missed.
 func computeImportedByCounts(root string, results []fileParseResult) map[string]int {
 	pkgGraph := buildImportGraph(root, results, false)
-
-	// Collect local package dirs (fileSet is empty — analyze works at pkg granularity).
-	pkgDirs := make(map[string]struct{})
-	for _, pr := range results {
-		pkgDirs[goutil.PackageDir(root, pr.file.Path)] = struct{}{}
-	}
-	r := importresolve.New(pkgDirs, nil, importresolve.Config{})
+	r := newPackageImportResolver(root, results)
 
 	// Build reverse index: for each local package, how many packages import it.
 	// Use importingPkg (the key) so that relative imports resolve against the
@@ -113,7 +151,7 @@ func computeImportedByCounts(root string, results []fileParseResult) map[string]
 	pkgImportedBy := make(map[string]int)
 	for importingPkg, deps := range pkgGraph {
 		for dep := range deps {
-			if resolved, ok := r.Resolve(dep, importingPkg); ok {
+			if resolved, ok := r.Resolve(dep, importingPkg); ok && resolved != importingPkg {
 				pkgImportedBy[resolved]++
 			}
 		}

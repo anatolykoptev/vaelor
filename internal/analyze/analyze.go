@@ -223,23 +223,36 @@ func BuildDepGraph(ctx context.Context, input DepGraphInput) (string, error) {
 	}
 
 	root := ingestResult.Root
-	resolve := localImportResolver(root, files)
-	parse := func(files []*ingest.File) importGraph {
+	walkCapped := ingestResult.SkippedReasons["max_files"] > 0
+	resolver := newDepGraphImportResolver(root, files, walkCapped)
+	parse := func(files []*ingest.File) parsedImportGraph {
 		results := parseFilesParallel(ctx, files, false, nil)
-		return resolve(buildImportGraph(root, results, input.IncludeStdlib))
+		graph, imports := buildImportGraphWithLanguages(root, results, true)
+		parsed := resolver.resolveGraph(graph, imports)
+		if !input.IncludeStdlib {
+			filterNonLocalStdlibImports(parsed, imports)
+		}
+		return parsed
 	}
 
 	// An empty focus matches every file: all packages are parsed in one level.
-	graph := focusedImportGraph(root, files, input.Focus, max(input.MaxDepth, 1), parse)
+	depth := max(input.MaxDepth, 1)
+	walk := focusedImportGraph(root, files, input.Focus, depth, parse)
 	// A cancelled parse leaves files out: no graph is better than a partial one.
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+
+	var truncated []string
+	if walkCapped {
+		truncated = truncatedLocalDeps(root, files, walk.localEdges, resolver)
+	}
+	partial := newDepGraphMeta(input.Focus, depth, walk.expanded, truncated)
 
 	format := input.Format
 	if format == "" {
 		format = "mermaid"
 	}
 
-	return renderGraph(graph, format)
+	return renderGraph(walk.graph, format, partial)
 }

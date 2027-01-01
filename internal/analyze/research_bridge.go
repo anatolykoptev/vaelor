@@ -206,9 +206,11 @@ func researchImports(root string, parseResults []fileParseResult) (map[string][]
 
 	// Map package dir → file relPaths.
 	pkgFiles := make(map[string][]string, len(parseResults))
+	filePkg := make(map[string]string, len(parseResults))
 	for _, pr := range parseResults {
 		pkg := goutil.PackageDir(root, pr.file.Path)
 		pkgFiles[pkg] = append(pkgFiles[pkg], pr.file.RelPath)
+		filePkg[pr.file.RelPath] = pkg
 	}
 
 	// Lift package graph to file-level graph.
@@ -217,7 +219,11 @@ func researchImports(root string, parseResults []fileParseResult) (map[string][]
 		for _, srcRelPath := range pkgFiles[pkg] {
 			for dep := range imports {
 				dstFiles := resolveToFiles(dep, pkgFiles)
-				fileImports[srcRelPath] = append(fileImports[srcRelPath], dstFiles...)
+				for _, dstRelPath := range dstFiles {
+					if filePkg[dstRelPath] != pkg {
+						fileImports[srcRelPath] = append(fileImports[srcRelPath], dstRelPath)
+					}
+				}
 			}
 		}
 	}

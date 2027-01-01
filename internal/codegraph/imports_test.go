@@ -491,3 +491,31 @@ func TestBuildGraphWorkspaceAliasResolvesToContainer(t *testing.T) {
 		t.Error("external import 'react' should remain its own external vertex")
 	}
 }
+
+func TestBuildGraphSkipsPythonRelativeImports(t *testing.T) {
+	t.Parallel()
+
+	root := "/repo"
+	files := []*ingest.File{
+		{Path: "/repo/pkg/main.py", RelPath: "pkg/main.py", Language: "python", Size: 100},
+		{Path: "/repo/pkg/models.py", RelPath: "pkg/models.py", Language: "python", Size: 100},
+	}
+	fileImports := map[string][]string{
+		"pkg/main.py": {".", "..", ".models"},
+	}
+
+	vertices, edges, _ := buildGraph(buildGraphInput{
+		Root: root, Files: files, CallGraph: &callgraph.CallGraph{}, FileImports: fileImports,
+	})
+
+	for _, v := range vertices {
+		if v.Label == "Package" && (v.Props["path"] == "." || v.Props["path"] == ".." || v.Props["path"] == ".models") {
+			t.Errorf("python relative import created external Package vertex %#v", v.Props)
+		}
+	}
+	for _, e := range edges {
+		if e.EdgeLabel == "IMPORTS" && (e.ToKey == "." || e.ToKey == ".." || e.ToKey == ".models") {
+			t.Errorf("python relative import created IMPORTS edge %s -> %s", e.FromKey, e.ToKey)
+		}
+	}
+}
