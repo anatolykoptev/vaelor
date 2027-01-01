@@ -323,7 +323,7 @@ func TestBuildGraphFunctionReferenceEdgeIsMarkedCall(t *testing.T) {
 	}
 	moduleVertex := false
 	for _, vertex := range vertices {
-		if vertex.Label == "Symbol" && vertex.Props["name"] == "<module>" && vertex.Props["file"] == "app.py" {
+		if vertex.Label == "Module" && vertex.Props["name"] == "<module>" && vertex.Props["file"] == "app.py" {
 			moduleVertex = true
 		}
 	}

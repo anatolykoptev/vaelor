@@ -23,6 +23,13 @@ type NodeKind string
 
 const ModuleCallerName = "<module>"
 
+// IsModuleCallerSymbol reports whether sym is the synthetic module-level
+// caller used to carry file-scope function-value references. It is auxiliary
+// graph plumbing, not a repository symbol.
+func IsModuleCallerSymbol(sym *Symbol) bool {
+	return sym != nil && sym.Name == ModuleCallerName && sym.Kind == KindModule
+}
+
 const (
 	KindFunction  NodeKind = "function"
 	KindMethod    NodeKind = "method"

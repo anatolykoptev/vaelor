@@ -40,13 +40,16 @@ func buildCommunityOverview(ctx context.Context, cg *callgraph.CallGraph, root s
 	}
 	graph := make(map[string]map[string]int)
 	for _, sym := range cg.Symbols {
+		if parser.IsModuleCallerSymbol(sym) {
+			continue
+		}
 		key := symKey(sym, root)
 		if graph[key] == nil {
 			graph[key] = make(map[string]int)
 		}
 	}
 	for _, edge := range cg.Edges {
-		if edge.Caller == nil || edge.Callee == nil {
+		if edge.Caller == nil || edge.Callee == nil || parser.IsModuleCallerSymbol(edge.Caller) || parser.IsModuleCallerSymbol(edge.Callee) {
 			continue
 		}
 		from := symKey(edge.Caller, root)

@@ -24,6 +24,7 @@ type TypedEdge struct {
 	ReceiverType string // receiver type for method calls (empty for functions)
 	Line         uint32 // line of the call site
 	IsInterface  bool   // true if this is interface dispatch
+	IsArgRef     bool   // true when the edge is a value/module-level reference rather than an invocation
 }
 
 // concreteTypes indexes the implementations of interfaces over one set of

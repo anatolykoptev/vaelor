@@ -124,9 +124,9 @@ func buildGraph(in buildGraphInput) ([]vertexData, []edgeData, map[string]float6
 			props["reference"] = "true"
 		}
 		edges = append(edges, edgeData{
-			FromLabel: "Symbol",
+			FromLabel: symbolVertexLabel(ce.Caller),
 			FromKey:   ce.Caller.Name + compositeKeyDelim + callerRelFile,
-			ToLabel:   "Symbol",
+			ToLabel:   symbolVertexLabel(ce.Callee),
 			ToKey:     ce.Callee.Name + compositeKeyDelim + calleeRelFile,
 			EdgeLabel: "CALLS",
 			Props:     props,
@@ -171,6 +171,7 @@ func buildSymbolGraph(root string, symbols []*parser.Symbol, prScores map[string
 	for _, sym := range symbols {
 		relFile := relPath(sym.File, root)
 		symKey := sym.Name + compositeKeyDelim + relFile
+		label := symbolVertexLabel(sym)
 		props := map[string]string{
 			"name":       sym.Name,
 			"kind":       string(sym.Kind),
@@ -191,14 +192,14 @@ func buildSymbolGraph(root string, symbols []*parser.Symbol, prScores map[string
 			props["pagerank"] = fmt.Sprintf("%.6f", score)
 		}
 		vertices = append(vertices, vertexData{
-			Label: "Symbol",
+			Label: label,
 			Props: props,
 		})
 
 		edges = append(edges, edgeData{
 			FromLabel: "File",
 			FromKey:   relFile,
-			ToLabel:   "Symbol",
+			ToLabel:   label,
 			ToKey:     symKey,
 			EdgeLabel: "CONTAINS",
 			Props:     map[string]string{},
@@ -206,4 +207,15 @@ func buildSymbolGraph(root string, symbols []*parser.Symbol, prScores map[string
 	}
 
 	return vertices, edges
+}
+
+// symbolVertexLabel keeps synthetic module callers out of the Symbol label.
+// The auxiliary vertex preserves the provenance of a file-scope reference,
+// while Symbol queries, counts, ranking and community detection continue to
+// describe only real repository symbols.
+func symbolVertexLabel(sym *parser.Symbol) string {
+	if parser.IsModuleCallerSymbol(sym) {
+		return "Module"
+	}
+	return "Symbol"
 }

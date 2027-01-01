@@ -168,3 +168,22 @@ func TestMergeCallGraphs_KeepsReferenceAtDistinctLineApartFromCall(t *testing.T)
 		t.Errorf("call/reference separation lost: %+v", merged.Edges)
 	}
 }
+func TestConvertToCallGraphIssue970Round2PreservesTypedReferenceFlag(t *testing.T) {
+	caller := &parser.Symbol{Name: "callback", Kind: parser.KindFunction, File: "/repo/main.ts", StartLine: 2, EndLine: 4}
+	cg := ConvertToCallGraph([]goanalysis.TypedEdge{{
+		CallerName: "<module>",
+		CallerFile: "main.ts",
+		CallerLine: 1,
+		CalleeName: "callback",
+		CalleeFile: "main.ts",
+		CalleeLine: 2,
+		Line:       8,
+		IsArgRef:   true,
+	}}, []*parser.Symbol{caller})
+	if len(cg.Edges) != 1 {
+		t.Fatalf("edges = %d, want 1", len(cg.Edges))
+	}
+	if !cg.Edges[0].IsArgRef {
+		t.Errorf("typed reference flag did not reach the call graph: %+v", cg.Edges[0])
+	}
+}

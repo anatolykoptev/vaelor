@@ -35,6 +35,7 @@ func ConvertToCallGraph(typedEdges []goanalysis.TypedEdge, tsSymbols []*parser.S
 			Receiver:    te.ReceiverType,
 			Line:        te.Line,
 			IsInterface: te.IsInterface,
+			IsArgRef:    te.IsArgRef,
 		})
 	}
 
