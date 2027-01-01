@@ -250,7 +250,7 @@ func resolveCall(cs *parser.CallSite, caller *parser.Symbol, byFile, byDir, byNa
 		return gr.resolve(cs)
 	}
 	name := cs.Name
-	if lang == langRust && cs.Receiver != "" {
+	if lang == langRust && cs.ReceiverModule != "" {
 		return resolveRustQualified(cs, caller, byName)
 	}
 	admit := func(sym *parser.Symbol) (bool, bool) {

@@ -180,6 +180,7 @@ func runCallQuery(q *sitter.Query, root *sitter.Node, source []byte, path string
 			case captureCallFunction:
 				if rust {
 					site.Receiver = rustScopedQualifier(node, source)
+					site.ReceiverModule = site.Receiver
 				}
 				calls = append(calls, site)
 			case captureCallMethod:
@@ -195,6 +196,7 @@ func runCallQuery(q *sitter.Query, root *sitter.Node, source []byte, path string
 				site.IsArgRef = true
 				if rust {
 					site.Receiver = rustScopedQualifier(node, source)
+					site.ReceiverModule = site.Receiver
 				}
 				if python {
 					site.IsLocalRef = bindingIndex.locallyBound(node, source)

@@ -169,3 +169,17 @@ func TestBuildCallGraphIssue970Round2RustModuleStoredOnSymbols(t *testing.T) {
 	}
 	t.Fatalf("compute symbol missing: %+v", parsed.Symbols)
 }
+
+func TestBuildCallGraphIssue970Round2RustInstanceMethodCallsStillResolve(t *testing.T) {
+	cg := buildRound2RepoGraph(t, map[string]string{
+		"a.rs": `struct Foo;
+impl Foo {
+    fn max(&self) {}
+    fn runner(&self) {
+        self.max();
+    }
+}
+`,
+	})
+	requireIssue970Round2Edge(t, cg, "runner", "max", false)
+}
