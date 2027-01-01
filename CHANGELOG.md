@@ -2,6 +2,13 @@
 
 **2026-07-17:** The project was renamed from **go-code** to **Vaelor**. Older entries refer to the project under its former name and are left intact.
 
+## [1.92.3](https://github.com/anatolykoptev/vaelor/compare/v1.92.2...v1.92.3) (2027-01-01)
+
+
+### Fixed
+
+* **dep_graph:** follow Python and Rust imports and say when a graph is partial ([#1218](https://github.com/anatolykoptev/vaelor/issues/1218)) ([949ed79](https://github.com/anatolykoptev/vaelor/commit/949ed79a215a16dce63dc3401a7feb28278cb4e0)), closes [#1188](https://github.com/anatolykoptev/vaelor/issues/1188)
+
 ## [1.92.2](https://github.com/anatolykoptev/vaelor/compare/v1.92.1...v1.92.2) (2027-01-01)
 
 
