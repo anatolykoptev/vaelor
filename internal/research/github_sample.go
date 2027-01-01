@@ -163,6 +163,8 @@ func (p *ProjectScan) scanTree(ctx context.Context, client githubSource, tree fo
 		if len(sources) == 0 {
 			p.Issue = "no eligible source files in scope"
 		}
+	default:
+		p.Issue += "; " + missCount(p.Files, p.Eligible)
 	}
 	return examples
 }

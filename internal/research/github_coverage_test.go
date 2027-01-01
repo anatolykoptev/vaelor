@@ -2,6 +2,7 @@ package research
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -32,5 +33,17 @@ func TestEmptyMissSaysNoFilesWereRead(t *testing.T) {
 	}
 	if !slices.Contains(r.Warnings, "no implementation verified: no files were read") {
 		t.Fatalf("warnings = %q", r.Warnings)
+	}
+}
+
+func TestUnreadableMissKeepsTheReadCount(t *testing.T) {
+	t.Parallel()
+	r, err := GitHubReuse(t.Context(), Input{}, GitHubQuery{Query: "merge sorted windows", Repos: []string{"demo/source"}}, &sourceFixture{files: map[string]string{"bad.go": "package lib\n\x00"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := r.Projects[0].Issue
+	if !strings.Contains(issue, "unreadable or oversized source") || !strings.Contains(issue, "not found in 0 of 1 eligible files") {
+		t.Fatalf("the read failure replaced the miss count: %q", issue)
 	}
 }
