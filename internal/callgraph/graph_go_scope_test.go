@@ -457,8 +457,8 @@ func CallDot() { DotFn() }
 // Shared L2 entries built by an older resolver must not be read back by this
 // binary: the resolver version is part of the key prefix.
 func TestCGL2PrefixCarriesResolverVersion(t *testing.T) {
-	if ResolverVersion < 7 { // 7: Flow files read with the Flow grammar (#1185)
-		t.Errorf("ResolverVersion = %d: edges changed for unchanged source, graphs cached by version 6 must be ignored", ResolverVersion)
+	if ResolverVersion < 12 { // 12: qualified Rust paths and reference-only caller semantics
+		t.Errorf("ResolverVersion = %d: edges changed for unchanged source, graphs cached by version 11 must be ignored", ResolverVersion)
 	}
 	want := "r" + strconv.Itoa(ResolverVersion) + ":"
 	if !strings.HasSuffix(cgL2Prefix, want) {

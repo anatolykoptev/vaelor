@@ -28,7 +28,7 @@ func (idx *rustBindingIndex) locallyBound(node *sitter.Node, src []byte) bool {
 
 func isRustScopeNode(node *sitter.Node) bool {
 	switch node.Type() {
-	case "block", "function_item", "closure_expression", "for_expression", "if_expression", "match_arm":
+	case "block", "function_item", "closure_expression", "for_expression", "if_expression", "while_expression", "match_arm":
 		return true
 	}
 	return false
@@ -49,9 +49,13 @@ func (idx *rustBindingIndex) scopeNames(scope *sitter.Node, src []byte) map[stri
 		if params := scope.ChildByFieldName("parameters"); params != nil {
 			collectRustPatternIdentifiers(params, src, names)
 		}
-	case "for_expression", "if_expression", "match_arm":
+	case "for_expression", "match_arm":
 		if pattern := scope.ChildByFieldName("pattern"); pattern != nil {
 			collectRustPatternIdentifiers(pattern, src, names)
+		}
+	case "if_expression", "while_expression":
+		if condition := scope.ChildByFieldName("condition"); condition != nil && condition.Type() == "let_condition" {
+			collectRustPatternIdentifiers(condition.ChildByFieldName("pattern"), src, names)
 		}
 	}
 	collectRustBlockBindings(scope, src, names)
@@ -88,7 +92,7 @@ func collectRustPatternIdentifiers(node *sitter.Node, src []byte, bound map[stri
 	if node == nil {
 		return
 	}
-	if node.Type() == nodeIdentifier {
+	if node.Type() == nodeIdentifier || node.Type() == "shorthand_field_identifier" {
 		bound[node.Content(src)] = true
 		return
 	}

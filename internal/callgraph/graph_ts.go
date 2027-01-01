@@ -23,6 +23,12 @@ type tsResolver struct {
 	// recognise a bare single-segment specifier that may be repository-local.
 	dirs     map[string]bool
 	dirNames map[string]bool
+	// files indexes indexed source files both literally and without their
+	// script extension. It lets an existing direct target (`./values` ->
+	// values.ts) prove that a non-function import is not a same-named function
+	// elsewhere, while directory/index fallbacks keep supporting re-exports.
+	files     map[string]bool
+	fileBases map[string]bool
 }
 
 func newTSResolver(symbols []*parser.Symbol, files []string) *tsResolver {
@@ -44,7 +50,16 @@ func newTSResolver(symbols []*parser.Symbol, files []string) *tsResolver {
 		}
 	}
 
-	t := &tsResolver{dirs: make(map[string]bool), dirNames: make(map[string]bool)}
+	t := &tsResolver{
+		dirs:      make(map[string]bool),
+		dirNames:  make(map[string]bool),
+		files:     make(map[string]bool),
+		fileBases: make(map[string]bool),
+	}
+	for _, file := range paths {
+		t.files[file] = true
+		t.fileBases[stripECMAScriptExtension(file)] = true
+	}
 	if len(paths) == 0 {
 		return t
 	}
@@ -114,7 +129,23 @@ func (t *tsResolver) resolveImport(cs *parser.CallSite, byName map[string][]*par
 	if sym := t.uniqueImportDirSymbol(cs, module, byName); sym != nil {
 		return callResolution{sym: sym, heuristic: true}, true
 	}
+	if t.importTargetsConcreteFile(cs.File, module) {
+		return callResolution{}, true
+	}
 	return callResolution{}, false
+}
+
+// importTargetsConcreteFile reports whether a relative specifier names an
+// indexed file rather than only a directory or an unresolved alias. When such
+// a file has no function of the imported name, the binding is a non-function
+// (or at least not callable as that repo function), so the proximity tiers
+// must not bind a same-named function in a neighbouring file.
+func (t *tsResolver) importTargetsConcreteFile(callerFile, module string) bool {
+	if module == "" || !strings.HasPrefix(module, ".") {
+		return false
+	}
+	base := filepath.Clean(filepath.Join(filepath.Dir(callerFile), filepath.FromSlash(module)))
+	return t.files[base] || t.fileBases[stripECMAScriptExtension(base)]
 }
 
 // unresolvedImport reports whether import evidence exists but did not yield a

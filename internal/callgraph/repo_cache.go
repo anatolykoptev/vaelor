@@ -48,7 +48,8 @@ const cgL2KeyVersion = "v3"
 //	9: Python/TypeScript import evidence resolves packages, re-exports, classes and super; imported test helpers cross the boundary.
 //	10: Python hierarchy resolution uses import-aware TypeRels; TypeScript imports precede directory namesakes.
 //	11: Unresolved TypeScript imports degrade to heuristic edges; Python re-exported bases use repository module evidence.
-const ResolverVersion = 11
+//	12: Qualified Rust paths bind only their impl type or module; local bindings and reference-only callers no longer masquerade as calls.
+const ResolverVersion = 12
 
 // cgL2Prefix carries the resolver version so entries cached by an older resolver
 // are never read back.

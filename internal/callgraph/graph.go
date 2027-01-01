@@ -13,6 +13,7 @@ import (
 const (
 	tierBasic    = "basic"
 	tierEnhanced = "enhanced"
+	langRust     = "rust"
 )
 
 // CallEdge is a resolved (or unresolved) call from one function to another.
@@ -249,6 +250,9 @@ func resolveCall(cs *parser.CallSite, caller *parser.Symbol, byFile, byDir, byNa
 		return gr.resolve(cs)
 	}
 	name := cs.Name
+	if lang == langRust && cs.Receiver != "" {
+		return resolveRustQualified(cs, caller, byName)
+	}
 	admit := func(sym *parser.Symbol) (bool, bool) {
 		if !isFuncOrMethod(sym) || !genericAdmit(cs, sym, byName) {
 			return false, false
@@ -332,6 +336,81 @@ func resolveCall(cs *parser.CallSite, caller *parser.Symbol, byFile, byDir, byNa
 	}
 
 	return callResolution{}
+}
+
+// resolveRustQualified binds a Rust path only to the symbol its qualifier
+// names. A type qualifier binds methods of that impl type; a module qualifier
+// binds free functions in that inline module or same-named source file. There
+// is deliberately no proximity or repo-wide fallback for qualified Rust paths:
+// `u32::max` is not evidence for an unrelated `Foo::max` of the same name.
+func resolveRustQualified(cs *parser.CallSite, caller *parser.Symbol, byName map[string][]*parser.Symbol) callResolution {
+	qualifier := cs.Receiver
+	if qualifier == "Self" {
+		if caller == nil || caller.Kind != parser.KindMethod {
+			return callResolution{}
+		}
+		qualifier = parser.RustImplType(caller.Receiver)
+		if qualifier == "" {
+			return callResolution{}
+		}
+	}
+	for _, sym := range byName[cs.Name] {
+		if !isFuncOrMethod(sym) {
+			continue
+		}
+		if rustQualifierAdmit(qualifier, sym) {
+			return callResolution{sym: sym}
+		}
+	}
+	return callResolution{}
+}
+
+func rustQualifierAdmit(qualifier string, sym *parser.Symbol) bool {
+	if sym.Kind == parser.KindMethod {
+		implType := parser.RustImplType(sym.Receiver)
+		if implType == "" {
+			return false
+		}
+		if qualifier == implType {
+			return true
+		}
+		if suffix := "::" + implType; strings.HasSuffix(qualifier, suffix) {
+			module := strings.TrimSuffix(qualifier, suffix)
+			return rustModulePathMatches(module, sym)
+		}
+		return false
+	}
+	return rustModulePathMatches(qualifier, sym)
+}
+
+func rustModulePathMatches(qualifier string, sym *parser.Symbol) bool {
+	qualifier = strings.TrimPrefix(qualifier, "crate::")
+	if qualifier == "" {
+		return false
+	}
+	for _, module := range rustSymbolModulePaths(sym) {
+		if qualifier == module {
+			return true
+		}
+	}
+	return false
+}
+
+func rustSymbolModulePaths(sym *parser.Symbol) []string {
+	var paths []string
+	stem := strings.TrimSuffix(filepath.Base(sym.File), filepath.Ext(sym.File))
+	fileModule := stem != "" && stem != "main" && stem != "lib" && stem != "mod"
+	if sym.Module != "" {
+		paths = append(paths, sym.Module)
+		if fileModule {
+			paths = append(paths, stem+"::"+sym.Module)
+		}
+		return paths
+	}
+	if fileModule {
+		paths = append(paths, stem)
+	}
+	return paths
 }
 
 // genericAdmit applies the receiver rule shared by languages without a

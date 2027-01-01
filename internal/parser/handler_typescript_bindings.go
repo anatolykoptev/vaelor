@@ -61,12 +61,20 @@ func (idx *tsBindingIndex) scopeNames(scope *sitter.Node, src []byte) map[string
 		if params := scope.ChildByFieldName("parameters"); params != nil {
 			collectTSPatternBindings(params, src, names)
 		}
+		if param := scope.ChildByFieldName("parameter"); param != nil {
+			collectTSPatternBindings(param, src, names)
+		}
 		collectTSFunctionVarBindings(scope, src, names)
 	} else {
 		collectTSBlockBindings(scope, src, names)
 		if scope.Type() == "catch_clause" {
 			if param := scope.ChildByFieldName("parameter"); param != nil {
 				collectTSPatternBindings(param, src, names)
+			}
+		}
+		if scope.Type() == "for_in_statement" {
+			if left := scope.ChildByFieldName("left"); left != nil {
+				collectTSPatternBindings(left, src, names)
 			}
 		}
 	}
@@ -82,7 +90,7 @@ func collectTSBlockBindings(scope *sitter.Node, src []byte, bound map[string]boo
 		if !sameBindingScopeNode(node, scope) && isTSScopeNode(node) {
 			return false
 		}
-		if node.Type() != "lexical_declaration" {
+		if node.Type() != "lexical_declaration" && !(scope.Type() == "program" && node.Type() == "variable_declaration") {
 			return true
 		}
 		collectTSDeclarationBindings(node, src, bound)
@@ -142,6 +150,15 @@ func collectTSPatternBindings(node *sitter.Node, src []byte, bound map[string]bo
 		return
 	case "shorthand_property_identifier_pattern":
 		bound[node.Content(src)] = true
+		return
+	case "required_parameter", "optional_parameter":
+		collectTSPatternBindings(node.ChildByFieldName("pattern"), src, bound)
+		return
+	case "assignment_pattern", "object_assignment_pattern":
+		collectTSPatternBindings(node.ChildByFieldName("left"), src, bound)
+		return
+	case "pair_pattern":
+		collectTSPatternBindings(node.ChildByFieldName("value"), src, bound)
 		return
 	}
 	for i := 0; i < int(node.NamedChildCount()); i++ {

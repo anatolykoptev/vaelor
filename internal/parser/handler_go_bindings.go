@@ -29,7 +29,7 @@ func (idx *goBindingIndex) locallyBound(node *sitter.Node, src []byte) bool {
 
 func isGoScopeNode(node *sitter.Node) bool {
 	switch node.Type() {
-	case "block", "for_statement", "if_statement", "switch_statement", "select_statement",
+	case "block", "for_statement", "if_statement", "switch_statement", "type_switch_statement", "select_statement",
 		"function_declaration", "method_declaration", "func_literal":
 		return true
 	}
@@ -54,7 +54,18 @@ func (idx *goBindingIndex) scopeNames(scope *sitter.Node, src []byte) map[string
 		if params := scope.ChildByFieldName("parameters"); params != nil {
 			collectGoParameterBindings(params, src, names)
 		}
+		if result := scope.ChildByFieldName("result"); result != nil {
+			collectGoParameterBindings(result, src, names)
+		}
+		if receiver := scope.ChildByFieldName("receiver"); receiver != nil {
+			collectGoParameterBindings(receiver, src, names)
+		}
 	} else {
+		if scope.Type() == "type_switch_statement" {
+			if alias := scope.ChildByFieldName("alias"); alias != nil {
+				collectGoPlainIdentifiers(alias, src, names)
+			}
+		}
 		collectGoBlockBindings(scope, src, names)
 	}
 	idx.cache[key] = names
@@ -93,6 +104,11 @@ func collectGoBlockBindings(scope *sitter.Node, src []byte, bound map[string]boo
 			}
 			return false
 		case "range_clause":
+			if left := node.ChildByFieldName("left"); left != nil {
+				collectGoPlainIdentifiers(left, src, bound)
+			}
+			return false
+		case "receive_statement":
 			if left := node.ChildByFieldName("left"); left != nil {
 				collectGoPlainIdentifiers(left, src, bound)
 			}

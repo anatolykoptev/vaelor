@@ -149,6 +149,11 @@ type Symbol struct {
 	// "Display for Config" for impl Display for Config). Empty for free functions.
 	Receiver string
 
+	// Module is the language-specific module path that directly contains the
+	// symbol. Rust inline modules use :: separators; empty for module-level
+	// symbols and languages without module evidence.
+	Module string
+
 	// IsPublic indicates the symbol has public visibility (pub in Rust, uppercase in Go).
 	IsPublic bool
 

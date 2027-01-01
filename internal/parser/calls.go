@@ -178,6 +178,9 @@ func runCallQuery(q *sitter.Query, root *sitter.Node, source []byte, path string
 
 			switch capName {
 			case captureCallFunction:
+				if rust {
+					site.Receiver = rustScopedQualifier(node, source)
+				}
 				calls = append(calls, site)
 			case captureCallMethod:
 				site.Receiver = extractCallReceiver(node, source)
@@ -190,6 +193,9 @@ func runCallQuery(q *sitter.Query, root *sitter.Node, source []byte, path string
 				calls = append(calls, site)
 			case captureCallArgRef:
 				site.IsArgRef = true
+				if rust {
+					site.Receiver = rustScopedQualifier(node, source)
+				}
 				if python {
 					site.IsLocalRef = bindingIndex.locallyBound(node, source)
 				} else if golang {
@@ -215,6 +221,44 @@ func runCallQuery(q *sitter.Query, root *sitter.Node, source []byte, path string
 	}
 
 	return calls
+}
+
+// rustScopedQualifier returns the path qualifying a scoped_identifier name
+// (`Vec` in `Vec::<T>::default`, `crate::worker` in `crate::worker::compute`).
+// It returns empty for plain identifiers and macro names.
+func rustScopedQualifier(node *sitter.Node, source []byte) string {
+	parent := node.Parent()
+	if parent == nil || parent.Type() != "scoped_identifier" {
+		return ""
+	}
+	name := parent.ChildByFieldName("name")
+	if name == nil || name.StartByte() != node.StartByte() || name.EndByte() != node.EndByte() {
+		return ""
+	}
+	return rustPathQualifier(parent.ChildByFieldName("path"), source)
+}
+
+func rustPathQualifier(node *sitter.Node, source []byte) string {
+	if node == nil {
+		return ""
+	}
+	switch node.Type() {
+	case nodeIdentifier, "type_identifier", "crate", "self", "super":
+		return node.Content(source)
+	case "generic_type":
+		return rustPathQualifier(node.ChildByFieldName("type"), source)
+	case "scoped_identifier", "scoped_type_identifier":
+		path := rustPathQualifier(node.ChildByFieldName("path"), source)
+		name := rustPathQualifier(node.ChildByFieldName("name"), source)
+		if path == "" {
+			return name
+		}
+		if name == "" {
+			return path
+		}
+		return path + "::" + name
+	}
+	return ""
 }
 
 func extractCallReceiver(methodNode *sitter.Node, source []byte) string {
