@@ -61,6 +61,12 @@ type Config struct {
 	// dead_code / impact_analysis do not show the importing package as
 	// orphaned. nil/empty when no virtual modules are found in the repo.
 	VirtualModules map[string]string
+
+	// FileExists optionally probes a repo-relative source file omitted from the
+	// indexed fileSet (for example one cut by the ingest walk cap). It is only a
+	// fallback after fileSet misses, so callers that fully index the repository
+	// keep the exact in-memory behaviour.
+	FileExists func(rel string) bool
 }
 
 // Resolver resolves import paths to the repo-relative container directory of the
@@ -88,6 +94,13 @@ func New(pkgDirs, fileSet map[string]struct{}, cfg Config) *Resolver {
 		pkgDirByBase: byBase,
 		cfg:          cfg,
 	}
+}
+
+func (r *Resolver) hasFile(path string) bool {
+	if _, ok := r.fileSet[path]; ok {
+		return true
+	}
+	return r.cfg.FileExists != nil && r.cfg.FileExists(path)
 }
 
 // BuildConfig walks the repository at root and produces a Config by:
@@ -616,18 +629,18 @@ func (r *Resolver) resolveAbsSubpath(baseDir, subpath string) (string, bool) {
 	cand := filepath.Join(baseDir, subpath)
 
 	// Explicit extension.
-	if _, ok := r.fileSet[cand]; ok {
+	if r.hasFile(cand) {
 		return filepath.Dir(cand), true
 	}
 	// Extensionless file.
 	for _, ext := range importExts {
-		if _, ok := r.fileSet[cand+ext]; ok {
+		if r.hasFile(cand + ext) {
 			return filepath.Dir(cand + ext), true
 		}
 	}
 	// Directory with index file.
 	for _, ext := range importExts {
-		if _, ok := r.fileSet[filepath.Join(cand, "index"+ext)]; ok {
+		if r.hasFile(filepath.Join(cand, "index"+ext)) {
 			return cand, true
 		}
 	}
@@ -694,13 +707,13 @@ func (r *Resolver) resolveRelative(imp, importingDir string) (string, bool) {
 	cand := filepath.Clean(filepath.Join(importingDir, imp))
 
 	// Explicit-extension file (e.g. "./foo.ts" or "../util/fmt.ts").
-	if _, ok := r.fileSet[cand]; ok {
+	if r.hasFile(cand) {
 		return filepath.Dir(cand), true
 	}
 
 	// Extensionless file (e.g. "./chat" → "./chat.ts").
 	for _, ext := range importExts {
-		if _, ok := r.fileSet[cand+ext]; ok {
+		if r.hasFile(cand + ext) {
 			return filepath.Dir(cand + ext), true
 		}
 	}
@@ -708,7 +721,7 @@ func (r *Resolver) resolveRelative(imp, importingDir string) (string, bool) {
 	// Directory with an index file (e.g. "./video" → "./video/index.ts").
 	// Container is the directory itself.
 	for _, ext := range importExts {
-		if _, ok := r.fileSet[filepath.Join(cand, "index"+ext)]; ok {
+		if r.hasFile(filepath.Join(cand, "index"+ext)) {
 			return cand, true
 		}
 	}

@@ -51,7 +51,9 @@ func buildDepHighlights(files []*ingest.File, imports map[string][]string, root 
 				continue
 			}
 			graph[pkg][imp] = struct{}{}
-			allExternal[imp] = struct{}{}
+			if !strings.HasPrefix(imp, ".") {
+				allExternal[imp] = struct{}{}
+			}
 		}
 	}
 

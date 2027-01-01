@@ -15,6 +15,9 @@ func isTestFile(path string) bool {
 // isExternalImport reports whether an import path refers to an external module
 // (i.e. the first path segment contains a dot, which is not the case for stdlib).
 func isExternalImport(importPath string) bool {
+	if strings.HasPrefix(importPath, ".") {
+		return false
+	}
 	first := importPath
 	if idx := strings.IndexByte(importPath, '/'); idx >= 0 {
 		first = importPath[:idx]

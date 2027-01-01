@@ -2,6 +2,7 @@ package codegraph
 
 import (
 	"path/filepath"
+	"strings"
 
 	"github.com/anatolykoptev/vaelor/internal/importresolve"
 	"github.com/anatolykoptev/vaelor/internal/parser"
@@ -35,7 +36,12 @@ func buildImportsGraph(pkgDirs, fileSet map[string]struct{}, fileImports map[str
 
 	for relFile, imports := range fileImports {
 		importingDir := filepath.Dir(relFile)
+		pythonFile := filepath.Ext(relFile) == ".py"
 		for _, imp := range imports {
+			// Python leading-dot imports are relative module syntax, not external package names.
+			if pythonFile && strings.HasPrefix(imp, ".") {
+				continue
+			}
 			toKey := imp
 			localDir, isLocal := r.Resolve(imp, importingDir)
 			if isLocal {
