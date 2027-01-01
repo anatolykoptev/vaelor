@@ -123,7 +123,7 @@ func setup() {
 	Register("heading", renderHeading)
 	once.Do(initStealth)
 	short := shortDecl
-	method := cfg.shortMethod
+	field := cfg.shortField
 }
 `)
 	calls, err := ExtractCalls("main.go", source, ParseOpts{})
@@ -136,10 +136,13 @@ func setup() {
 		found[c.Name] = true
 	}
 
-	for _, want := range []string{"renderHeading", "initStealth", "shortDecl", "shortMethod"} {
+	for _, want := range []string{"renderHeading", "initStealth", "shortDecl"} {
 		if !found[want] {
 			t.Errorf("missing function reference %q in extracted calls", want)
 		}
+	}
+	if found["shortField"] {
+		t.Error("field read in a short declaration recorded as a function reference")
 	}
 }
 
