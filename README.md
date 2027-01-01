@@ -286,6 +286,8 @@ The token is sent only to `https://api.github.com`, redirects are not followed, 
 
 Each project reports `files_read` and `eligible`. A miss says "not found in N of M eligible files": the rest were not read, so it is not evidence of absence. `found_by` lists the searches that returned a project, with `model` on a model phrase and `code` on a code search.
 
+Candidates and independent searches run at the same time, with at most four requests in flight for public repositories and four for private ones. The report keeps its order, and lists a project that the time budget ended before, saying so.
+
 With a token, research also runs GitHub code search inside the public repositories it inspects, to choose more files to read on top of the ones their paths suggest. It sends pairs of words from the `--github-query` text (and the first model phrase), at most three searches a request under one 8 second limit. Code search covers the default branch only.
 
 To also search and read private repositories, list their owners:

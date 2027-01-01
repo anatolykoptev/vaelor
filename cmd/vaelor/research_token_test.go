@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -272,7 +273,7 @@ func TestResearchTokenReadsOnlyPublicRepositories(t *testing.T) {
 	r, _ = f.research(t, env, "--github-repo", "other/secret", "--github-repo", "other/absent")
 	private, missing := projectByName(r, "other/secret"), projectByName(r, "other/absent")
 	private.Repo, missing.Repo = "", ""
-	if private != missing || private.Issue == "" || len(r.Examples) != 0 {
+	if !reflect.DeepEqual(private, missing) || private.Issue == "" || len(r.Examples) != 0 {
 		t.Fatalf("private repository differs from a missing one: %+v %+v", private, missing)
 	}
 	for _, req := range f.requests {

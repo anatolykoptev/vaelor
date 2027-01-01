@@ -74,7 +74,15 @@ func (o openedProject) inspect(ctx context.Context, client githubSource, q GitHu
 
 func openProject(ctx context.Context, client githubSource, t githubTarget) openedProject {
 	p := ProjectScan{Repo: t.repo}
-	closed := func() openedProject { return openedProject{scan: p} }
+	closed := func() openedProject {
+		if ctx.Err() != nil {
+			p.Issue = "not inspected: GitHub did not answer within the time budget"
+		}
+		return openedProject{scan: p}
+	}
+	if ctx.Err() != nil {
+		return closed()
+	}
 	// Explicitly named repositories and incomplete search records need
 	// a separate lookup. Both paths use the same identity checks below.
 	meta := t.public
@@ -145,7 +153,11 @@ func (p *ProjectScan) scanTree(ctx context.Context, client githubSource, tree fo
 			examples[i].Limitations = append(examples[i].Limitations, sourceTermLead)
 		}
 	}
-	if len(examples) == 0 && p.Issue == "" {
+	switch {
+	case len(examples) != 0:
+	case ctx.Err() != nil:
+		p.Issue = fmt.Sprintf("time budget ended: not found in %d of %d eligible files", p.Files, p.Eligible)
+	case p.Issue == "":
 		// A miss says only how much was read.
 		p.Issue = fmt.Sprintf("not found in %d of %d eligible files", p.Files, p.Eligible)
 		if len(sources) == 0 {

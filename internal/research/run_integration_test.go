@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/anatolykoptev/vaelor/internal/analyze"
@@ -490,12 +491,19 @@ func Stop(db *sql.DB) { db.Close() }
 }
 
 type sampleGitHub struct {
+	mu      sync.Mutex // independent searches and lookups run at the same time
 	queries []string
 	seen    []string
 }
 
-func (s *sampleGitHub) SearchRepos(_ context.Context, q, _ string) (forge.RepoSearchPage, error) {
+func (s *sampleGitHub) record(q string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.queries = append(s.queries, q)
+}
+
+func (s *sampleGitHub) SearchRepos(_ context.Context, q, _ string) (forge.RepoSearchPage, error) {
+	s.record(q)
 	if strings.Contains(q, "windows") {
 		return forge.RepoSearchPage{Incomplete: true, Results: []forge.RepoSearchResult{{FullName: "demo/noise"}, {FullName: "demo/old", Archived: true}}}, nil
 	}
@@ -503,6 +511,8 @@ func (s *sampleGitHub) SearchRepos(_ context.Context, q, _ string) (forge.RepoSe
 }
 
 func (s *sampleGitHub) FetchRepoMeta(_ context.Context, repo string) (*forge.RepoMeta, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.seen = append(s.seen, repo)
 	return &forge.RepoMeta{FullName: repo, Private: repo == "demo/noise"}, nil
 }
@@ -545,6 +555,7 @@ func TestGitHubReuseDiscoverySamplesPublicSource(t *testing.T) {
 	if !slices.Contains(result.Warnings, "GitHub reported incomplete repository search results") {
 		t.Fatalf("missing incomplete discovery warning: %v", result.Warnings)
 	}
+	slices.Sort(s.seen)
 	if len(s.queries) != 2 || !strings.Contains(s.queries[1], "merge sorted is:public") ||
 		strings.Contains(strings.Join(s.queries, " "), "WithBackoff") ||
 		!slices.Equal(s.seen, []string{"demo/noise", "demo/source"}) {
@@ -984,7 +995,7 @@ type taskSearchSource struct {
 }
 
 func (s *taskSearchSource) SearchRepos(_ context.Context, q, _ string) (forge.RepoSearchPage, error) {
-	s.queries = append(s.queries, q)
+	s.record(q)
 	names := []forge.RepoSearchResult{
 		{FullName: "demo/awesome-lists", Description: "An awesome list of libraries", Stars: 50000},
 		{FullName: "demo/example-app", Description: "Example application"},
@@ -1025,7 +1036,7 @@ func TestGitHubReuseTaskDiscovery(t *testing.T) {
 			t.Fatalf("unsafe or empty discovery query %q", q)
 		}
 	}
-	if len(src.seen) == 0 || len(src.seen) > 3 || src.seen[0] != "demo/bitset" || slices.Contains(src.seen, "DEMO/Bitset") ||
+	if len(src.seen) == 0 || len(src.seen) > 3 || result.Projects[0].Repo != "demo/bitset" || slices.Contains(src.seen, "DEMO/Bitset") ||
 		slices.Contains(src.seen, "demo/old") || slices.Contains(src.seen, "../invalid") || len(result.Examples) != 1 ||
 		result.Examples[0].Implementation.Symbol != "BloomFilterObservations" {
 		t.Fatalf("lost evidence behind popular unrelated projects: %v, %+v", src.seen, result)
@@ -1106,6 +1117,8 @@ type pageSource struct {
 }
 
 func (s *pageSource) SearchRepos(_ context.Context, q, _ string) (forge.RepoSearchPage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.queries = append(s.queries, q)
 	if len(s.queries) > len(s.pages) {
 		return forge.RepoSearchPage{}, nil
