@@ -88,6 +88,7 @@ func buildRelationshipEdges(root string, rels []parser.TypeRelationship, symbols
 	}
 
 	var edges []edgeData
+	seen := make(map[string]bool)
 	for _, r := range rels {
 		targets, ok := byName[r.Target]
 		if !ok || len(targets) == 0 {
@@ -103,11 +104,18 @@ func buildRelationshipEdges(root string, rels []parser.TypeRelationship, symbols
 			edgeLabel = edgeLabelImplements
 		}
 
+		fromKey := r.Subject + compositeKeyDelim + subjectRelFile
+		toKey := targetSym.Name + compositeKeyDelim + targetRelFile
+		key := edgeLabel + compositeKeyDelim + fromKey + compositeKeyDelim + toKey
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
 		edges = append(edges, edgeData{
 			FromLabel: "Symbol",
-			FromKey:   r.Subject + compositeKeyDelim + subjectRelFile,
+			FromKey:   fromKey,
 			ToLabel:   "Symbol",
-			ToKey:     targetSym.Name + compositeKeyDelim + targetRelFile,
+			ToKey:     toKey,
 			EdgeLabel: edgeLabel,
 			Props:     map[string]string{},
 		})

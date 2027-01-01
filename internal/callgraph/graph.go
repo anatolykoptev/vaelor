@@ -33,6 +33,7 @@ type CallGraph struct {
 	Edges         []CallEdge
 	Symbols       []*parser.Symbol
 	TypeRels      []parser.TypeRelationship // interface/extends/embeds relationships
+	Files         []string                  // indexed repository files, including files without symbols
 	HookCallbacks []string                  // function names registered as hook callbacks
 	Tier          string                    // "basic" (tree-sitter), "enhanced" (go/types merged), "full" (future)
 	Backend       string                    // resolution backend: "tree-sitter", "tree-sitter+go/types", "tree-sitter+scip"
@@ -96,6 +97,11 @@ type BuildOpts struct {
 	// Python self/cls and super() binding uses the same hierarchy that
 	// dead-code dispatch later reads from the returned graph.
 	TypeRels []parser.TypeRelationship
+
+	// Files is the indexed repository file list. It includes empty and
+	// import-only modules, which Python re-export resolution needs but the
+	// symbol table cannot represent.
+	Files []string
 }
 
 // BuildCallGraph resolves call sites against the symbol table.
@@ -115,8 +121,8 @@ func BuildCallGraphWithOpts(symbols []*parser.Symbol, calls []parser.CallSite, o
 	byFile := indexByFile(symbols)
 	byDir := indexByDir(symbols)
 	gr := newGoResolver(byFile, byDir, byName, opts.Sources)
-	py := newPyResolver(byFile, symbols, opts.TypeRels)
-	ts := newTSResolver()
+	py := newPyResolver(byFile, symbols, opts.TypeRels, opts.Files)
+	ts := newTSResolver(symbols, opts.Files)
 
 	edges := make([]CallEdge, 0, len(calls))
 	for i := range calls {
@@ -164,7 +170,7 @@ func BuildCallGraphWithOpts(symbols []*parser.Symbol, calls []parser.CallSite, o
 			Heuristic:  callee != nil && resolution.heuristic,
 		})
 	}
-	return &CallGraph{Edges: edges, Symbols: symbols, TypeRels: opts.TypeRels}
+	return &CallGraph{Edges: edges, Symbols: symbols, TypeRels: opts.TypeRels, Files: opts.Files}
 }
 
 // findCaller returns the narrowest function/method containing the given line.
@@ -236,6 +242,7 @@ func resolveCall(cs *parser.CallSite, caller *parser.Symbol, byFile, byDir, byNa
 			return py.admit(cs, caller, sym, byName)
 		}
 	}
+	tsMissingImport := false
 	if isECMAScriptLanguage(lang) {
 		admit = func(sym *parser.Symbol) (bool, bool) {
 			if !isFuncOrMethod(sym) {
@@ -244,24 +251,32 @@ func resolveCall(cs *parser.CallSite, caller *parser.Symbol, byFile, byDir, byNa
 			return ts.admit(cs, sym, byName)
 		}
 		// ES import evidence names the module object, not merely a name that may
-		// recur in this directory. Resolve that module before the proximity tiers;
-		// when it has no repo target the call stays unresolved rather than taking
-		// a same-directory namesake.
+		// recur in this directory. Resolve that module before the proximity tiers.
+		// When the module cannot produce a direct target the proximity tiers still
+		// run, but their answer is heuristic: missing module evidence must not
+		// erase an edge the typeless resolver would otherwise have made.
 		if imported, done := ts.resolveImport(cs, byName); done {
 			return imported
 		}
+		tsMissingImport = ts.unresolvedImport(cs)
+	}
+	downgradeMissingImport := func(resolution callResolution) callResolution {
+		if tsMissingImport && resolution.sym != nil {
+			resolution.heuristic = true
+		}
+		return resolution
 	}
 
 	if syms, ok := byFile[cs.File]; ok {
 		if found := findResolutionWhere(syms, name, admit); found.sym != nil {
-			return found
+			return downgradeMissingImport(found)
 		}
 	}
 
 	dir := filepath.Dir(cs.File)
 	if syms, ok := byDir[dir]; ok {
 		if found := findResolutionWhere(syms, name, admit); found.sym != nil {
-			return found
+			return downgradeMissingImport(found)
 		}
 	}
 
@@ -279,7 +294,7 @@ func resolveCall(cs *parser.CallSite, caller *parser.Symbol, byFile, byDir, byNa
 	// missing edge does.
 	if cands := byName[name]; len(cands) == 1 {
 		if ok, heuristic := admit(cands[0]); ok {
-			return callResolution{sym: cands[0], heuristic: heuristic}
+			return downgradeMissingImport(callResolution{sym: cands[0], heuristic: heuristic})
 		}
 	}
 

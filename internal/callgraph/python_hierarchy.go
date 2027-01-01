@@ -26,7 +26,7 @@ type PythonHierarchy struct {
 // relationships. A duplicate base name with no import or same-file evidence is
 // ambiguous: its links are present only when guess is set, so callers can use
 // them as low-confidence possibilities rather than facts.
-func NewPythonHierarchy(symbols []*parser.Symbol, rels []parser.TypeRelationship, guess bool) PythonHierarchy {
+func NewPythonHierarchy(symbols []*parser.Symbol, rels []parser.TypeRelationship, files []string, guess bool) PythonHierarchy {
 	classes := make(map[string][]PythonClass)
 	for _, sym := range symbols {
 		if sym.Kind == parser.KindClass && sym.Language == langPython {
@@ -35,12 +35,13 @@ func NewPythonHierarchy(symbols []*parser.Symbol, rels []parser.TypeRelationship
 	}
 
 	h := PythonHierarchy{parents: map[PythonClass][]PythonClass{}, children: map[PythonClass][]PythonClass{}}
+	repoFiles := pythonRepositoryFiles(symbols, files)
 	for _, rel := range rels {
 		if rel.Kind != parser.RelExtends || filepath.Ext(rel.File) != ".py" {
 			continue
 		}
 		child := PythonClass{File: rel.File, Name: rel.Subject}
-		for _, parent := range pythonBaseCandidates(rel, classes, guess) {
+		for _, parent := range pythonBaseCandidates(rel, classes, repoFiles, guess) {
 			if parent == child {
 				continue
 			}
@@ -66,7 +67,7 @@ func appendPythonClassOnce(list []PythonClass, class PythonClass) []PythonClass 
 // the qualified object. For a simple base a same-file declaration shadows an
 // import; otherwise import evidence selects the defining module. Only after
 // those forms of evidence are exhausted does the name-only ambiguity rule apply.
-func pythonBaseCandidates(rel parser.TypeRelationship, classes map[string][]PythonClass, guess bool) []PythonClass {
+func pythonBaseCandidates(rel parser.TypeRelationship, classes map[string][]PythonClass, repoFiles map[string]bool, guess bool) []PythonClass {
 	bases := classes[rel.Target]
 	if len(bases) == 0 {
 		return nil
@@ -74,7 +75,14 @@ func pythonBaseCandidates(rel parser.TypeRelationship, classes map[string][]Pyth
 
 	dotted := strings.Contains(rel.TargetPath, ".")
 	if dotted && rel.TargetModule != "" {
-		return choosePythonBases(pythonModuleBaseCandidates(rel.File, rel.TargetModule, bases), guess)
+		moduleBases := pythonModuleBaseCandidates(rel.File, rel.TargetModule, bases)
+		if len(moduleBases) > 0 {
+			return choosePythonBases(moduleBases, guess)
+		}
+		if pythonRepositoryModule(rel.File, rel.TargetModule, repoFiles) {
+			return choosePythonBases(bases, guess)
+		}
+		return nil
 	}
 	for _, base := range bases {
 		if base.File == rel.File {
@@ -82,9 +90,50 @@ func pythonBaseCandidates(rel parser.TypeRelationship, classes map[string][]Pyth
 		}
 	}
 	if rel.TargetModule != "" {
-		return choosePythonBases(pythonModuleBaseCandidates(rel.File, rel.TargetModule, bases), guess)
+		moduleBases := pythonModuleBaseCandidates(rel.File, rel.TargetModule, bases)
+		if len(moduleBases) > 0 {
+			return choosePythonBases(moduleBases, guess)
+		}
+		if pythonRepositoryModule(rel.File, rel.TargetModule, repoFiles) {
+			return choosePythonBases(bases, guess)
+		}
+		return nil
 	}
 	return choosePythonBases(bases, guess)
+}
+
+func pythonRepositoryFiles(symbols []*parser.Symbol, files []string) map[string]bool {
+	out := make(map[string]bool, len(files)+len(symbols))
+	for _, file := range files {
+		if filepath.Ext(file) == ".py" {
+			out[filepath.Clean(file)] = true
+		}
+	}
+	for _, sym := range symbols {
+		if sym != nil && sym.Language == langPython {
+			out[filepath.Clean(sym.File)] = true
+		}
+	}
+	return out
+}
+
+// pythonRepositoryModule reports whether module is part of the repository.
+// Relative imports are repository-local by construction. Absolute imports are
+// matched against every indexed Python file, including import-only facade
+// modules that contribute no symbols of their own.
+func pythonRepositoryModule(callerFile, module string, repoFiles map[string]bool) bool {
+	if module == "" {
+		return false
+	}
+	if strings.HasPrefix(module, ".") {
+		return true
+	}
+	for file := range repoFiles {
+		if pythonModuleEvidenceMatches(callerFile, module, file) || pythonPackageContains(callerFile, module, file) {
+			return true
+		}
+	}
+	return false
 }
 
 func choosePythonBases(bases []PythonClass, guess bool) []PythonClass {

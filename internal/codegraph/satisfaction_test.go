@@ -260,7 +260,7 @@ func main() {
 			t.Fatalf("ingestAndParse: %v", err)
 		}
 
-		cg := buildAGECallGraph(context.Background(), root, allSymbols, allCalls, allFiles)
+		cg := buildAGECallGraph(context.Background(), root, allSymbols, allCalls, allRels, allFiles)
 		_, edges, _ := buildGraph(buildGraphInput{
 			Root: root, Files: allFiles, Symbols: allSymbols,
 			CallGraph: cg, FileImports: fileImports, Rels: allRels, TplRefs: allTplRefs,
@@ -393,7 +393,7 @@ func main() {
 			t.Fatalf("ingestAndParse: %v", err)
 		}
 
-		cg := buildAGECallGraph(context.Background(), root, allSymbols, allCalls, allFiles)
+		cg := buildAGECallGraph(context.Background(), root, allSymbols, allCalls, allRels, allFiles)
 		_, edges, _ := buildGraph(buildGraphInput{
 			Root: root, Files: allFiles, Symbols: allSymbols,
 			CallGraph: cg, FileImports: fileImports, Rels: allRels, TplRefs: allTplRefs,

@@ -38,7 +38,7 @@ func applyPyDispatch(cg *callgraph.CallGraph, dead []DeadSymbol) []DeadSymbol {
 // Ambiguous name-only base links are followed only when guess is set; links
 // with same-file or import evidence are part of either hierarchy.
 func pyDispatchTargets(cg *callgraph.CallGraph, guess bool) map[pyMethod]bool {
-	h := callgraph.NewPythonHierarchy(cg.Symbols, cg.TypeRels, guess)
+	h := callgraph.NewPythonHierarchy(cg.Symbols, cg.TypeRels, cg.Files, guess)
 	targets := make(map[pyMethod]bool)
 	seen := make(map[pyMethod]bool)
 	for _, e := range cg.Edges {

@@ -20,12 +20,12 @@ type pyResolver struct {
 	hierarchy   PythonHierarchy
 }
 
-func newPyResolver(byFile map[string][]*parser.Symbol, symbols []*parser.Symbol, rels []parser.TypeRelationship) *pyResolver {
+func newPyResolver(byFile map[string][]*parser.Symbol, symbols []*parser.Symbol, rels []parser.TypeRelationship, files []string) *pyResolver {
 	mods := make(map[string]bool)
 	p := &pyResolver{
 		repoModules: mods,
 		byFile:      byFile,
-		hierarchy:   NewPythonHierarchy(symbols, rels, false),
+		hierarchy:   NewPythonHierarchy(symbols, rels, files, false),
 	}
 	for file := range byFile {
 		if filepath.Ext(file) == ".py" {

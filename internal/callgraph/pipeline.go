@@ -129,6 +129,7 @@ func BuildAndEnrich(ctx context.Context, opts PipelineOpts) (*PipelineResult, er
 		IncludeFieldAccess: opts.IncludeFieldAccess,
 		Sources:            goSources(ir.Files, results),
 		TypeRels:           allRels,
+		Files:              ingestFilePaths(ir.Files),
 	})
 	cg.Tier = tierBasic
 	cg.Backend = BackendTreeSitter
@@ -163,6 +164,14 @@ func BuildAndEnrich(ctx context.Context, opts PipelineOpts) (*PipelineResult, er
 		TemplateRefs: tplRefs,
 		HookRoutes:   hookRoutes,
 	}, nil
+}
+
+func ingestFilePaths(files []*ingest.File) []string {
+	out := make([]string, 0, len(files))
+	for _, f := range files {
+		out = append(out, f.Path)
+	}
+	return out
 }
 
 // goSources maps each ingested Go file's path to the bytes the parse step read,

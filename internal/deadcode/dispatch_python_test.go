@@ -18,7 +18,11 @@ func analyzePythonDead(t *testing.T, files map[string]string) []DeadSymbol {
 	t.Helper()
 	root := t.TempDir()
 	for name, src := range files {
-		if err := os.WriteFile(filepath.Join(root, name), []byte(src), 0o600); err != nil {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -266,5 +270,88 @@ func TestPythonTypedSelfCallReachesOverride(t *testing.T) {
 	}, Options{})
 	if got.DeadCount != 1 || got.DeadSymbols[0].Name != "_run" {
 		t.Errorf("dead = %+v, want only _run", got.DeadSymbols)
+	}
+}
+
+func TestPythonReexportedBaseSelfDispatch(t *testing.T) {
+	tests := []struct {
+		name  string
+		files map[string]string
+	}{
+		{
+			name: "module_facade",
+			files: map[string]string{
+				"base.py": `
+class Base:
+    def run(self):
+        self._hook()
+
+    def _hook(self):
+        pass
+
+    def _helper(self):
+        pass
+
+    def _unused(self):
+        pass
+`,
+				"facade.py": "from base import Base\n",
+				"c.py": `
+from facade import Base
+
+class C(Base):
+    def run(self):
+        self._helper()
+
+    def _hook(self):
+        pass
+`,
+			},
+		},
+		{
+			name: "package_init",
+			files: map[string]string{
+				"pkg/base.py": `
+class Base:
+    def run(self):
+        self._hook()
+
+    def _hook(self):
+        pass
+
+    def _helper(self):
+        pass
+
+    def _unused(self):
+        pass
+`,
+				"pkg/__init__.py": "from .base import Base\n",
+				"c.py": `
+from pkg import Base
+
+class C(Base):
+    def run(self):
+        self._helper()
+
+    def _hook(self):
+        pass
+`,
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := deadMethods(t, tc.files)
+			if _, dead := got["Base._helper"]; dead {
+				t.Errorf("inherited Base._helper reached through the re-exported base is dead: %v", got)
+			}
+			if _, dead := got["C._hook"]; dead {
+				t.Errorf("override C._hook reached from Base.run is dead: %v", got)
+			}
+			if _, dead := got["Base._unused"]; !dead {
+				t.Errorf("unrelated Base._unused must stay dead: %v", got)
+			}
+		})
 	}
 }

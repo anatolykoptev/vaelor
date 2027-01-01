@@ -28,7 +28,8 @@ const (
 // struct-shape change can invalidate stale L2 entries by bumping it.
 //
 //	v2: CallGraph.ExternalMethods
-const cgL2KeyVersion = "v2"
+//	v3: CallGraph.Files
+const cgL2KeyVersion = "v3"
 
 // ResolverVersion identifies the call-edge semantics of this binary. Bump it in
 // any change that alters which edges BuildCallGraph / the typed pass produce
@@ -46,7 +47,8 @@ const cgL2KeyVersion = "v2"
 //	8: Python import/local evidence constrains binding and heuristic edges are separated.
 //	9: Python/TypeScript import evidence resolves packages, re-exports, classes and super; imported test helpers cross the boundary.
 //	10: Python hierarchy resolution uses import-aware TypeRels; TypeScript imports precede directory namesakes.
-const ResolverVersion = 10
+//	11: Unresolved TypeScript imports degrade to heuristic edges; Python re-exported bases use repository module evidence.
+const ResolverVersion = 11
 
 // cgL2Prefix carries the resolver version so entries cached by an older resolver
 // are never read back.

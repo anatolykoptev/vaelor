@@ -17,33 +17,153 @@ const (
 // './dates'; dates.formatDate()` is evidence for dates.ts even when other
 // files export formatDate, and even when the exported name is a builtin-like
 // name such as parse.
-type tsResolver struct{}
+type tsResolver struct {
+	// dirs is every repository directory that contains an indexed file.
+	// dirNames is the base-name index of those directories, used only to
+	// recognise a bare single-segment specifier that may be repository-local.
+	dirs     map[string]bool
+	dirNames map[string]bool
+}
 
-func newTSResolver() *tsResolver { return &tsResolver{} }
+func newTSResolver(symbols []*parser.Symbol, files []string) *tsResolver {
+	seen := make(map[string]bool, len(files)+len(symbols))
+	paths := make([]string, 0, len(files)+len(symbols))
+	add := func(path string) {
+		if path == "" || seen[path] {
+			return
+		}
+		seen[path] = true
+		paths = append(paths, filepath.Clean(path))
+	}
+	for _, file := range files {
+		add(file)
+	}
+	for _, sym := range symbols {
+		if sym != nil {
+			add(sym.File)
+		}
+	}
+
+	t := &tsResolver{dirs: make(map[string]bool), dirNames: make(map[string]bool)}
+	if len(paths) == 0 {
+		return t
+	}
+	root := tsCommonFileRoot(paths)
+	for _, file := range paths {
+		for dir := filepath.Dir(file); pathWithin(root, dir); dir = filepath.Dir(dir) {
+			t.dirs[dir] = true
+			if dir != root {
+				t.dirNames[filepath.Base(dir)] = true
+			}
+			if dir == root {
+				break
+			}
+		}
+	}
+	return t
+}
+
+func tsCommonFileRoot(paths []string) string {
+	root := filepath.Dir(filepath.Clean(paths[0]))
+	for _, file := range paths[1:] {
+		dir := filepath.Dir(filepath.Clean(file))
+		for !pathWithin(root, dir) {
+			parent := filepath.Dir(root)
+			if parent == root {
+				return root
+			}
+			root = parent
+		}
+	}
+	return root
+}
+
+// tsImportModule returns the ES module specifier evidenced for this call.
+// Named imports bind the function name itself; namespace imports bind the
+// receiver of a member call. Other receivers are values and carry no module
+// evidence at this tier.
+func tsImportModule(cs *parser.CallSite) (string, bool) {
+	if cs.ReceiverModule != "" {
+		return cs.ReceiverModule, true
+	}
+	if cs.Receiver == "" {
+		module, ok := cs.ImportNames[cs.Name]
+		return module, ok
+	}
+	return "", false
+}
 
 // resolveImport resolves a call whose binding comes from an ES import before
-// the proximity tiers run. done is true whenever such evidence exists, even
-// when no repository symbol matches: the import still excludes a same-directory
-// namesake, so the typeless answer is no edge rather than a wrong edge.
+// the proximity tiers run. A direct module target is exact. When the module
+// cannot produce that target, a repository-unique name — or a name unique
+// below a relative directory import — is kept as heuristic; only specifiers
+// that are positively external end resolution with no edge.
 func (t *tsResolver) resolveImport(cs *parser.CallSite, byName map[string][]*parser.Symbol) (resolution callResolution, done bool) {
-	module := ""
-	if cs.ReceiverModule != "" {
-		module = cs.ReceiverModule
-	} else if cs.Receiver == "" {
-		var ok bool
-		module, ok = cs.ImportNames[cs.Name]
-		if !ok {
-			return callResolution{}, false
-		}
-	} else {
+	module, ok := tsImportModule(cs)
+	if !ok {
 		return callResolution{}, false
+	}
+	if t.externalModule(module) {
+		return callResolution{}, true
 	}
 	for _, sym := range byName[cs.Name] {
 		if sym.Kind == parser.KindFunction && ecmaImportTargetsFile(cs.File, module, sym.File) {
 			return callResolution{sym: sym}, true
 		}
 	}
-	return callResolution{}, true
+	if sym := t.uniqueImportDirSymbol(cs, module, byName); sym != nil {
+		return callResolution{sym: sym, heuristic: true}, true
+	}
+	return callResolution{}, false
+}
+
+// unresolvedImport reports whether import evidence exists but did not yield a
+// direct target or a positive external module. The ordinary proximity tiers may
+// still bind such a call, but only heuristically.
+func (t *tsResolver) unresolvedImport(cs *parser.CallSite) bool {
+	module, ok := tsImportModule(cs)
+	return ok && !t.externalModule(module)
+}
+
+func (t *tsResolver) externalModule(module string) bool {
+	if strings.HasPrefix(module, "node:") {
+		return true
+	}
+	if isBareSingleSegmentModule(module) && !t.dirNames[module] {
+		return true
+	}
+	return false
+}
+
+func isBareSingleSegmentModule(module string) bool {
+	return module != "" && !strings.HasPrefix(module, ".") && !strings.ContainsAny(module, `/\`)
+}
+
+// uniqueImportDirSymbol returns the single function with cs's name below the
+// directory named by a relative directory import. Re-exports make that target
+// file different from the directory's index module, so this evidence is
+// heuristic rather than exact.
+func (t *tsResolver) uniqueImportDirSymbol(cs *parser.CallSite, module string, byName map[string][]*parser.Symbol) *parser.Symbol {
+	if !strings.HasPrefix(module, ".") {
+		return nil
+	}
+	dir := filepath.Clean(filepath.Join(filepath.Dir(cs.File), filepath.FromSlash(module)))
+	if !t.dirs[dir] {
+		return nil
+	}
+	var found *parser.Symbol
+	count := 0
+	for _, sym := range byName[cs.Name] {
+		if sym.Kind != parser.KindFunction || !pathWithin(dir, sym.File) {
+			continue
+		}
+		found = sym
+		count++
+	}
+	if count == 1 {
+		return found
+	}
+	return nil
 }
 
 func isECMAScriptLanguage(lang string) bool {
