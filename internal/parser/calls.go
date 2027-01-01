@@ -101,7 +101,7 @@ func ExtractCalls(path string, source []byte, opts ParseOpts) ([]CallSite, error
 		}
 		defer closeTree()
 
-		calls = runCallQuery(caps.CallsQuery, root, source, path)
+		calls = runCallQuery(caps.SitterLanguage, caps.CallsQuery, root, source, path)
 	}
 
 	// Template-body calls (Astro, Svelte). For scriptCallSource handlers this is
@@ -124,7 +124,7 @@ func ExtractCalls(path string, source []byte, opts ParseOpts) ([]CallSite, error
 	return calls, nil
 }
 
-func runCallQuery(q *sitter.Query, root *sitter.Node, source []byte, path string) []CallSite {
+func runCallQuery(lang *sitter.Language, q *sitter.Query, root *sitter.Node, source []byte, path string) []CallSite {
 	qc := sitter.NewQueryCursor()
 	defer qc.Close()
 	qc.Exec(q, root)
@@ -151,7 +151,7 @@ func runCallQuery(q *sitter.Query, root *sitter.Node, source []byte, path string
 	}
 	if ecma {
 		tsImports = newTSImportIndex(root, source)
-		tsBindings = newTSBindingIndex(root)
+		tsBindings = newTSBindingIndex(lang, root)
 	}
 	var calls []CallSite
 	for {

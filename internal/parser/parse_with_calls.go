@@ -59,7 +59,7 @@ func (p *parserBase) ParseWithCalls(path string, src []byte, opts ParseOpts) (*P
 
 	var calls []CallSite
 	if caps.CallsQuery != nil {
-		calls = runCallQuery(caps.CallsQuery, root, src, path)
+		calls = runCallQuery(caps.SitterLanguage, caps.CallsQuery, root, src, path)
 	}
 	return result, calls, true, nil
 }
